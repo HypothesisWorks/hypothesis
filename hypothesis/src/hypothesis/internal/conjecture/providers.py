@@ -62,7 +62,11 @@ from hypothesis.internal.floats import (
     next_up,
 )
 from hypothesis.internal.intervalsets import IntervalSet
-from hypothesis.internal.observability import InfoObservationType, TestCaseObservation
+from hypothesis.internal.observability import (
+    InfoObservationType,
+    ObservabilityConfig,
+    TestCaseObservation,
+)
 from hypothesis.internal.statistics import (
     LogStudentTDistribution,
     PiecewiseDistribution,
@@ -456,13 +460,12 @@ class PrimitiveProvider(abc.ABC):
     #: Only set this to ``True`` if it is necessary for your backend.
     avoid_realization: ClassVar[bool] = False
 
-    #: If ``True``, |PrimitiveProvider.on_observation| will be added as a
-    #: callback via |add_observability_callback|, enabling observability during
-    # the lifetime of this provider. If ``False``, |PrimitiveProvider.on_observation|
-    #: will never be called by Hypothesis.
+    #: .. warning::
     #:
-    #: The opt-in behavior of observability is because enabling observability
-    #: might increase runtime or memory usage.
+    #:     Deprecated in favor of |PrimitiveProvider.observability|, and will
+    #:     eventually be removed. Setting this to ``True`` is treated as an
+    #:     ``observability`` of ``ObservabilityConfig(coverage=False,
+    #:     callbacks=(self.on_observation,))``, with a deprecation warning.
     add_observability_callback: ClassVar[bool] = False
 
     def __init__(self, conjecturedata: Optional["ConjectureData"], /) -> None:
@@ -657,40 +660,68 @@ class PrimitiveProvider(abc.ABC):
         assert lifetime in ("test_case", "test_function")
         yield from []
 
-    def on_observation(self, observation: TestCaseObservation) -> None:  # noqa: B027
+    @property
+    def observability(self) -> ObservabilityConfig | None:
         """
-        Called at the end of each |test case| which uses this provider, with the same
-        ``observation["type"] == "test_case"`` observation that is passed to
-        other callbacks added via |add_observability_callback|. This method is not
-        called with ``observation["type"] in {"info", "alert", "error"}``
-        observations.
+        The observability options this provider needs while it is generating
+        test cases, as an ``ObservabilityConfig``, or ``None`` (the default) if
+        this provider does not use observability. Observability is opt-in for
+        providers because enabling it might increase runtime or memory usage.
 
-        .. important::
+        If not ``None``, Hypothesis takes the union of this config with any
+        user-level observability configuration for each |test case| which uses
+        this provider, and calls each of this config's callbacks with the
+        resulting ``observation["type"] == "test_case"`` observation.
 
-            For |PrimitiveProvider.on_observation| to be called by Hypothesis,
-            |PrimitiveProvider.add_observability_callback| must be set to ``True``.
+        We recommend defining this as a property, so that the callbacks can be
+        methods of this provider instance. For example, a provider which needs
+        the choice sequence but not coverage information might write:
 
-            |PrimitiveProvider.on_observation| is explicitly opt-in, as enabling
-            observability might increase runtime or memory usage.
+        .. code-block:: python
 
-        Calls to this method are guaranteed to alternate with calls to
+            class MyProvider(PrimitiveProvider):
+                @property
+                def observability(self):
+                    return ObservabilityConfig(
+                        coverage=False, choices=True, callbacks=(self._observe,)
+                    )
+
+                def _observe(self, observation):
+                    assert observation.type == "test_case"
+                    ...
+
+        Calls to these callbacks are guaranteed to alternate with calls to
         |PrimitiveProvider.per_test_case_context_manager|. For example:
 
         .. code-block:: python
 
             # test function starts
             per_test_case_context_manager()
-            on_observation()
+            callback(observation)
             per_test_case_context_manager()
-            on_observation()
+            callback(observation)
             ...
             # test function ends
 
-        Note that |PrimitiveProvider.on_observation| will not be called for test
-        cases which did not use this provider during generation, for example
-        during |Phase.reuse| or |Phase.shrink|, or because Hypothesis switched
-        to the standard Hypothesis backend after this backend raised too many
+        Note that the callbacks will not be called for test cases which did not
+        use this provider during generation, for example during |Phase.reuse|
+        or |Phase.shrink|, or because Hypothesis switched to the standard
+        Hypothesis backend after this backend raised too many
         |BackendCannotProceed| exceptions.
+        """
+        return None
+
+    def on_observation(self, observation: TestCaseObservation) -> None:  # noqa: B027
+        """
+        .. warning::
+
+            Deprecated in favor of the callbacks of
+            |PrimitiveProvider.observability|, and will eventually be removed.
+
+        Called at the end of each |test case| which uses this provider, with
+        the ``observation["type"] == "test_case"`` observation for that test
+        case, if the deprecated |PrimitiveProvider.add_observability_callback|
+        is ``True`` and |PrimitiveProvider.observability| is ``None``.
         """
 
     def span_start(self, label: int, /) -> None:  # noqa: B027  # non-abstract noop

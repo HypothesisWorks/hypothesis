@@ -168,7 +168,7 @@ class _ItemsCollector:
                 continue
 
             # nesting @given has undefined (for now) observability semantics,
-            # for example for PrimitiveProvider.on_observation. Skip until we
+            # for example for PrimitiveProvider.observability. Skip until we
             # can support it.
             #
             # If every health check is suppressed (e.g. via

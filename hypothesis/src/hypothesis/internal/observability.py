@@ -407,14 +407,26 @@ def with_observability_callback(
         remove_observability_callback(f)
 
 
-def deliver_observation(observation: Observation) -> None:
+def deliver_observation(
+    observation: Observation, config: ObservabilityConfig | None = None
+) -> None:
     thread_id = threading.get_ident()
+    thread_callbacks = _callbacks.get(thread_id, [])
 
-    for callback in _callbacks.get(thread_id, []):
+    for callback in thread_callbacks:
         callback(observation)
 
-    for callback in _callbacks_all_threads:
-        callback(observation, thread_id)
+    for callback_all in _callbacks_all_threads:
+        callback_all(observation, thread_id)
+
+    if config is not None:
+        # a callback which is also registered globally, such as a provider
+        # passing its on_observation to add_observability_callback, should
+        # still only receive each observation once.
+        registered: list[object] = [*thread_callbacks, *_callbacks_all_threads]
+        for callback in config.callbacks:
+            if callback not in registered:
+                callback(observation)
 
 
 class _TestcaseCallbacks:
