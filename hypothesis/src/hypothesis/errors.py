@@ -367,6 +367,17 @@ class NonRoundTrippableCharactersWarning(HypothesisWarning):
     """
 
 
+class NonPortableRegexWarning(HypothesisWarning):
+    """Issued when the pattern passed to
+    :func:`from_regex(..., dialect="jsonschema") <hypothesis.strategies.from_regex>`
+    uses syntax outside of the `portable subset recommended by JSON Schema
+    <https://json-schema.org/understanding-json-schema/reference/regular_expressions>`__.
+
+    Hypothesis interprets such patterns as ECMAScript regular expressions, but
+    other regex engines may reject them, or match different strings.
+    """
+
+
 CannotProceedScopeT = Literal["verified", "exhausted", "discard_test_case", "other"]
 _valid_cannot_proceed_scopes = CannotProceedScopeT.__args__  # type: ignore
 

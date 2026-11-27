@@ -12,11 +12,16 @@ import re
 import string
 import sys
 import unicodedata
+import warnings
 
 import pytest
 
 from hypothesis import HealthCheck, Phase, assume, given, settings, strategies as st
-from hypothesis.errors import HypothesisWarning, InvalidArgument
+from hypothesis.errors import (
+    HypothesisWarning,
+    InvalidArgument,
+    NonPortableRegexWarning,
+)
 from hypothesis.internal.compat import PYPY
 from hypothesis.strategies._internal.regex import (
     SPACE_CHARS,
@@ -556,37 +561,110 @@ def test_jsonschema_dialect_supports_fullmatch_and_alphabet():
     )
 
 
+def test_jsonschema_dialect_does_not_warn_for_portable_subset():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        check_can_generate_examples(
+            st.from_regex(r"^(a|[^b-d]){1,2}?\.(?!x).+$", dialect="jsonschema")
+        )
+
+
+ASTRAL = "\U0001f600"
+
+
+@pytest.mark.parametrize(
+    "pattern, expected",
+    [
+        (r"^\d$", "[0-9]"),
+        (r"^\D$", "[^0-9]"),
+        (r"^\w$", "[A-Za-z0-9_]"),
+        (r"^\W$", "[^A-Za-z0-9_]"),
+        (
+            r"^\s$",
+            "[\t\n\v\f\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]",
+        ),
+        (
+            r"^\S$",
+            "[^\t\n\v\f\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]",
+        ),
+        (r"^[\d\-a]$", "[0-9a-]"),
+        (r"^[\d-a]$", "[0-9a-]"),
+        (r"^[a-\d]$", "[0-9a-]"),
+        (r"^[^\Wa-z]$", "[A-Z0-9_]"),
+        (r"^[\b]$", "\x08"),
+        (r"^\f\v\0$", "\f\v\0"),
+        (r"^\x41\u00e9\cJ\cj$", "Aé\n\n"),
+        (r"^[\x41-\u0043]$", "[A-C]"),
+        (rf"^\u{{1F600}}\uD83D\uDE00{ASTRAL}$", ASTRAL * 3),
+        (r"^\Z\a\-\x4\u12\pL$", "Za-x4u12pL"),
+        (r"^[\q\B]$", "[qB]"),
+        (r"^a{,2}b{c}]$", re.escape("a{,2}b{c}]")),
+        (r"^[[]$", r"\["),
+        (r"^[a-c-e]$", "[abce-]"),
+        (r"^[+--]$", "[+,-]"),
+        (r"^[--/]$", "[-./]"),
+        (r"^(a|[])$", "a"),
+        (r"^[^]$", r"[\s\S]"),
+        (r"^(?:ab)+$", "(ab)+"),
+        (r"^(?<name>a|b)-\k<name>-\1$", "a-a-a|b-b-b"),
+        (r"^a(?<!b)b$", "ab"),
+        (r"(?<=a)b", r"[\s\S]*ab[\s\S]*"),
+        # Unlike in Python, word boundaries are only between ASCII word characters
+        (r"^.\b.$", r"\w\W|\W\w"),
+        (r"^.\B.$", r"\w\w|\W\W"),
+        (r"^é\b.$", r"é\w"),
+        (r"^é\B.$", r"é\W"),
+    ],
+)
+def test_jsonschema_dialect_warns_and_uses_ecmascript_semantics(pattern, expected):
+    with pytest.warns(NonPortableRegexWarning, match="ECMAScript"):
+        assert_all_examples(
+            st.from_regex(pattern, dialect="jsonschema"),
+            lambda s: re.fullmatch(expected, s, flags=re.ASCII),
+        )
+
+
+def test_jsonschema_dialect_empty_character_class_matches_nothing():
+    with pytest.warns(NonPortableRegexWarning), pytest.raises(InvalidArgument):
+        check_can_generate_examples(st.from_regex("^[]$", dialect="jsonschema"))
+
+
+def test_jsonschema_dialect_character_class_escapes_are_ascii_only():
+    find_any(st.from_regex(r"\A\w\Z"), lambda s: s.isalpha() and not s.isascii())
+    with pytest.warns(NonPortableRegexWarning):
+        find_any(
+            st.from_regex(r"^\W$", dialect="jsonschema"),
+            lambda s: s.isalpha() and not s.isascii(),
+        )
+
+
 @pytest.mark.parametrize(
     "pattern",
     [
-        r"\d",
-        r"\w+",
-        r"\Aabc\Z",
-        r"\bword\b",
-        r"(a)\1",
-        r"[\d]",
-        r"[\s-a]",
         "a\\",
         "[a\\",
-        "(?:abc)",
-        "(?P<name>abc)",
+        r"\p{L}",
+        r"\P{L}",
+        r"\c",
+        r"\c1",
+        r"[\k]",
+        r"\k",
+        r"\k<name>",
+        r"\1",
+        r"[\1]",
+        r"\01",
+        r"\u{110000}",
         "(?i)abc",
-        "(?<=a)b",
         "(?#comment)",
+        "(?P<name>abc)",
+        "(?<name",
+        "(?<na-me>abc)",
+        "(?<=a+)b",
         "(abc",
         "abc)",
         "[abc",
-        "[]",
-        "[^]",
-        "[[a]",
         "[z-a]",
-        "[a-c-e]",
-        "[--a]",
         "[a--]",
-        "a]",
-        "a}",
-        "a{",
-        "a{,2}",
         "a{2,1}",
         "a{1,2}{3}",
         "*a",
@@ -599,9 +677,16 @@ def test_jsonschema_dialect_supports_fullmatch_and_alphabet():
         "(*a)",
         "(?=a)*",
         "(?!a)?",
+        "(?<=a)*",
+        r"\b+",
+        # each valid with or without the unicode flag, but not in the same mode
+        r"\u{61}]",
+        r"\uD83D\uDE00\-",
+        r"}\u{61}",
+        r"\u{61}[\d-a]",
     ],
 )
-def test_jsonschema_dialect_rejects_patterns_outside_portable_subset(pattern):
+def test_jsonschema_dialect_rejects_invalid_or_unsupported_patterns(pattern):
     with pytest.raises(InvalidArgument, match="dialect='jsonschema'"):
         check_can_generate_examples(st.from_regex(pattern, dialect="jsonschema"))
 

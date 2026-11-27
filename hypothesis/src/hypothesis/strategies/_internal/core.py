@@ -956,11 +956,12 @@ def from_regex(
 
     The ``dialect=`` argument controls how ``regex`` is interpreted.  The default
     ``"python"`` uses the semantics of the :mod:`python:re` module.  Passing
-    ``"jsonschema"`` instead uses the semantics of ECMA 262 regular expressions,
-    as for the JSON Schema ``pattern`` keyword - so for example ``$`` matches only
-    at the very end of the string, and ``.`` does not match ``"\r"``.  To ensure
-    that generated strings match in both languages, ``regex`` must then be a
-    string, which uses only the `subset of regex syntax recommended by JSON Schema
+    ``"jsonschema"`` instead treats ``regex``, which must then be a string, as
+    an ECMA 262 regular expression like the JSON Schema ``pattern`` keyword -
+    so for example ``$`` matches only at the very end of the string, and ``\d``
+    matches only ASCII digits.  Because few tools support the complete syntax,
+    we emit a :class:`~hypothesis.errors.NonPortableRegexWarning` if ``regex``
+    goes beyond the `subset of regex syntax recommended by JSON Schema
     <https://json-schema.org/understanding-json-schema/reference/regular_expressions>`__.
 
     Examples from this strategy shrink towards shorter strings and lower

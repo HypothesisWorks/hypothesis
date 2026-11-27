@@ -12,12 +12,15 @@ import operator
 import re
 import re._constants as sre
 import re._parser as sre_parse
+import string
+import sys
+import warnings
 from dataclasses import dataclass
 from re import Pattern
 from typing import Any, NoReturn
 
 from hypothesis import reject, strategies as st
-from hypothesis.errors import InvalidArgument
+from hypothesis.errors import InvalidArgument, NonPortableRegexWarning
 from hypothesis.internal import charmap
 from hypothesis.internal.charmap import as_general_categories
 from hypothesis.internal.compat import add_note, int_to_byte
@@ -271,29 +274,145 @@ JSONSCHEMA_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "/": "/"} | {
     c: c for c in JSONSCHEMA_SYNTAX_CHARS
 }
 JSONSCHEMA_RANGE_QUANTIFIER = re.compile(r"([0-9]+)(,([0-9]*))?\}")
+JSONSCHEMA_NUMERIC_ESCAPE = re.compile(
+    r"x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]+)\}"
+)
+JSONSCHEMA_SURROGATE_PAIR = re.compile(
+    r"u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})"
+)
+JSONSCHEMA_GROUP_NAME = re.compile(r"<([^>]*)>")
+JSONSCHEMA_DIGITS = re.compile(r"[0-9]+")
+
+
+def _ecma_class(chars: str, *, negate: bool = False) -> str:
+    # The body of a Python character class matching exactly `chars`, or with
+    # negate=True everything else - because unlike Python, ECMAScript's \d, \w,
+    # and \s (without flags) match the same characters regardless of Unicode mode.
+    intervals = IntervalSet.from_string(chars)
+    if negate:
+        intervals = charmap.query(categories=charmap.categories()) - intervals
+    return "".join(
+        re.escape(chr(lo)) + (f"-{re.escape(chr(hi))}" if lo < hi else "")
+        for lo, hi in intervals.intervals
+    )
+
+
+ECMA_WORD_CHARS = string.ascii_letters + string.digits + "_"
+ECMA_SPACE_CHARS = "\t\n\v\f\r \xa0     　﻿" + "".join(map(chr, range(0x2000, 0x200B)))
+JSONSCHEMA_CLASS_ESCAPES = {
+    "d": _ecma_class(string.digits),
+    "D": _ecma_class(string.digits, negate=True),
+    "w": _ecma_class(ECMA_WORD_CHARS),
+    "W": _ecma_class(ECMA_WORD_CHARS, negate=True),
+    "s": _ecma_class(ECMA_SPACE_CHARS),
+    "S": _ecma_class(ECMA_SPACE_CHARS, negate=True),
+}
+# We write word-boundary assertions using only negative lookarounds, because
+# our strategy would generate the contents of a positive lookaround.
+_AFTER_WORD = rf"(?<![{JSONSCHEMA_CLASS_ESCAPES['W']}])(?<!\A)"
+_BEFORE_WORD = rf"(?![{JSONSCHEMA_CLASS_ESCAPES['W']}])(?!\Z)"
+_AFTER_NONWORD = rf"(?<![{JSONSCHEMA_CLASS_ESCAPES['w']}])"
+_BEFORE_NONWORD = rf"(?![{JSONSCHEMA_CLASS_ESCAPES['w']}])"
+JSONSCHEMA_BOUNDARY_ESCAPES = {
+    "b": f"(?:{_AFTER_WORD}{_BEFORE_NONWORD}|{_AFTER_NONWORD}{_BEFORE_WORD})",
+    "B": f"(?:{_AFTER_WORD}{_BEFORE_WORD}|{_AFTER_NONWORD}{_BEFORE_NONWORD})",
+}
 
 
 def jsonschema_regex_to_python(pattern: str) -> str:
-    """Translate a regex in the subset of ECMA 262 syntax recommended by the
-    JSON Schema spec into a Python regex which matches exactly the same strings,
-    raising InvalidArgument for any pattern outside that subset.
+    """Translate an ECMA 262 regex, as used by JSON Schema, into a Python regex
+    which matches the same strings.
+
+    Emits a NonPortableRegexWarning if the pattern goes beyond the subset of
+    regex syntax recommended by the JSON Schema spec, and raises InvalidArgument
+    if it is invalid or uses a feature that we cannot translate.
     """
+    nonportable: list[str] = []
+    # Some syntax is only valid with, or only valid without, ECMAScript's "u" flag
+    flags = set()
+    start = 0
 
     def fail(reason: str) -> NoReturn:
         raise InvalidArgument(
-            f"{pattern=} is not supported by dialect='jsonschema': {reason} at "
-            f"index {start}.  Only the subset of regex syntax recommended by "
-            "https://json-schema.org/understanding-json-schema/reference/"
-            "regular_expressions is allowed."
+            f"{pattern=} is not supported by dialect='jsonschema': "
+            f"{reason} at index {start}"
         )
 
-    def unescape(i: int, extra: str = "") -> str:
+    def warn(reason: str, *, unicode: bool | None = None) -> None:
+        nonportable.append(f"{reason} at index {start}")
+        if unicode is not None:
+            flags.add(unicode)
+            if len(flags) > 1:
+                fail(
+                    "mixing syntax which is only valid with ECMAScript's unicode "
+                    f"flag and syntax which is only valid without it; {reason}"
+                )
+
+    def escape(i: int, *, in_class: bool) -> tuple[str, str, int]:
+        # Parse the escape sequence following the backslash at pattern[i - 1],
+        # returning (kind, value, index after the escape).  A "char" value is a
+        # literal character, a "class" is the body of a character class, and
+        # an "atom" or "assertion" is a complete Python regex.
         c = pattern[i : i + 1]
-        if c and c in extra:
-            return c
-        if c not in JSONSCHEMA_ESCAPES:
-            fail(f"unsupported escape {pattern[i - 1 : i + 1]!r}")
-        return JSONSCHEMA_ESCAPES[c]
+        seq = f"'\\{c}'"
+        if not c:
+            fail("trailing backslash")
+        if c in JSONSCHEMA_ESCAPES:
+            return "char", JSONSCHEMA_ESCAPES[c], i + 1
+        if c == "-" and in_class:
+            return "char", c, i + 1
+        if c in JSONSCHEMA_CLASS_ESCAPES:
+            warn(f"character class escape {seq}")
+            return "class", JSONSCHEMA_CLASS_ESCAPES[c], i + 1
+        if c in "fv":
+            warn(f"escape {seq}")
+            return "char", {"f": "\f", "v": "\v"}[c], i + 1
+        if c == "0":
+            if JSONSCHEMA_DIGITS.match(pattern, i + 1):
+                fail("unsupported octal escape")
+            warn(f"escape {seq}")
+            return "char", "\0", i + 1
+        if c == "b" and in_class:
+            warn(f"escape {seq}")
+            return "char", "\b", i + 1
+        if c in "xu":
+            if match := JSONSCHEMA_SURROGATE_PAIR.match(pattern, i):
+                hi, lo = (int(x, 16) for x in match.groups())
+                codepoint = 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00)
+            elif match := JSONSCHEMA_NUMERIC_ESCAPE.match(pattern, i):
+                codepoint = int(next(filter(None, match.groups())), 16)
+            if match is not None:
+                if codepoint > sys.maxunicode:
+                    fail("invalid unicode escape")
+                # Without the unicode flag, these would mean something else
+                needs_unicode = codepoint > 0xFFFF or "{" in match[0]
+                warn("numeric character escape", unicode=needs_unicode or None)
+                return "char", chr(codepoint), match.end()
+        if c == "c":
+            letter = pattern[i + 1 : i + 2]
+            if not letter or letter not in string.ascii_letters:
+                fail(f"invalid escape {seq}")
+            warn("control character escape")
+            return "char", chr(ord(letter) % 32), i + 2
+        if c in "pP" and pattern.startswith("{", i + 1):
+            fail("unsupported unicode property escape")
+        if match := JSONSCHEMA_DIGITS.match(pattern, i):
+            if in_class:
+                fail("unsupported octal escape")
+            warn("backreference")
+            return "atom", f"(?:\\{match[0]})", match.end()
+        if c == "k":
+            match = JSONSCHEMA_GROUP_NAME.match(pattern, i + 1)
+            if in_class or match is None:
+                fail("invalid named backreference")
+            warn("named backreference")
+            return "atom", f"(?P={match[1]})", match.end()
+        if c in JSONSCHEMA_BOUNDARY_ESCAPES and not in_class:
+            warn(f"word boundary assertion {seq}")
+            return "assertion", JSONSCHEMA_BOUNDARY_ESCAPES[c], i + 1
+        # In ECMAScript, any other escaped character just matches itself.
+        warn(f"identity escape {seq}, which matches a literal {c!r},", unicode=False)
+        return "char", c, i + 1
 
     out = []
     groups: list[bool] = []  # for each open group, can it be repeated?
@@ -303,37 +422,55 @@ def jsonschema_regex_to_python(pattern: str) -> str:
         start = i
         c = pattern[i]
         i += 1
-        can_repeat, repeatable = repeatable, False
+        can_repeat, repeatable = repeatable, True
         if c == "\\":
-            out.append(re.escape(unescape(i)))
-            i += 1
-            repeatable = True
+            kind, value, i = escape(i, in_class=False)
+            if kind == "char":
+                value = re.escape(value)
+            elif kind == "class":
+                value = f"[{value}]"
+            out.append(value)
+            repeatable = kind != "assertion"
         elif c == ".":
             # ECMAScript has more line terminators than Python's "\n"
             out.append(r"[^\n\r  ]")
-            repeatable = True
         elif c == "$":
             # In Python, "$" also matches before a trailing newline
             out.append(r"\Z")
+            repeatable = False
         elif c in "^|":
             out.append(c)
+            repeatable = False
         elif c == "(":
-            if pattern.startswith(("?=", "?!"), i):
-                groups.append(False)
-                i += 2
-            elif pattern.startswith("?", i):
-                fail("unsupported group type")
-            else:
+            repeatable = False
+            if not pattern.startswith("?", i):
                 groups.append(True)
-            out.append(pattern[start:i])
+                out.append(c)
+            elif pattern.startswith(("?=", "?!"), i):
+                groups.append(False)
+                out.append(pattern[start : (i := i + 2)])
+            elif pattern.startswith(("?<=", "?<!"), i):
+                warn("lookbehind assertion")
+                groups.append(False)
+                out.append(pattern[start : (i := i + 3)])
+            elif pattern.startswith("?:", i):
+                warn("non-capturing group")
+                groups.append(True)
+                out.append(pattern[start : (i := i + 2)])
+            elif match := JSONSCHEMA_GROUP_NAME.match(pattern, i + 1):
+                warn("named group")
+                groups.append(True)
+                out.append(f"(?P<{match[1]}>")
+                i = match.end()
+            else:
+                fail("invalid group")
         elif c == ")":
             if not groups:
                 fail("unbalanced parenthesis")
             repeatable = groups.pop()
             out.append(c)
         elif c == "[":
-            # Members are (character, is_unescaped_hyphen) pairs
-            members = []
+            members = []  # (kind, value), where "-" is an unescaped hyphen
             negate = pattern.startswith("^", i)
             i += negate
             while (c := pattern[i : i + 1]) != "]":
@@ -341,54 +478,85 @@ def jsonschema_regex_to_python(pattern: str) -> str:
                     fail("unterminated character class")
                 i += 1
                 if c == "\\":
-                    members.append((unescape(i, extra="-"), False))
-                    i += 1
-                elif c == "[":
-                    fail("unescaped '[' in character class")
+                    kind, value, i = escape(i, in_class=True)
+                    members.append((kind, value))
                 else:
-                    members.append((c, c == "-"))
+                    if c == "[":
+                        warn("unescaped '[' in character class")
+                    members.append(("-" if c == "-" else "char", c))
             i += 1
             if not members:
-                fail("empty character class")
+                # Python does not allow empty classes, which in ECMAScript
+                # match nothing - or if negated, any character.
+                warn("empty character class")
+                out.append(r"[\s\S]" if negate else r"[^\s\S]")
+                continue
             out.append("[^" if negate else "[")
             j = 0
             while j < len(members):
-                lo, is_hyphen = members[j]
-                if j + 2 < len(members) and members[j + 1][1]:
-                    hi, hi_is_hyphen = members[j + 2]
-                    if is_hyphen or hi_is_hyphen or lo > hi:
+                kind, lo = members[j]
+                is_range = j + 2 < len(members) and members[j + 1][0] == "-"
+                if (kind == "-" and 0 < j < len(members) - 1) or (
+                    is_range and "-" in (kind, members[j + 2][0])
+                ):
+                    warn("ambiguous '-' in character class")
+                if is_range:
+                    hi_kind, hi = members[j + 2]
+                    if "class" in (kind, hi_kind):
+                        # ECMAScript treats this as two atoms and a literal "-"
+                        warn(
+                            "character class escape as endpoint of a range",
+                            unicode=False,
+                        )
+                        fragments = [(kind, lo), ("-", "-"), (hi_kind, hi)]
+                    elif lo > hi:
                         fail("invalid character range")
-                    out.append(f"{re.escape(lo)}-{re.escape(hi)}")
+                    else:
+                        fragments = [("class", f"{re.escape(lo)}-{re.escape(hi)}")]
                     j += 3
                 else:
-                    if is_hyphen and 0 < j < len(members) - 1:
-                        fail("ambiguous '-' in character class")
-                    out.append(re.escape(lo))
+                    fragments = [(kind, lo)]
                     j += 1
+                out.extend(v if k == "class" else re.escape(v) for k, v in fragments)
             out.append("]")
-            repeatable = True
-        elif c in "*+?{":
+        elif c in "*+?" or (c == "{" and JSONSCHEMA_RANGE_QUANTIFIER.match(pattern, i)):
             if not can_repeat:
                 fail("nothing to repeat")
             if c == "{":
                 match = JSONSCHEMA_RANGE_QUANTIFIER.match(pattern, i)
-                if match is None:
-                    fail("invalid quantifier")
+                assert match is not None
                 lo, _, hi = match.groups()
                 if hi and int(lo) > int(hi):
                     fail("invalid quantifier")
                 i = match.end()
             i += pattern.startswith("?", i)
             out.append(pattern[start:i])
-        elif c in "]}":
-            fail(f"unescaped {c!r}")
+            repeatable = False
         else:
+            if c in "{}]":
+                warn(f"unescaped {c!r}", unicode=False)
             out.append(re.escape(c))
-            repeatable = True
+    start = len(pattern)
     if groups:
-        start = len(pattern)
         fail("unterminated group")
-    return "".join(out)
+    result = "".join(out)
+    try:
+        re.compile(result)
+    except re.error as err:
+        raise InvalidArgument(
+            f"{pattern=} is not supported by dialect='jsonschema': {err}"
+        ) from err
+    if nonportable:
+        warnings.warn(
+            f"{pattern=} will be interpreted as an ECMAScript regex, but uses syntax "
+            "outside of the portable subset recommended by JSON Schema, which other "
+            f"implementations may not support: {'; '.join(nonportable)}.  See "
+            "https://json-schema.org/understanding-json-schema/reference/"
+            "regular_expressions",
+            NonPortableRegexWarning,
+            stacklevel=2,
+        )
+    return result
 
 
 def regex_strategy(
