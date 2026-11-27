@@ -505,6 +505,121 @@ def test_internals_can_disable_newline_from_dollar_for_jsonschema():
     )
 
 
+def test_jsonschema_dialect_dollar_matches_only_at_end_of_string():
+    find_any(st.from_regex("^abc$"), lambda s: s == "abc\n")
+    assert_all_examples(
+        st.from_regex("^abc$", dialect="jsonschema"), lambda s: s == "abc"
+    )
+    assert_all_examples(
+        st.from_regex("^a$|^b$", dialect="jsonschema"), lambda s: s in ("a", "b")
+    )
+
+
+def test_jsonschema_dialect_dot_excludes_all_line_terminators():
+    find_any(st.from_regex(r"\A.\Z"), lambda s: s == "\r")
+    assert_all_examples(
+        st.from_regex("^.$", dialect="jsonschema"),
+        lambda s: len(s) == 1 and s not in "\n\r  ",
+    )
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "",
+        "abc",
+        "^a|b$",
+        r"^(\([0-9]{3}\))?[0-9]{3}-[0-9]{4}$",
+        r"^\{\{(.|\r?\n)*\}\}$",
+        r"^[^a-c\]\-]+\t\/$",
+        "^[-a][b-][.$^|(]$",
+        "^(?!b)[a-c]{2,3}(?=x)",
+        "^a*b+c?d*?e+?f??g{2}h{1,}i{1,2}j{2}?k{1,}?l{1,2}?$",
+        "^(a|)()$",
+        "^ é#&~$",
+    ],
+)
+def test_jsonschema_dialect_generates_matching_strings(pattern):
+    # Each of these patterns has the same meaning in Python, except for a
+    # trailing newline matching `$` - which we don't generate.
+    assert_all_examples(
+        st.from_regex(pattern, dialect="jsonschema"),
+        lambda s: re.search(pattern, s)
+        and not (pattern.endswith("$") and s.endswith("\n")),
+    )
+
+
+def test_jsonschema_dialect_supports_fullmatch_and_alphabet():
+    assert_all_examples(
+        st.from_regex("[a-z]+", dialect="jsonschema", fullmatch=True, alphabet="abc"),
+        lambda s: s and set(s) <= set("abc"),
+    )
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r"\d",
+        r"\w+",
+        r"\Aabc\Z",
+        r"\bword\b",
+        r"(a)\1",
+        r"[\d]",
+        r"[\s-a]",
+        "a\\",
+        "[a\\",
+        "(?:abc)",
+        "(?P<name>abc)",
+        "(?i)abc",
+        "(?<=a)b",
+        "(?#comment)",
+        "(abc",
+        "abc)",
+        "[abc",
+        "[]",
+        "[^]",
+        "[[a]",
+        "[z-a]",
+        "[a-c-e]",
+        "[--a]",
+        "[a--]",
+        "a]",
+        "a}",
+        "a{",
+        "a{,2}",
+        "a{2,1}",
+        "a{1,2}{3}",
+        "*a",
+        "a**",
+        "a*+",
+        "a???",
+        "^*",
+        "$+",
+        "a|*",
+        "(*a)",
+        "(?=a)*",
+        "(?!a)?",
+    ],
+)
+def test_jsonschema_dialect_rejects_patterns_outside_portable_subset(pattern):
+    with pytest.raises(InvalidArgument, match="dialect='jsonschema'"):
+        check_can_generate_examples(st.from_regex(pattern, dialect="jsonschema"))
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"regex": b"abc", "dialect": "jsonschema"},
+        {"regex": re.compile("abc"), "dialect": "jsonschema"},
+        {"regex": "abc", "dialect": "ecma"},
+        {"regex": "abc", "dialect": None},
+    ],
+)
+def test_invalid_dialect_arguments(kwargs):
+    with pytest.raises(InvalidArgument):
+        check_can_generate_examples(st.from_regex(**kwargs))
+
+
 @given(st.from_regex(r"[^.].*", alphabet=st.sampled_from("abc") | st.just(".")))
 def test_can_pass_union_for_alphabet(_):
     pass

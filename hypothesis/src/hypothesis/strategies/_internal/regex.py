@@ -14,7 +14,7 @@ import re._constants as sre
 import re._parser as sre_parse
 from dataclasses import dataclass
 from re import Pattern
-from typing import Any
+from typing import Any, NoReturn
 
 from hypothesis import reject, strategies as st
 from hypothesis.errors import InvalidArgument
@@ -264,6 +264,131 @@ def base_regex_strategy(
         add_note(err, f"{alphabet=} {regex=}")
         raise
     return clear_cache_after_draw(s)
+
+
+JSONSCHEMA_SYNTAX_CHARS = frozenset("^$\\.*+?()[]{}|")
+JSONSCHEMA_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "/": "/"} | {
+    c: c for c in JSONSCHEMA_SYNTAX_CHARS
+}
+JSONSCHEMA_RANGE_QUANTIFIER = re.compile(r"([0-9]+)(,([0-9]*))?\}")
+
+
+def jsonschema_regex_to_python(pattern: str) -> str:
+    """Translate a regex in the subset of ECMA 262 syntax recommended by the
+    JSON Schema spec into a Python regex which matches exactly the same strings,
+    raising InvalidArgument for any pattern outside that subset.
+    """
+
+    def fail(reason: str) -> NoReturn:
+        raise InvalidArgument(
+            f"{pattern=} is not supported by dialect='jsonschema': {reason} at "
+            f"index {start}.  Only the subset of regex syntax recommended by "
+            "https://json-schema.org/understanding-json-schema/reference/"
+            "regular_expressions is allowed."
+        )
+
+    def unescape(i: int, extra: str = "") -> str:
+        c = pattern[i : i + 1]
+        if c and c in extra:
+            return c
+        if c not in JSONSCHEMA_ESCAPES:
+            fail(f"unsupported escape {pattern[i - 1 : i + 1]!r}")
+        return JSONSCHEMA_ESCAPES[c]
+
+    out = []
+    groups: list[bool] = []  # for each open group, can it be repeated?
+    repeatable = False
+    i = 0
+    while i < len(pattern):
+        start = i
+        c = pattern[i]
+        i += 1
+        can_repeat, repeatable = repeatable, False
+        if c == "\\":
+            out.append(re.escape(unescape(i)))
+            i += 1
+            repeatable = True
+        elif c == ".":
+            # ECMAScript has more line terminators than Python's "\n"
+            out.append(r"[^\n\r  ]")
+            repeatable = True
+        elif c == "$":
+            # In Python, "$" also matches before a trailing newline
+            out.append(r"\Z")
+        elif c in "^|":
+            out.append(c)
+        elif c == "(":
+            if pattern.startswith(("?=", "?!"), i):
+                groups.append(False)
+                i += 2
+            elif pattern.startswith("?", i):
+                fail("unsupported group type")
+            else:
+                groups.append(True)
+            out.append(pattern[start:i])
+        elif c == ")":
+            if not groups:
+                fail("unbalanced parenthesis")
+            repeatable = groups.pop()
+            out.append(c)
+        elif c == "[":
+            # Members are (character, is_unescaped_hyphen) pairs
+            members = []
+            negate = pattern.startswith("^", i)
+            i += negate
+            while (c := pattern[i : i + 1]) != "]":
+                if not c:
+                    fail("unterminated character class")
+                i += 1
+                if c == "\\":
+                    members.append((unescape(i, extra="-"), False))
+                    i += 1
+                elif c == "[":
+                    fail("unescaped '[' in character class")
+                else:
+                    members.append((c, c == "-"))
+            i += 1
+            if not members:
+                fail("empty character class")
+            out.append("[^" if negate else "[")
+            j = 0
+            while j < len(members):
+                lo, is_hyphen = members[j]
+                if j + 2 < len(members) and members[j + 1][1]:
+                    hi, hi_is_hyphen = members[j + 2]
+                    if is_hyphen or hi_is_hyphen or lo > hi:
+                        fail("invalid character range")
+                    out.append(f"{re.escape(lo)}-{re.escape(hi)}")
+                    j += 3
+                else:
+                    if is_hyphen and 0 < j < len(members) - 1:
+                        fail("ambiguous '-' in character class")
+                    out.append(re.escape(lo))
+                    j += 1
+            out.append("]")
+            repeatable = True
+        elif c in "*+?{":
+            if not can_repeat:
+                fail("nothing to repeat")
+            if c == "{":
+                match = JSONSCHEMA_RANGE_QUANTIFIER.match(pattern, i)
+                if match is None:
+                    fail("invalid quantifier")
+                lo, _, hi = match.groups()
+                if hi and int(lo) > int(hi):
+                    fail("invalid quantifier")
+                i = match.end()
+            i += pattern.startswith("?", i)
+            out.append(pattern[start:i])
+        elif c in "]}":
+            fail(f"unescaped {c!r}")
+        else:
+            out.append(re.escape(c))
+            repeatable = True
+    if groups:
+        start = len(pattern)
+        fail("unterminated group")
+    return "".join(out)
 
 
 def regex_strategy(

@@ -900,6 +900,7 @@ def from_regex(
     regex: bytes | Pattern[bytes],
     *,
     fullmatch: bool = False,
+    dialect: Literal["python"] = "python",
 ) -> SearchStrategy[bytes]: ...
 
 
@@ -909,6 +910,7 @@ def from_regex(
     *,
     fullmatch: bool = False,
     alphabet: Collection[str] | SearchStrategy[str] | None = characters(codec="utf-8"),
+    dialect: Literal["python", "jsonschema"] = "python",
 ) -> SearchStrategy[str]: ...
 
 
@@ -919,6 +921,7 @@ def from_regex(
     *,
     fullmatch: bool = False,
     alphabet: Collection[str] | SearchStrategy[str] | None = None,
+    dialect: Literal["python", "jsonschema"] = "python",
 ) -> SearchStrategy[AnyStr]:
     r"""Generates strings that contain a match for the given regex (i.e. ones
     for which :func:`python:re.search` will return a non-None result).
@@ -951,11 +954,24 @@ def from_regex(
     for example, by being a |st.characters|, |st.sampled_from|, or a |st.one_of| union
     of such strategies.
 
+    The ``dialect=`` argument controls how ``regex`` is interpreted.  The default
+    ``"python"`` uses the semantics of the :mod:`python:re` module.  Passing
+    ``"jsonschema"`` instead uses the semantics of ECMA 262 regular expressions,
+    as for the JSON Schema ``pattern`` keyword - so for example ``$`` matches only
+    at the very end of the string, and ``.`` does not match ``"\r"``.  To ensure
+    that generated strings match in both languages, ``regex`` must then be a
+    string, which uses only the `subset of regex syntax recommended by JSON Schema
+    <https://json-schema.org/understanding-json-schema/reference/regular_expressions>`__.
+
     Examples from this strategy shrink towards shorter strings and lower
     character values, with exact behaviour that may depend on the pattern.
     """
     check_type((str, bytes, re.Pattern), regex, "regex")
     check_type(bool, fullmatch, "fullmatch")
+    if dialect not in ("python", "jsonschema"):
+        raise InvalidArgument(
+            f"{dialect=} is not supported; expected 'python' or 'jsonschema'"
+        )
 
     pattern = regex.pattern if isinstance(regex, re.Pattern) else regex
     if alphabet is not None:
@@ -974,7 +990,17 @@ def from_regex(
 
     # TODO: We would like to move this to the top level, but pending some major
     # refactoring it's hard to do without creating circular imports.
-    from hypothesis.strategies._internal.regex import regex_strategy
+    from hypothesis.strategies._internal.regex import (
+        jsonschema_regex_to_python,
+        regex_strategy,
+    )
+
+    if dialect == "jsonschema":
+        if not isinstance(regex, str):
+            raise InvalidArgument(
+                f"{regex=} must be a string when using dialect='jsonschema'"
+            )
+        regex = jsonschema_regex_to_python(regex)
 
     return regex_strategy(regex, fullmatch, alphabet=alphabet)
 
