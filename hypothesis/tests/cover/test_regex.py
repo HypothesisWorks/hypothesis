@@ -533,7 +533,7 @@ def test_jsonschema_dialect_dot_excludes_all_line_terminators():
     [
         "",
         "abc",
-        "^a|b$",
+        "^(a|b)$",
         r"^(\([0-9]{3}\))?[0-9]{3}-[0-9]{4}$",
         r"^\{\{(.|\r?\n)*\}\}$",
         r"^[^a-c\]\-]+\t\/$",
@@ -633,7 +633,7 @@ def test_jsonschema_dialect_character_class_escapes_are_ascii_only():
     find_any(st.from_regex(r"\A\w\Z"), lambda s: s.isalpha() and not s.isascii())
     with pytest.warns(NonPortableRegexWarning):
         find_any(
-            st.from_regex(r"^\W$", dialect="jsonschema"),
+            st.from_regex(r"^[\W]$", dialect="jsonschema"),
             lambda s: s.isalpha() and not s.isascii(),
         )
 
