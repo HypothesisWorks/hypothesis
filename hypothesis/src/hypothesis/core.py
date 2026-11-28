@@ -149,6 +149,7 @@ from hypothesis.strategies._internal.strategies import (
     check_strategy,
 )
 from hypothesis.utils.conventions import not_set
+from hypothesis.utils.dynamicvariables import DynamicVariable
 from hypothesis.utils.threading import ThreadLocal
 from hypothesis.vendor.pretty import RepresentationPrinter
 from hypothesis.version import __version__
@@ -159,6 +160,15 @@ TestFunc = TypeVar("TestFunc", bound=Callable)
 running_under_pytest = False
 pytest_shows_exceptiongroups = True
 global_force_seed = None
+
+# Set by our pytest plugin under `pytest --trace`.  If not None, this is a
+# callable with the same signature as `pdb.Pdb.runcall`, which we use to run
+# the first execution of the test function, and each *final* execution -
+# explicit examples, and the replay of each minimal failing example - under the
+# debugger.  This drops the user into the first line of their test body,
+# rather than at the start of our @given wrapper with all the generation and
+# shrinking still to step through.
+debugger_runcall: DynamicVariable[Callable[..., Any] | None] = DynamicVariable(None)
 # this variable stores "engine-global" constants, which are global relative to a
 # ConjectureRunner instance (roughly speaking). Since only one conjecture runner
 # instance can be active per thread, making engine constants thread-local prevents
@@ -967,6 +977,7 @@ class StateForActualGivenExecution:
         self._start_timestamp = time.time()
         self._string_repr = ""
         self._proxied_tests: dict[bool, Callable] = {}
+        self._stopped_in_debugger = False
         self._timing_features: dict[str, float] = {}
 
         self._runner: ConjectureRunner | None = None
@@ -990,6 +1001,14 @@ class StateForActualGivenExecution:
         )
         return _trace_obs or _trace_failure
 
+    def _debugger_runcall(self) -> Callable[..., Any] | None:
+        if (runcall := debugger_runcall.value) is None:
+            return None
+        if self._stopped_in_debugger and not current_build_context().is_final:
+            return None
+        self._stopped_in_debugger = True
+        return runcall
+
     def _proxied_test(self, *, timed: bool) -> Callable:
         # Building a signature-preserving proxy is expensive, so we do it once
         # per test rather than once per example.  Per-example state is read
@@ -1003,6 +1022,8 @@ class StateForActualGivenExecution:
             @proxies(self.test)
             def test(*args, **kwargs):
                 with unwrap_markers_from_group(), ensure_free_stackframes():
+                    if (runcall := self._debugger_runcall()) is not None:
+                        return runcall(self.test, *args, **kwargs)
                     return self.test(*args, **kwargs)
 
         else:
@@ -1014,10 +1035,14 @@ class StateForActualGivenExecution:
                 arg_drawtime = math.fsum(data.draw_times.values())
                 arg_stateful = math.fsum(data._stateful_run_times.values())
                 arg_gctime = gc_cumulative_time()
+                runcall = self._debugger_runcall()
                 with unwrap_markers_from_group(), ensure_free_stackframes():
                     start = time.perf_counter()
                     try:
-                        result = self.test(*args, **kwargs)
+                        if runcall is not None:
+                            result = runcall(self.test, *args, **kwargs)
+                        else:
+                            result = self.test(*args, **kwargs)
                     finally:
                         finish = time.perf_counter()
                         in_drawtime = math.fsum(data.draw_times.values()) - arg_drawtime
@@ -1035,6 +1060,8 @@ class StateForActualGivenExecution:
 
                 if (
                     (current_deadline := self.settings.deadline) is not None
+                    # Time spent sitting at a debugger prompt doesn't count.
+                    and runcall is None
                     # we disable the deadline check under concurrent threads, since
                     # cpython may switch away from a thread for arbitrarily long.
                     and not self.thread_overlap.get(threading.get_ident(), False)
