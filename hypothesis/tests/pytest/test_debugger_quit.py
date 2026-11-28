@@ -10,6 +10,8 @@
 
 import pytest
 
+from hypothesis.internal.compat import WINDOWS
+
 from tests.common.utils import skipif_emscripten
 
 pytest_plugins = "pytester"
@@ -29,15 +31,21 @@ def test_with_breakpoint(x):
 
 
 @skipif_emscripten
+@pytest.mark.skipif(WINDOWS, reason="pexpect.spawn not supported on Windows")
+# pexpect forks, and 3.15 warns about forking from a process with threads in it,
+# which we are under xdist.
+@pytest.mark.filterwarnings("ignore:.*is multi-threaded.*:DeprecationWarning")
 def test_quitting_pdb_does_not_shrink(pytester):
     # Before quitting pdb raised pytest's Exit exception, which Hypothesis
     # treated as a test failure: it would start shrinking, hitting the
     # breakpoint again on every shrink attempt.
     pytester.makepyfile(BREAKPOINT_IN_TEST)
     child = pytester.spawn_pytest("-p no:cacheprovider", expect_timeout=30)
-    child.expect(r"\(Pdb\) ")
-    child.sendline("q")
-    index = child.expect([r"\(Pdb\) ", pexpect.EOF])
-    child.terminate(force=True)
+    try:
+        child.expect(r"\(Pdb\) ")
+        child.sendline("q")
+        index = child.expect([r"\(Pdb\) ", pexpect.EOF])
+    finally:
+        child.close(force=True)
     assert index == 1, "pdb prompt reappeared after quitting"
     assert "Quitting debugger" in child.before.decode(errors="replace")

@@ -22,6 +22,8 @@ from hypothesis.database import InMemoryExampleDatabase
 from hypothesis.internal.conjecture.engine import ConjectureRunner
 from hypothesis.internal.escalation import abort_exceptions_to_reraise
 
+from tests.common.utils import Why, xfail_on_crosshair
+
 ABORT_EXCEPTIONS = pytest.mark.parametrize("exc_type", [bdb.BdbQuit, Exit])
 
 
@@ -30,6 +32,11 @@ def test_abort_exceptions_are_detected():
     assert set(abort_exceptions_to_reraise()) == {bdb.BdbQuit, Exit}
 
 
+# Crosshair converts an exception raised while values are still symbolic into
+# BackendCannotProceed, which discards the test case; the engine then retries,
+# and the retry raises the abort exception for real.  That's one extra call,
+# but it's still not shrinking or replaying.
+@xfail_on_crosshair(Why.other, strict=False)
 @ABORT_EXCEPTIONS
 def test_abort_exception_stops_immediately(exc_type):
     db = InMemoryExampleDatabase()
