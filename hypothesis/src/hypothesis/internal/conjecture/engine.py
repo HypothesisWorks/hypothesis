@@ -67,7 +67,10 @@ from hypothesis.internal.conjecture.providers import (
     PrimitiveProvider,
 )
 from hypothesis.internal.conjecture.shrinker import Shrinker, ShrinkPredicateT, sort_key
-from hypothesis.internal.escalation import InterestingOrigin
+from hypothesis.internal.escalation import (
+    InterestingOrigin,
+    abort_exceptions_to_reraise,
+)
 from hypothesis.internal.healthcheck import fail_health_check
 from hypothesis.internal.observability import Observation, with_observability_callback
 from hypothesis.reporting import base_report, report, verbose_report
@@ -597,7 +600,8 @@ class ConjectureRunner:
 
         try:
             self.__stoppable_test_function(data)
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, *abort_exceptions_to_reraise()):
+            # Don't save, shrink, or otherwise treat this as a test failure.
             interrupted = True
             raise
         except BackendCannotProceed as exc:
