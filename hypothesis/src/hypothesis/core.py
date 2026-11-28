@@ -100,8 +100,8 @@ from hypothesis.internal.conjecture.shrinker import sort_key
 from hypothesis.internal.entropy import deterministic_PRNG
 from hypothesis.internal.escalation import (
     InterestingOrigin,
-    abort_exceptions_to_reraise,
     _last_frame_location,
+    abort_exceptions_to_reraise,
     current_pytest_item,
     format_exception,
     get_trimmed_traceback,

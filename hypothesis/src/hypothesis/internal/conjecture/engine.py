@@ -600,8 +600,12 @@ class ConjectureRunner:
 
         try:
             self.__stoppable_test_function(data)
-        except (KeyboardInterrupt, *abort_exceptions_to_reraise()):
-            # Don't save, shrink, or otherwise treat this as a test failure.
+        except KeyboardInterrupt:
+            interrupted = True
+            raise
+        except abort_exceptions_to_reraise():
+            # e.g. quitting the debugger, or pytest.exit().  Like a
+            # KeyboardInterrupt, don't save or treat this as a test failure.
             interrupted = True
             raise
         except BackendCannotProceed as exc:
