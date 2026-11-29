@@ -8,6 +8,8 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import pytest
+
 from hypothesis import given, strategies as st
 
 from tests.common.debug import find_any, minimal
@@ -25,6 +27,17 @@ def test_different_instances_with_the_same_key_are_shared(a, b):
     assert a == b
 
 
+@pytest.mark.parametrize(
+    "key_a,key_b", [(0, 0), (False, False), ("", ""), ((), ()), (0, False)]
+)
+def test_falsy_keys_are_shared(key_a, key_b):
+    @given(st.shared(st.integers(), key=key_a), st.shared(st.integers(), key=key_b))
+    def test_it(a, b):
+        assert a == b
+
+    test_it()
+
+
 def test_different_instances_are_not_shared():
     find_any(
         st.tuples(st.shared(st.integers()), st.shared(st.integers())),
@@ -35,6 +48,13 @@ def test_different_instances_are_not_shared():
 def test_different_keys_are_not_shared():
     find_any(
         st.tuples(st.shared(st.integers(), key=1), st.shared(st.integers(), key=2)),
+        lambda x: x[0] != x[1],
+    )
+
+
+def test_different_falsy_keys_are_not_shared():
+    find_any(
+        st.tuples(st.shared(st.integers(), key=0), st.shared(st.integers(), key="")),
         lambda x: x[0] != x[1],
     )
 
