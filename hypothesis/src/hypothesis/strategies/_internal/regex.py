@@ -446,43 +446,24 @@ def _strategy(
         elif code == sre.NOT_LITERAL:
             # Regex '[^a]' (negation of a single char)
             c = to_char(value)
-            blacklist = {c}
-            if (
-                context.flags & re.IGNORECASE
-                and re.match(
-                    re.escape(c),
-                    c.swapcase(),
-                    re.IGNORECASE | (context.flags & re.ASCII),
-                )
-                is not None
-            ):
-                # There are a few cases where .swapcase() returns two characters,
-                # but is still a case-insensitive match.  In such cases we add *both*
-                # characters to our blacklist, to avoid doing the wrong thing for
-                # patterns such as r"[^\u0130]+" where "i\u0307" matches.
-                #
-                # (that's respectively 'Latin letter capital I with dot above' and
-                # 'latin latter i' + 'combining dot above'; see issue #2657)
-                #
-                # As a final additional wrinkle, "latin letter capital I" *also*
-                # case-insensitive-matches, with or without combining dot character.
-                # We therefore have to chain .swapcase() calls until a fixpoint.
-                stack = [c.swapcase()]
-                while stack:
-                    swapped = stack.pop()
-                    # slice rather than iterate, so bytes stay bytes instead of ints
-                    for char in (swapped[i : i + 1] for i in range(len(swapped))):
-                        blacklist.add(char)
-                        stack.extend({char.swapcase()} - blacklist)
+            if not is_unicode:
+                # bytes patterns case-fold ASCII letters only, like bytes.swapcase()
+                blacklist = {c, c.swapcase()} if context.flags & re.IGNORECASE else {c}
+                return BINARY_CHAR.filter(lambda b: b not in blacklist)
 
-            if is_unicode:
-                return _intervals_to_strategy(
-                    unwrap_strategies(alphabet).intervals
-                    & charmap.query(exclude_characters=blacklist),
-                    description=f"The negated literal {c!r}",
+            strategy = _intervals_to_strategy(
+                unwrap_strategies(alphabet).intervals
+                & charmap.query(exclude_characters=c),
+                description=f"The negated literal {c!r}",
+            )
+            if context.flags & re.IGNORECASE:
+                # Case-insensitive matching is not swapcase(): '\u0130' matches 'i',
+                # 'k' matches the Kelvin sign '\u212a'.  So we ask the regex engine.
+                pattern = re.compile(
+                    re.escape(c), context.flags & (re.IGNORECASE | re.ASCII)
                 )
-            else:
-                return BINARY_CHAR.filter(lambda c: c not in blacklist)
+                strategy = strategy.filter(lambda s: pattern.fullmatch(s) is None)
+            return strategy
 
         elif code == sre.CATEGORY:  # pragma: no cover  # python 3.16+
             # For single-element category regexes like '\w' or '[\w]', python 3.16+
