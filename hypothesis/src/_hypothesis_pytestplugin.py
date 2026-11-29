@@ -353,7 +353,13 @@ else:
         from hypothesis import core, is_hypothesis_test
 
         inner = pyfuncitem.obj.__wrapped__
-        if not is_hypothesis_test(inner):
+        # We create the debugger with pytest's private `_init_pdb`, so that
+        # --pdbcls and capture suspension work as normal.  Check that it still
+        # exists before we unwrap anything: if a future pytest removes it, we
+        # want pytest's own --trace behaviour rather than an error when we try
+        # to stop.
+        pytest_pdb = getattr(sys.modules["_pytest.debugging"], "pytestPDB", None)
+        if not (is_hypothesis_test(inner) and hasattr(pytest_pdb, "_init_pdb")):
             yield
             return
 
@@ -361,15 +367,13 @@ else:
         # start of our wrapper, and leaves the user to step through data
         # generation and shrinking (very slowly, with tracing enabled).
         # Instead, we run the engine as normal and only start the debugger
-        # for the final executions of the test - explicit examples, and the
-        # replay of each minimal failing example.
-        from _pytest.debugging import pytestPDB
-
+        # for the first execution of the test and the final executions -
+        # explicit examples, and the replay of each minimal failing example.
         def runcall(func, /, *args, **kwargs):
             __tracebackhide__ = True
             # Create the debugger lazily, because this also suspends output
             # capturing - which we only want to do if we actually stop.
-            return pytestPDB._init_pdb("runcall").runcall(func, *args, **kwargs)
+            return pytest_pdb._init_pdb("runcall").runcall(func, *args, **kwargs)
 
         pyfuncitem.obj = inner
         with core.debugger_runcall.with_value(runcall):

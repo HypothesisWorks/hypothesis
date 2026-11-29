@@ -169,6 +169,7 @@ global_force_seed = None
 # rather than at the start of our @given wrapper with all the generation and
 # shrinking still to step through.
 debugger_runcall: DynamicVariable[Callable[..., Any] | None] = DynamicVariable(None)
+
 # this variable stores "engine-global" constants, which are global relative to a
 # ConjectureRunner instance (roughly speaking). Since only one conjecture runner
 # instance can be active per thread, making engine constants thread-local prevents
