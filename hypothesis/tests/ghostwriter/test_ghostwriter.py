@@ -25,7 +25,7 @@ from decimal import Decimal
 from pathlib import Path
 from textwrap import dedent
 from types import FunctionType, ModuleType
-from typing import Any, ForwardRef, TypeVar
+from typing import Any, ForwardRef, Literal, TypeVar, get_args
 
 import attr
 import click
@@ -109,6 +109,33 @@ def test_ghostwriter_exploits_arguments_with_enum_defaults():
     test = get_test_function(source_code)
     with pytest.raises(AssertionError):
         test()
+
+
+StringModes = Literal["text", "lists()", "it's binary", 'say "don\'t text"']
+
+
+def takes_string_literal(mode: StringModes):
+    assert mode in get_args(StringModes)
+
+
+def test_ghostwriter_preserves_string_literals():
+    get_test_function(ghostwriter.fuzz(takes_string_literal))()
+
+
+def takes_formatter(formatter=lambda n: f"\t{{{just(n)!r}"):
+    assert formatter(1) == "\t{just(1)"
+
+
+def test_ghostwriter_preserves_escaped_braces_in_fstrings():
+    get_test_function(ghostwriter.fuzz(takes_formatter))()
+
+
+def test_ghostwriter_preserves_unicode_line_separators():
+    source = 'tuples(just("\u2028"), text())'
+    assert (
+        ghostwriter._st_strategy_names(source)
+        == 'st.tuples(st.just("\u2028"), st.text())'
+    )
 
 
 def timsort(seq: Sequence[int]) -> list[int]:

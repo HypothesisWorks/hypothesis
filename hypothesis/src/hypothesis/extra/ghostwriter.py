@@ -79,10 +79,12 @@ import inspect
 import os
 import re
 import sys
+import tokenize
 import types
 import warnings
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Iterable, Mapping
+from io import StringIO
 from itertools import permutations, zip_longest
 from keyword import iskeyword as _iskeyword
 from string import ascii_lowercase
@@ -815,13 +817,39 @@ def _write_call(
 
 
 def _st_strategy_names(s: str) -> str:
-    """Replace strategy name() with st.name().
+    """Qualify strategy names without modifying string literals."""
+    # Use the same physical lines for tokenization and insertion. A Unicode
+    # line separator inside a string is part of the value.
+    source = StringIO(s, newline="")
+    tokens = list(tokenize.generate_tokens(source.readline))
+    source.seek(0)
+    lines = source.readlines()
+    names = {
+        (token.start[0] - 1, token.start[1], token.string)
+        for token in tokens
+        if token.type == tokenize.NAME and token.string in st.__all__
+    }
+    if any(
+        token.type == tokenize.STRING and token.string.lower().startswith(("f", "rf"))
+        for token in tokens
+    ):
+        # On Python 3.11 a whole f-string is a single token. The AST locates
+        # names inside its replacement fields, using UTF-8 byte offsets.
+        for node in ast.walk(ast.parse(s, mode="eval")):
+            if not isinstance(node, ast.Name) or node.id not in st.__all__:
+                continue
+            row = node.lineno - 1
+            col = len(lines[row].encode()[: node.col_offset].decode())
+            names.add((row, col, node.id))
 
-    Uses a tricky re.sub() to avoid problems with frozensets() matching
-    sets() too.
-    """
-    names = "|".join(sorted(st.__all__, key=len, reverse=True))
-    return re.sub(pattern=rf"\b(?:{names})\b[^= ]", repl=r"st.\g<0>", string=s)
+    # Work backwards to preserve the original positions.
+    for row, col, name in sorted(names, reverse=True):
+        line = lines[row]
+        suffix = line[col + len(name) :]
+        if not suffix or suffix[0] in "= ":
+            continue
+        lines[row] = line[:col] + "st." + line[col:]
+    return "".join(lines)
 
 
 def _make_test_body(
@@ -853,8 +881,7 @@ def _make_test_body(
             )
         reprs = [((k, *_valid_syntax_repr(v))) for k, v in given_strategies.items()]
         imports = imports.union(*(imp for _, imp, _ in reprs))
-        given_args = ", ".join(f"{k}={v}" for k, _, v in reprs)
-    given_args = _st_strategy_names(given_args)
+        given_args = ", ".join(f"{k}={_st_strategy_names(v)}" for k, _, v in reprs)
 
     if except_:
         # Convert to strings, either builtin names or qualified names.
