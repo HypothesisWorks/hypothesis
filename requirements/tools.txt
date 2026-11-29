@@ -22,7 +22,7 @@ attrs==26.1.0
     # via -r requirements/tools.in
 autoflake==2.4.0
     # via shed
-babel==2.18.0
+babel==2.19.0
     # via sphinx
 beautifulsoup4==4.15.0
     # via
@@ -36,13 +36,13 @@ build==1.6.1
     # via
     #   -r requirements/tools.in
     #   pip-tools
-cachetools==8.0.2
+cachetools==8.0.3
     # via tox
 certifi==2026.11.20
     # via requests
 cffi==2.1.1
     # via cryptography
-charset-normalizer==3.5.2
+charset-normalizer==3.5.3
     # via requests
 click==8.5.1
     # via
@@ -57,7 +57,7 @@ colorama==0.4.6
     #   tox
 com2ann==0.3.0
     # via shed
-coverage==7.17.4
+coverage==7.17.5
     # via -r requirements/tools.in
 cryptography==50.0.2
     # via
@@ -83,7 +83,7 @@ executing==2.3.0
     # via stack-data
 feedgenerator==2.2.1
     # via pelican
-filelock==4.2.12
+filelock==4.3.2
     # via
     #   python-discovery
     #   tox
@@ -102,7 +102,7 @@ imagesize==2.0.1
     # via sphinx
 iniconfig==2.3.1
     # via pytest
-ipython==9.18.1
+ipython==9.19.1
     # via -r requirements/tools.in
 ipython-pygments-lexers==1.1.1
     # via ipython
@@ -136,7 +136,7 @@ libcst==1.9.0
     #   shed
 librt==0.17.0
     # via mypy
-markdown==3.11.3
+markdown==3.11.4
     # via pelican
 markdown-it-py==4.3.0
     # via rich
@@ -168,7 +168,7 @@ numpy==2.4.6
     # via -r requirements/tools.in
 ordered-set==4.1.0
     # via pelican
-packaging==26.3
+packaging==26.4
     # via
     #   black
     #   build
@@ -194,7 +194,7 @@ pexpect==4.9.0
     #   ipython
 pip-tools==7.7.0
     # via -r requirements/tools.in
-platformdirs==4.14.8
+platformdirs==4.14.9
     # via
     #   black
     #   tox
@@ -247,7 +247,7 @@ python-dateutil==4.0.0
     # via
     #   -r requirements/tools.in
     #   pelican
-python-discovery==1.9.6
+python-discovery==1.9.8
     # via
     #   tox
     #   virtualenv
@@ -337,13 +337,13 @@ tokenize-rt==6.2.0
     # via pyupgrade
 tomli-w==1.2.0
     # via tox
-tox==4.67.15
+tox==4.67.17
     # via
     #   -r requirements/tools.in
     #   tox-uv-bare
-tox-uv==1.37.9
+tox-uv==1.37.10
     # via -r requirements/tools.in
-tox-uv-bare==1.37.9
+tox-uv-bare==1.37.10
     # via tox-uv
 traitlets==5.16.1
     # via
@@ -351,17 +351,17 @@ traitlets==5.16.1
     #   matplotlib-inline
 twine==7.0.0
     # via -r requirements/tools.in
-types-cffi==2.1.0.20260827
+types-cffi==2.1.0.20261122
     # via types-pyopenssl
 types-click==7.1.8
     # via -r requirements/tools.in
 types-pyopenssl==24.1.0.20240722
     # via types-redis
-types-pytz==2026.6.0.20261031
+types-pytz==2026.6.0.20261122
     # via -r requirements/tools.in
 types-redis==4.6.0.20241004
     # via -r requirements/tools.in
-types-setuptools==84.2.0.20261104
+types-setuptools==84.2.0.20261122
     # via types-cffi
 typing-extensions==4.16.0
     # via
@@ -380,11 +380,11 @@ urllib3==2.8.0
     #   id
     #   requests
     #   twine
-uv==0.13.9
+uv==0.13.10
     # via tox-uv
-uvicorn==0.54.0
+uvicorn==0.55.0
     # via sphinx-autobuild
-virtualenv==21.15.12
+virtualenv==21.15.14
     # via tox
 watchdog==7.1.1
     # via -r requirements/tools.in
@@ -398,7 +398,7 @@ websockets==17.4
     # via sphinx-autobuild
 wheel==0.48.0
     # via pip-tools
-zizmor==1.32.0
+zizmor==1.33.1
     # via -r requirements/tools.in
 
 # The following packages are considered to be unsafe in a requirements file:
