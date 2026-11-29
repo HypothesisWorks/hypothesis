@@ -331,11 +331,12 @@ else:
         # that wrapper by its code object, so that we never strip off some
         # other decorator which happens to wrap a Hypothesis test.
         code = getattr(obj, "__code__", None)
-        if code is None:
-            return False
         trace_wrapper = "wrap_pytest_function_for_tracing.<locals>.wrapper"
         pytest_file = getattr(sys.modules.get("_pytest.debugging"), "__file__", None)
-        return code.co_qualname == trace_wrapper and code.co_filename == pytest_file
+        return (
+            getattr(code, "co_qualname", None) == trace_wrapper
+            and code.co_filename == pytest_file
+        )
 
     # trylast, so that this runs after pytest's own --trace wrapper has
     # replaced pyfuncitem.obj.
