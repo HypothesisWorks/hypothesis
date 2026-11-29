@@ -101,6 +101,7 @@ from hypothesis.internal.entropy import deterministic_PRNG
 from hypothesis.internal.escalation import (
     InterestingOrigin,
     _last_frame_location,
+    abort_exceptions_to_reraise,
     current_pytest_item,
     format_exception,
     get_trimmed_traceback,
@@ -645,6 +646,10 @@ def execute_explicit_examples(state, wrapped_test, arguments, kwargs, original_s
                                 f"Expected a{'n' * vowel} {name} from @example({bits})"
                                 f"{reason}, but no exception was raised."
                             )
+            except abort_exceptions_to_reraise():
+                # The user quit the debugger or called pytest.exit(); stop now
+                # rather than reporting this as a failing explicit example.
+                raise
             except UnsatisfiedAssumption:
                 # Odd though it seems, we deliberately support explicit examples that
                 # are then rejected by a call to `assume()`.  As well as iterative
@@ -1287,6 +1292,7 @@ class StateForActualGivenExecution:
         except (
             FailedHealthCheck,
             *skip_exceptions_to_reraise(),
+            *abort_exceptions_to_reraise(),
         ):
             # These are fatal errors or control exceptions that should stop the
             # engine, so we re-raise them.
@@ -1575,6 +1581,10 @@ class StateForActualGivenExecution:
                             expected_traceback,
                         ),
                     )
+            except abort_exceptions_to_reraise():
+                # e.g. the user quit pdb while we were replaying the minimal
+                # failing example; don't report that as a (flaky) failure.
+                raise
             except StopTest as e:
                 # Link the expected exception from the first run. Not sure
                 # how to access the current exception, if it failed

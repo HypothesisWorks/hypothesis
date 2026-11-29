@@ -64,6 +64,30 @@ def _last_frame_location(tb: TracebackType) -> tuple[str, int | None]:
     return tb.tb_frame.f_code.co_filename, tb.tb_lineno
 
 
+def abort_exceptions_to_reraise() -> tuple[type[BaseException], ...]:
+    """Return a tuple of exceptions meaning 'the user wants to stop now'.
+
+    These are subclasses of ``Exception``, and so would otherwise be treated as
+    ordinary test failures, but they indicate that the user (or their test
+    runner) has asked to abort the whole run - e.g. by quitting a debugger
+    session or calling ``pytest.exit()``.  Like ``KeyboardInterrupt``, we
+    re-raise them immediately rather than shrinking, replaying, or saving them
+    to the database.
+    """
+    # As with skip_exceptions_to_reraise(), we check sys.modules to avoid
+    # importing anything: you can't be an instance of a type from an
+    # unimported module.
+    exceptions: list[type[BaseException]] = []
+    if "bdb" in sys.modules:
+        # Raised by `pdb` (and other bdb-based debuggers) on `quit` / EOF.
+        exceptions.append(sys.modules["bdb"].BdbQuit)
+    if "_pytest.outcomes" in sys.modules:
+        # Raised by pytest.exit(), which is also how pytest's own pdb wrapper
+        # implements `quit` under `--pdb`, `--trace`, and `breakpoint()`.
+        exceptions.append(sys.modules["_pytest.outcomes"].Exit)
+    return tuple(exceptions)
+
+
 def get_trimmed_traceback(
     exception: BaseException | None = None,
 ) -> TracebackType | None:
