@@ -210,6 +210,34 @@ Finally, all tests that are defined with Hypothesis automatically have ``@pytest
 
     If this causes problems, you can avoid loading the plugin with the ``-p no:hypothesispytest`` option.
 
+Debugging one failure at a time
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When a test finds several distinct failures, ``pytest --pdb`` can stop at the
+``@given`` line instead of in the test body. The failure report still shows the
+individual failures, but the debugger starts from the enclosing exception group.
+
+To inspect the local variables for one failure, register a debugging profile in
+``conftest.py``:
+
+.. code-block:: python
+
+    from hypothesis import settings
+
+    settings.register_profile("debug_one_failure", report_multiple_bugs=False)
+
+Then select it for a debugging run:
+
+.. code-block:: console
+
+    $ pytest --pdb --hypothesis-profile=debug_one_failure
+
+This sets |settings.report_multiple_bugs| to ``False`` for tests that inherit it
+from the selected profile, so the debugger can start at the failing line for a
+single example. If a test sets ``report_multiple_bugs=True`` explicitly, override
+that setting on the test instead. Run without the debugging profile to see
+multiple failures again.
+
 .. _statistics:
 
 Test statistics

@@ -95,6 +95,7 @@ their individual contributions.
 * `Israel Fruchter <https://github.com/fruch>`_
 * `Ivan Tham <https://github.com/pickfire>`_
 * `Iyassou Shimels <https://github.com/iyassou>`_
+* `Jac0bJ <https://github.com/Jac0bJ>`_
 * `Jack Massey <https://github.com/massey101>`_
 * `Jakub Nabaglo <https://github.com/nbgl>`_ (j@nab.gl)
 * `James Lamb <https://github.com/jameslamb>`_
