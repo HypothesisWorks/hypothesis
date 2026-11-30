@@ -18,6 +18,29 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.170.26:
+
+---------------------
+6.170.26 - 2026-11-30
+---------------------
+
+This patch fixes a shrinking pass that simultaneously reduces nearby integers
+with a fixed relative difference, which previously failed when shrinking
+towards a non-zero target (such as year values in
+:func:`~hypothesis.strategies.dates`).
+
+.. _v6.170.25:
+
+---------------------
+6.170.25 - 2026-11-30
+---------------------
+
+This patch fixes |st.shared| ignoring a ``key`` which is falsy, such as ``0``,
+``False`` or ``""``.  Strategies with the same falsy key now share a value,
+like strategies with any other key (:issue:`4992`).
+
+Thanks to Justin Guida for this fix!
+
 .. _v6.170.24:
 
 ---------------------

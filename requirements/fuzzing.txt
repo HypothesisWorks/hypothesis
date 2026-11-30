@@ -22,7 +22,7 @@ click==8.5.1
     #   -r requirements/coverage.in
     #   black
     #   hypothesis
-coverage[toml]==7.17.4
+coverage[toml]==7.17.5
     # via
     #   hypofuzz
     #   pytest-cov
@@ -30,7 +30,7 @@ dpcontracts==0.6.0
     # via -r requirements/coverage.in
 execnet==2.1.2
     # via pytest-xdist
-fakeredis==2.40.0
+fakeredis==2.41.0
     # via -r requirements/coverage.in
 h11==0.16.0
     # via
@@ -46,7 +46,7 @@ hyperframe==6.1.0
     # via h2
 hypofuzz==25.11.1
     # via -r requirements/fuzzing.in
-hypothesis[cli,watchdog]==6.170.17
+hypothesis[cli,watchdog]==6.170.23
     # via hypofuzz
 idna==3.20
     # via
@@ -72,7 +72,7 @@ numpy==2.5.5
     #   pandas
 outcome==1.3.0.post0
     # via trio
-packaging==26.3
+packaging==26.4
     # via
     #   black
     #   pytest
@@ -82,7 +82,7 @@ pathspec==1.1.1
     # via black
 pexpect==4.9.0
     # via -r requirements/test.in
-platformdirs==4.14.8
+platformdirs==4.14.9
     # via black
 pluggy==1.7.0
     # via
@@ -121,7 +121,7 @@ pytz==2026.6
     # via -r requirements/coverage.in
 pyyaml==6.0.4
     # via libcst
-redis==8.1.0
+redis==8.2.0
     # via fakeredis
 rich==15.0.0
     # via hypothesis
