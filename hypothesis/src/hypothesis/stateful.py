@@ -352,6 +352,7 @@ class RuleBasedStateMachine(metaclass=StateMachineMeta):
 
     _setup_state_per_class: ClassVar[dict[type, _SetupState]] = {}
     _supports_async: ClassVar[bool] = False
+    _test_case: ClassVar[type["_StateMachineTestCase"]]
 
     rules: list["Rule"]
     invariants: list["Invariant"]
@@ -579,8 +580,14 @@ class RuleBasedStateMachine(metaclass=StateMachineMeta):
     TestCase = TestCaseProperty()
 
     @classmethod
-    @lru_cache
     def _to_test_case(cls) -> type["_StateMachineTestCase"]:
+        # Stored on the class itself (not inherited, hence __dict__) so that the
+        # TestCase and any settings assigned to it live exactly as long as cls.
+        try:
+            return cls.__dict__["_test_case"]
+        except KeyError:
+            pass
+
         class StateMachineTestCase(unittest.TestCase):
             settings = Settings(deadline=None, suppress_health_check=list(HealthCheck))
 
@@ -592,7 +599,8 @@ class RuleBasedStateMachine(metaclass=StateMachineMeta):
 
         StateMachineTestCase.__name__ = cls.__name__ + ".TestCase"
         StateMachineTestCase.__qualname__ = cls.__qualname__ + ".TestCase"
-        return cast("type[_StateMachineTestCase]", StateMachineTestCase)
+        cls._test_case = cast("type[_StateMachineTestCase]", StateMachineTestCase)
+        return cls._test_case
 
 
 class AsyncioRuleBasedStateMachine(RuleBasedStateMachine):

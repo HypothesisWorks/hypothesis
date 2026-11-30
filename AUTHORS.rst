@@ -25,6 +25,7 @@ their individual contributions.
 * `Andrea Reina <https://www.github.com/andreareina>`_
 * `Andrew Sansom <https://www.github.com/qthequartermasterman>`_
 * `Anne Archibald <https://www.github.com/td-anne>`_
+* `Anubhav Lal <https://github.com/anubhavlal07>`_
 * `Arjoonn Sharma <https://github.com/thesage21>`_
 * `Arjun Aravind <https://github.com/Arjun-Aravind>`_
 * `Ben Anhalt <https://github.com/benanhalt>`_
@@ -75,6 +76,7 @@ their individual contributions.
 * `follower <https://www.github.com/follower>`_
 * `Francesc Elies <https://www.github.com/FrancescElies>`_
 * `Gabe Joseph <https://github.com/gjoseph92>`_
+* `Gabriele N. Tornetta <https://github.com/p403n1x87>`_
 * `Gary Donovan <https://www.github.com/garyd203>`_
 * `Genevieve Mendoza <https://www.github.com/genevieve-me>`_
 * `George Macon <https://www.github.com/gmacon>`_
@@ -111,6 +113,7 @@ their individual contributions.
 * `Joshua Boone <https://www.github.com/patchedwork>`_ (joshuaboone4190@gmail.com)
 * `Joshua Munn <https://www.github.com/jams2>`_ (public@elysee-munn.family)
 * `jmhsi <https://www.github.com/jmhsi>`_
+* `Justin Guida <https://github.com/jguida941>`_ (justinguidascell@gmail.com)
 * `Justus Magin <https://github.com/keewis>`_
 * `jwg4 <https://www.github.com/jwg4>`_
 * `Jyotheeswara Reddy Gottam <https://www.github.com/gjreddy>`_ (gjreddy1@gmail.com)
@@ -155,6 +158,7 @@ their individual contributions.
 * `Nicolas Erni <https://www.github.com/ThunderKey>`_
 * `Nikita Sobolev <https://github.com/sobolevn>`_ (mail@sobolevn.me)
 * `Oleg Höfling <https://github.com/hoefling>`_ (oleg.hoefling@gmail.com)
+* `patrick-immometrica <https://github.com/patrick-immometrica>`_
 * `Paul Ganssle <https://ganssle.io>`_ (paul@ganssle.io)
 * `Paul Kehrer <https://github.com/reaperhulk>`_
 * `Paul Lorett Amazona <https://github.com/whatevergeek>`_

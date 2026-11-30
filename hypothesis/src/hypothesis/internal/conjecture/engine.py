@@ -67,7 +67,10 @@ from hypothesis.internal.conjecture.providers import (
     PrimitiveProvider,
 )
 from hypothesis.internal.conjecture.shrinker import Shrinker, ShrinkPredicateT, sort_key
-from hypothesis.internal.escalation import InterestingOrigin
+from hypothesis.internal.escalation import (
+    InterestingOrigin,
+    abort_exceptions_to_reraise,
+)
 from hypothesis.internal.healthcheck import fail_health_check
 from hypothesis.internal.observability import Observation, with_observability_callback
 from hypothesis.reporting import base_report, report, verbose_report
@@ -600,6 +603,11 @@ class ConjectureRunner:
         except KeyboardInterrupt:
             interrupted = True
             raise
+        except abort_exceptions_to_reraise():
+            # e.g. quitting the debugger, or pytest.exit().  Like a
+            # KeyboardInterrupt, don't save or treat this as a test failure.
+            interrupted = True
+            raise
         except BackendCannotProceed as exc:
             _backend_cannot_proceed(exc, data)
             # skip the post-test-case tracking; we're pretending this never happened
@@ -730,7 +738,7 @@ class ConjectureRunner:
                         f"Raised {type(initial_exception).__name__} on "
                         f"backend={self.settings.backend!r}, but "
                         f"{desc_new_status} under backend='hypothesis'.",
-                        [initial_exception],
+                        [initial_exception] if initial_exception is not None else [],
                     )
 
                 self._cache(data)
