@@ -347,6 +347,7 @@ class RuleBasedStateMachine(metaclass=StateMachineMeta):
     """
 
     _setup_state_per_class: ClassVar[dict[type, _SetupState]] = {}
+    _test_case: ClassVar[type["_StateMachineTestCase"]]
 
     rules: list["Rule"]
     invariants: list["Invariant"]
