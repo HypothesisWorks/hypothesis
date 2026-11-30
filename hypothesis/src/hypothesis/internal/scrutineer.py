@@ -14,9 +14,11 @@ import re
 import subprocess
 import sys
 import sysconfig
+import threading
 import types
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Generator, Iterable
+from contextlib import contextmanager
 from enum import IntEnum
 from functools import lru_cache, reduce
 from os import sep
@@ -53,6 +55,7 @@ class Tracer:
 
     __slots__ = (
         "_branches",
+        "_monitoring_session",
         "_previous_location",
         "_should_trace",
         "_tried_and_failed_to_trace",
@@ -62,6 +65,7 @@ class Tracer:
         self._branches: set[Branch] = set()
         self._previous_location: Location | None = None
         self._tried_and_failed_to_trace = False
+        self._monitoring_session: _MonitoringSession | None = None
         self._should_trace = should_trace and self.can_trace()
 
     @staticmethod
@@ -69,6 +73,8 @@ class Tracer:
         if PYPY:
             return False
         if hasattr(sys, "monitoring"):
+            if (session := _current_session()) is not None and session.registered:
+                return session.tracer is None
             return sys.monitoring.get_tool(MONITORING_TOOL_ID) is None
         return sys.gettrace() is None  # pragma: no cover  # only on Python < 3.12
 
@@ -114,19 +120,21 @@ class Tracer:
             sys.settrace(self.trace)
             return self
 
-        try:
-            sys.monitoring.use_tool_id(MONITORING_TOOL_ID, "scrutineer")
-        except ValueError:  # pragma: no cover
+        if (session := _current_session()) is not None:
+            if not session.registered:
+                if not _register_monitoring(session):  # pragma: no cover
+                    # see the race condition below
+                    self._tried_and_failed_to_trace = True
+                    return self
+                session.registered = True
+            session.tracer = self
+            self._monitoring_session = session
+            return self
+
+        if not _register_monitoring(self):  # pragma: no cover
             # another thread may have registered a tool for MONITORING_TOOL_ID
             # since we checked in can_trace; this is a rare race condition.
             self._tried_and_failed_to_trace = True
-            return self
-
-        for event, callback_name in MONITORING_EVENTS.items():
-            sys.monitoring.set_events(MONITORING_TOOL_ID, event)
-            callback = getattr(self, callback_name)
-            sys.monitoring.register_callback(MONITORING_TOOL_ID, event, callback)
-
         return self
 
     def __exit__(self, *args, **kwargs):
@@ -140,14 +148,98 @@ class Tracer:
         if self._tried_and_failed_to_trace:
             return  # pragma: no cover  # only true after the race in __enter__ above
 
-        # work around free_tool_id not clearing events and callbacks on 3.12 and 3.13.
-        # These set_events and register_callback lines can be removed when we drop support
-        # for 3.13. See https://github.com/python/cpython/issues/111963.
-        sys.monitoring.set_events(MONITORING_TOOL_ID, 0)
-        for event in MONITORING_EVENTS:
-            sys.monitoring.register_callback(MONITORING_TOOL_ID, event, None)
+        if (session := self._monitoring_session) is not None:
+            session.tracer = None
+            self._monitoring_session = None
+            return
 
-        sys.monitoring.free_tool_id(MONITORING_TOOL_ID)
+        _release_monitoring()
+
+
+def _register_monitoring(owner: object) -> bool:
+    try:
+        sys.monitoring.use_tool_id(MONITORING_TOOL_ID, "scrutineer")
+    except ValueError:  # pragma: no cover
+        return False
+
+    for event, callback_name in MONITORING_EVENTS.items():
+        sys.monitoring.set_events(MONITORING_TOOL_ID, event)
+        callback = getattr(owner, callback_name)
+        sys.monitoring.register_callback(MONITORING_TOOL_ID, event, callback)
+    return True
+
+
+def _release_monitoring() -> None:
+    # work around free_tool_id not clearing events and callbacks on 3.12 and 3.13.
+    # These set_events and register_callback lines can be removed when we drop support
+    # for 3.13. See https://github.com/python/cpython/issues/111963.
+    sys.monitoring.set_events(MONITORING_TOOL_ID, 0)
+    for event in MONITORING_EVENTS:
+        sys.monitoring.register_callback(MONITORING_TOOL_ID, event, None)
+
+    sys.monitoring.free_tool_id(MONITORING_TOOL_ID)
+
+
+class _MonitoringSession:
+    """Keeps the sys.monitoring registration of scrutineer alive across the
+    Tracer contexts of a test run, which only swap the active tracer.
+
+    Registering for every test case is costly: it re-instruments the code that
+    runs, and re-enables the locations we have disabled."""
+
+    __slots__ = ("owner", "registered", "tracer")
+
+    def __init__(self) -> None:
+        self.owner = threading.get_ident()
+        self.registered = False
+        self.tracer: Tracer | None = None
+
+    def trace_line(
+        self, code: types.CodeType, line_number: int
+    ) -> None:  # pragma: no cover
+        # See Tracer.trace_line. Lines that run between test cases, when there
+        # is no active tracer, must not be disabled if they might be traced.
+        fname = code.co_filename
+        if not should_trace_file(fname):
+            return sys.monitoring.DISABLE  # type: ignore
+        if (tracer := self.tracer) is not None:
+            current_location = (fname, line_number)
+            tracer._branches.add((tracer._previous_location, current_location))
+            tracer._previous_location = current_location
+
+
+_session: _MonitoringSession | None = None
+_session_lock = threading.Lock()
+
+
+def _current_session() -> _MonitoringSession | None:
+    session = _session
+    if session is None or session.owner != threading.get_ident():
+        return None
+    return session
+
+
+@contextmanager
+def monitoring_session() -> Generator[None, None, None]:
+    """Share a single sys.monitoring registration between all the tracers
+    of a test run on this thread, from the first one until the end of the run."""
+    global _session
+    session = None
+    if hasattr(sys, "monitoring") and not PYPY:  # pragma: no branch
+        with _session_lock:
+            if _session is None:
+                session = _session = _MonitoringSession()
+    if session is None:
+        # nested in, or concurrent with, another session
+        yield
+        return
+
+    try:
+        yield
+    finally:
+        _session = None
+        if session.registered:
+            _release_monitoring()
 
 
 UNHELPFUL_LOCATIONS = (
