@@ -37,6 +37,7 @@ from hypothesis.strategies._internal.lazy import unwrap_strategies
 from tests.common.utils import skipif_time_unpatched
 from tests.conjecture.common import (
     SOME_LABEL,
+    clamped_shrink_towards,
     float_constr,
     integer_constr,
     interesting_origin,
@@ -520,49 +521,52 @@ def test_can_simultaneously_lower_non_duplicated_nearby_integers(n_gap):
     assert shrinker.choices == (1, 0) + (0,) * n_gap + (1,)
 
 
-@pytest.mark.parametrize(
-    "min_value, max_value, shrink_towards, start, predicate, expected",
-    [
-        (
-            1000,
-            2000,
-            1000,
-            (1500, 1501),
-            lambda x, y: y == x + 1 and x >= 1005,
-            (1005, 1006),
-        ),
-        (
-            1000,
-            2000,
-            2000,
-            (1500, 1501),
-            lambda x, y: y == x + 1 and x <= 1995,
-            (1995, 1996),
-        ),
-        (
-            -1000,
-            -500,
-            -500,
-            (-900, -899),
-            lambda x, y: y == x + 1 and x <= -505,
-            (-505, -504),
-        ),
-        (0, 2000, 1000, (1500, 1501), lambda x, y: y == x + 1, (1000, 1001)),
-        (0, 2000, 1000, (500, 501), lambda x, y: y == x + 1, (1000, 1001)),
-    ],
+@given(
+    nodes(choice_types=["integer"], was_forced=False),
+    nodes(choice_types=["integer"], was_forced=False),
+    st.integers(0, 2),
 )
-def test_lower_integers_together_with_shrink_towards(
-    min_value, max_value, shrink_towards, start, predicate, expected
-):
-    @shrinking_from(start)
+@example(
+    ChoiceNode(
+        type="integer",
+        value=1500,
+        constraints=integer_constr(0, 2000, shrink_towards=1000),
+        was_forced=False,
+    ),
+    ChoiceNode(
+        type="integer",
+        value=1501,
+        constraints=integer_constr(0, 2000, shrink_towards=1000),
+        was_forced=False,
+    ),
+    0,
+)
+@settings(suppress_health_check=[HealthCheck.filter_too_much])
+def test_lower_integers_together(node1, node2, n_gap):
+    assume(not node1.trivial)
+    difference = node2.value - node1.value
+
+    @shrinking_from((node1.value,) + (0,) * n_gap + (node2.value,))
     def shrinker(data: ConjectureData):
-        x = data.draw_integer(min_value, max_value, shrink_towards=shrink_towards)
-        y = data.draw_integer(min_value, max_value, shrink_towards=shrink_towards)
-        if predicate(x, y):
+        v1 = data.draw_integer(**node1.constraints)
+        for _ in range(n_gap):
+            data.draw_integer(0, 0)
+        v2 = data.draw_integer(**node2.constraints)
+        if v2 - v1 == difference:
             data.mark_interesting(interesting_origin())
 
     shrinker.fixate_shrink_passes([ShrinkPass(shrinker.lower_integers_together)])
-    assert shrinker.choices == expected
+
+    # node1 should move as close to its shrink_towards as node2's bounds allow,
+    # with the difference preserved.
+    expected = clamped_shrink_towards(node1.constraints)
+    c2 = node2.constraints
+    if c2["min_value"] is not None:
+        expected = max(expected, c2["min_value"] - difference)
+    if c2["max_value"] is not None:
+        expected = min(expected, c2["max_value"] - difference)
+    assert shrinker.choices[0] == expected
+    assert shrinker.choices[-1] == expected + difference
 
 
 def test_redistribute_with_forced_node_integer():
