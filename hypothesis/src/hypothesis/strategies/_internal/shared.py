@@ -36,7 +36,7 @@ class SharedStrategy(SearchStrategy[Ex]):
     # Ideally would be -> Ex, but key collisions with different-typed values are
     # possible. See https://github.com/HypothesisWorks/hypothesis/issues/4301.
     def do_draw(self, data: ConjectureData) -> Any:
-        key = self.key or self
+        key = self.key if self.key is not None else self
         if key not in data._shared_strategy_draws:
             drawn = data.draw(self.base)
             data._shared_strategy_draws[key] = (drawn, self)

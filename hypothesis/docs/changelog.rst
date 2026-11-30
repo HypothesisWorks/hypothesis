@@ -18,6 +18,34 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.170.25:
+
+---------------------
+6.170.25 - 2026-11-30
+---------------------
+
+This patch fixes |st.shared| ignoring a ``key`` which is falsy, such as ``0``,
+``False`` or ``""``.  Strategies with the same falsy key now share a value,
+like strategies with any other key (:issue:`4992`).
+
+Thanks to Justin Guida for this fix!
+
+.. _v6.170.24:
+
+---------------------
+6.170.24 - 2026-11-29
+---------------------
+
+Quitting the debugger (``q`` in :mod:`pdb`, which raises :class:`bdb.BdbQuit`,
+or :func:`pytest.exit`, which pytest's own debugger wrapper uses) inside a
+test decorated with :func:`@given <hypothesis.given>` now stops the run
+immediately, in the same way as :class:`KeyboardInterrupt`.
+
+Previously these exceptions were treated as ordinary test failures, so
+Hypothesis would go on to shrink the "failure", hitting any ``breakpoint()``
+in the test again on every shrink attempt and making it very hard to get out
+of the debugger.
+
 .. _v6.170.23:
 
 ---------------------
