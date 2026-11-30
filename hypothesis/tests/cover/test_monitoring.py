@@ -24,7 +24,7 @@ from hypothesis.internal.scrutineer import (
     monitoring_session,
 )
 
-from tests.common.utils import skipif_threading
+from tests.common.utils import skipif_emscripten, skipif_threading
 
 
 @contextmanager
@@ -128,7 +128,22 @@ def test_monitoring_session_shares_registration_between_tracers():
                 assert Tracer.can_trace()
                 assert sys.monitoring.get_tool(MONITORING_TOOL_ID) == "scrutineer"
 
-        # the session belongs to this thread; others see the tool id as taken
+    assert_monitoring_released()
+
+
+@skipif_threading
+@skipif_emscripten
+@pytest.mark.skipif(sys.version_info[:2] < (3, 12), reason="new namespace")
+@pytest.mark.skipif(PYPY, reason="scrutineer is disabled on PyPy")
+def test_monitoring_session_belongs_to_its_thread():
+    if sys.monitoring.get_tool(MONITORING_TOOL_ID) is not None:
+        pytest.skip("monitoring tool id is already in use")
+
+    with monitoring_session():
+        with Tracer(should_trace=True):
+            pass
+
+        # other threads see the tool id as taken, and can't attach to the session
         other = []
         thread = threading.Thread(target=lambda: other.append(Tracer.can_trace()))
         thread.start()
