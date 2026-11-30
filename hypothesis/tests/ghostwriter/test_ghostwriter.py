@@ -18,6 +18,7 @@ import socket
 import subprocess
 import sys
 import time
+import tokenize
 import unittest
 import unittest.mock
 from collections.abc import KeysView, Sequence, Sized, ValuesView
@@ -136,6 +137,25 @@ def test_ghostwriter_preserves_unicode_line_separators():
         ghostwriter._st_strategy_names(source)
         == 'st.tuples(st.just("\u2028"), st.text())'
     )
+
+
+def test_ghostwriter_preserves_keyword_names():
+    source = 'builds(dict, text=just("text"))'
+    assert (
+        ghostwriter._st_strategy_names(source)
+        == 'st.builds(dict, text=st.just("text"))'
+    )
+
+
+def test_ghostwriter_qualifies_names_in_single_token_fstring(monkeypatch):
+    source = 'rf"π text {{x}} {just(1)!r}"'
+    # Python 3.11 returns the whole f-string as one STRING token. Exercise
+    # that tokenizer output on newer Pythons, which tokenize the fields.
+    token = tokenize.TokenInfo(
+        tokenize.STRING, source, (1, 0), (1, len(source)), source
+    )
+    monkeypatch.setattr(tokenize, "generate_tokens", lambda readline: iter([token]))
+    assert ghostwriter._st_strategy_names(source) == 'rf"π text {{x}} {st.just(1)!r}"'
 
 
 def timsort(seq: Sequence[int]) -> list[int]:
