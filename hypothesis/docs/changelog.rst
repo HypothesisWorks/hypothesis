@@ -18,6 +18,14 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.170.27:
+
+---------------------
+6.170.27 - 2026-11-30
+---------------------
+
+This patch fixes a bug where settings applied to a |RuleBasedStateMachine| subclass with the |@settings| decorator were silently discarded once more than 128 state machine classes had been created.
+
 .. _v6.170.26:
 
 ---------------------
