@@ -18,7 +18,6 @@ import socket
 import subprocess
 import sys
 import time
-import tokenize
 import unittest
 import unittest.mock
 from collections.abc import KeysView, Sequence, Sized, ValuesView
@@ -35,7 +34,7 @@ import pytest
 from hypothesis import HealthCheck, assume, settings
 from hypothesis.errors import InvalidArgument, Unsatisfiable
 from hypothesis.extra import cli, ghostwriter
-from hypothesis.strategies import builds, from_type, just, lists
+from hypothesis.strategies import builds, from_type, just, lists, text
 from hypothesis.strategies._internal.core import from_regex
 from hypothesis.strategies._internal.lazy import LazyStrategy
 
@@ -112,7 +111,7 @@ def test_ghostwriter_exploits_arguments_with_enum_defaults():
         test()
 
 
-StringModes = Literal["text", "lists()", "it's binary", 'say "don\'t text"']
+StringModes = Literal["text", "binary", "lists()", "it's binary", 'say "don\'t text"']
 
 
 def takes_string_literal(mode: StringModes):
@@ -121,6 +120,29 @@ def takes_string_literal(mode: StringModes):
 
 def test_ghostwriter_preserves_string_literals():
     get_test_function(ghostwriter.fuzz(takes_string_literal))()
+
+
+def takes_strategy_factory(factory=text):
+    assert factory is text
+
+
+def test_ghostwriter_qualifies_strategy_values():
+    get_test_function(ghostwriter.fuzz(takes_strategy_factory))()
+
+
+def takes_default_binding(callback=lambda text=1: text + 1):
+    assert callback() == 2
+
+
+def takes_comprehension_binding(
+    callback=lambda values: [text + "!" for text in values],
+):
+    assert callback(["a"]) == ["a!"]
+
+
+@pytest.mark.parametrize("func", [takes_default_binding, takes_comprehension_binding])
+def test_ghostwriter_preserves_lambda_bindings(func):
+    get_test_function(ghostwriter.fuzz(func))()
 
 
 def takes_formatter(formatter=lambda n: f"\t{{{just(n)!r}"):
@@ -139,6 +161,11 @@ def test_ghostwriter_preserves_unicode_line_separators():
     )
 
 
+def test_ghostwriter_preserves_unicode_identifiers():
+    source = "just(lambda 𝑡𝑒𝑥𝑡: [𝑡𝑒𝑥𝑡])"
+    assert ghostwriter._st_strategy_names(source) == f"st.{source}"
+
+
 def test_ghostwriter_preserves_keyword_names():
     source = 'builds(dict, text=just("text"))'
     assert (
@@ -147,14 +174,8 @@ def test_ghostwriter_preserves_keyword_names():
     )
 
 
-def test_ghostwriter_qualifies_names_in_single_token_fstring(monkeypatch):
+def test_ghostwriter_qualifies_fstring_expressions():
     source = 'rf"π text {{x}} {just(1)!r}"'
-    # Python 3.11 returns the whole f-string as one STRING token. Exercise
-    # that tokenizer output on newer Pythons, which tokenize the fields.
-    token = tokenize.TokenInfo(
-        tokenize.STRING, source, (1, 0), (1, len(source)), source
-    )
-    monkeypatch.setattr(tokenize, "generate_tokens", lambda readline: iter([token]))
     assert ghostwriter._st_strategy_names(source) == 'rf"π text {{x}} {st.just(1)!r}"'
 
 

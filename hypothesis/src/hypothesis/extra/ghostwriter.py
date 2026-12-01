@@ -79,7 +79,6 @@ import inspect
 import os
 import re
 import sys
-import tokenize
 import types
 import warnings
 from collections import OrderedDict, defaultdict
@@ -817,39 +816,28 @@ def _write_call(
 
 
 def _st_strategy_names(s: str) -> str:
-    """Qualify strategy names without modifying string literals."""
-    # Use the same physical lines for tokenization and insertion. A Unicode
-    # line separator inside a string is part of the value.
-    source = StringIO(s, newline="")
-    tokens = list(tokenize.generate_tokens(source.readline))
-    source.seek(0)
-    lines = source.readlines()
-    names = {
-        (token.start[0] - 1, token.start[1], token.string)
-        for token in tokens
-        if token.type == tokenize.NAME and token.string in st.__all__
-    }
-    if any(
-        token.type == tokenize.STRING and token.string.lower().startswith(("f", "rf"))
-        for token in tokens
-    ):
-        # On Python 3.11 a whole f-string is a single token. The AST locates
-        # names inside its replacement fields, using UTF-8 byte offsets.
-        for node in ast.walk(ast.parse(s, mode="eval")):
-            if not isinstance(node, ast.Name) or node.id not in st.__all__:
-                continue
-            row = node.lineno - 1
-            col = len(lines[row].encode()[: node.col_offset].decode())
-            names.add((row, col, node.id))
-
-    # Work backwards to preserve the original positions.
-    for row, col, name in sorted(names, reverse=True):
-        line = lines[row]
-        suffix = line[col + len(name) :]
-        if not suffix or suffix[0] in "= ":
+    """Qualify strategy names without matching string literals."""
+    # AST columns are UTF-8 byte offsets; StringIO preserves physical lines.
+    lines = [line.encode() for line in StringIO(s, newline="")]
+    names = []
+    for node in ast.walk(ast.parse(s, mode="eval")):
+        if not (
+            isinstance(node, ast.Name)
+            and isinstance(node.ctx, ast.Load)
+            and node.id in st.__all__
+        ):
             continue
-        lines[row] = line[:col] + "st." + line[col:]
-    return "".join(lines)
+        row = node.lineno - 1
+        # The AST normalizes identifiers, but the old matcher used their spelling.
+        if lines[row][node.col_offset : node.end_col_offset] != node.id.encode():
+            continue
+        # Keep the existing suffix rule for compatibility with callbacks.
+        suffix = lines[row][node.end_col_offset :]
+        if suffix and suffix[0] not in b"= ":
+            names.append((row, node.col_offset))
+    for row, col in sorted(names, reverse=True):
+        lines[row] = lines[row][:col] + b"st." + lines[row][col:]
+    return b"".join(lines).decode()
 
 
 def _make_test_body(
