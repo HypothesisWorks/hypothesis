@@ -267,12 +267,15 @@ class ModuleLocation(IntEnum):
     @classmethod
     @lru_cache(1024)
     def from_path(cls, path: str) -> "ModuleLocation":
-        resolved = Path(path).resolve()
+        # Check the unresolved path too, since e.g. the stdlib and site-packages
+        # of a nixpkgs python3.withPackages environment are directories of
+        # symlinks to elsewhere in the nix store.
+        paths = {Path(path), Path(path).resolve()}
         # site-packages may be a subdir of stdlib or platlib, so it's important to
         # check is_relative_to for this before the stdlib.
-        if any(resolved.is_relative_to(p) for p in SITE_PACKAGES_DIRS):
+        if any(p.is_relative_to(d) for p in paths for d in SITE_PACKAGES_DIRS):
             return cls.SITE_PACKAGES
-        if any(resolved.is_relative_to(p) for p in STDLIB_DIRS):
+        if any(p.is_relative_to(d) for p in paths for d in STDLIB_DIRS):
             return cls.STDLIB
         return cls.LOCAL
 
