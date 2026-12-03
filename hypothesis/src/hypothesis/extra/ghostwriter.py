@@ -76,9 +76,11 @@ import builtins
 import contextlib
 import enum
 import inspect
+import io
 import os
 import re
 import sys
+import tokenize
 import types
 import warnings
 from collections import OrderedDict, defaultdict
@@ -672,6 +674,48 @@ def _imports_for_strategy(strategy):
     return imports
 
 
+def _strip_prefix_outside_strings(code: str, prefix: str) -> str:
+    """Remove ``prefix`` from ``code``, except inside string literals.
+
+    We strip module prefixes such as ``"builtins."`` from generated code
+    for readability, but a string *value* like ``"builtins.marker"`` must
+    be preserved - removing the prefix there would change the value and
+    break the generated test (see issue #5003).
+
+    We locate the string literals with :mod:`tokenize` and only replace in
+    the code between them, so dotted names (which span several tokens)
+    are still stripped, and the formatting of the code is untouched.
+    """
+    try:
+        tokens = tokenize.generate_tokens(io.StringIO(code).readline)
+    except (tokenize.TokenError, SyntaxError, IndentationError):
+        # If the code cannot be tokenized, fall back to the old behaviour.
+        return code.replace(prefix, "")
+
+    lines = code.splitlines(keepends=True)
+
+    def offset(pos: tuple[int, int]) -> int:
+        row, col = pos
+        return sum(map(len, lines[: row - 1])) + col
+
+    # STRING covers plain and f-string literals on Python 3.11; on 3.12+
+    # the text inside an f-string is an FSTRING_MIDDLE token, while the
+    # expressions in braces are ordinary code tokens.
+    spans = sorted(
+        (offset(tok.start), offset(tok.end))
+        for tok in tokens
+        if tokenize.tok_name.get(tok.type) in ("STRING", "FSTRING_MIDDLE")
+    )
+    out = []
+    pos = 0
+    for start, end in spans:
+        out.append(code[pos:start].replace(prefix, ""))
+        out.append(code[start:end])
+        pos = end
+    out.append(code[pos:].replace(prefix, ""))
+    return "".join(out)
+
+
 def _valid_syntax_repr(strategy):
     # For binary_op, we pass a variable name - so pass it right back again.
     if isinstance(strategy, str):
@@ -711,10 +755,9 @@ def _valid_syntax_repr(strategy):
         # Return a syntactically-valid strategy repr, including fixing some
         # strategy reprs and replacing invalid syntax reprs with `"nothing()"`.
         # String-replace to hide the special case in from_type() for Decimal('snan')
-        r = (
-            repr(strategy)
-            .replace(".filter(_can_hash)", "")
-            .replace("hypothesis.strategies.", "")
+        r = _strip_prefix_outside_strings(
+            repr(strategy).replace(".filter(_can_hash)", ""),
+            "hypothesis.strategies.",
         )
         # Replace <unknown> with ... in confusing lambdas
         r = re.sub(r"(lambda.*?: )(<unknown>)([,)])", r"\1...\3", r)
@@ -1092,7 +1135,10 @@ def _are_annotations_used(*functions: Callable) -> bool:
 def _make_test(imports: ImportSet, body: str) -> str:
     # Discarding "builtins." and "__main__" probably isn't particularly useful
     # for user code, but important for making a good impression in demos.
-    body = body.replace("builtins.", "").replace("__main__.", "")
+    # Only strip them outside string literals, so that e.g. the string
+    # value "builtins.marker" is preserved (see issue #5003).
+    body = _strip_prefix_outside_strings(body, "builtins.")
+    body = _strip_prefix_outside_strings(body, "__main__.")
     imports |= {("hypothesis", "given"), ("hypothesis", "strategies as st")}
     if "        reject()\n" in body:
         imports.add(("hypothesis", "reject"))

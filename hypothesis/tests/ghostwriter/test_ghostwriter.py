@@ -25,7 +25,7 @@ from decimal import Decimal
 from pathlib import Path
 from textwrap import dedent
 from types import FunctionType, ModuleType
-from typing import Any, ForwardRef, TypeVar
+from typing import Any, ForwardRef, Literal, TypeVar
 
 import attr
 import click
@@ -283,6 +283,37 @@ def test_no_hashability_filter():
     source_code = ghostwriter.fuzz(hopefully_hashable)
     assert "@given(foo=st.sets(st.decimals()))" in source_code
     assert "_can_hash" not in source_code
+
+
+def takes_builtins_literal(x: Literal["builtins.marker"]):
+    assert x == "builtins.marker"
+
+
+def takes_dunder_main_literal(x: Literal["__main__.marker"]):
+    assert x == "__main__.marker"
+
+
+def takes_strategies_literal(x: Literal["hypothesis.strategies.marker"]):
+    assert x == "hypothesis.strategies.marker"
+
+
+@pytest.mark.parametrize(
+    "func,value",
+    [
+        (takes_builtins_literal, "builtins.marker"),
+        (takes_dunder_main_literal, "__main__.marker"),
+        (takes_strategies_literal, "hypothesis.strategies.marker"),
+    ],
+)
+def test_ghostwriter_preserves_module_prefixes_in_string_literals(func, value):
+    # Regression test for issue #5003: the ghostwriter strips module
+    # prefixes such as "builtins." from generated code for readability,
+    # but must not strip them from string literals, where they are
+    # part of the value.
+    source_code = ghostwriter.fuzz(func)
+    assert f'st.just("{value}")' in source_code
+    # The generated test should pass, i.e. draw the declared value.
+    get_test_function(source_code)()
 
 
 @pytest.mark.parametrize(
