@@ -16,7 +16,9 @@ import pytest
 
 @pytest.mark.parametrize("name", ["stateful", "provisional"])
 def test_submodules_available_as_attributes_after_plain_import(name):
-    code = f"import hypothesis; assert hypothesis.{name}.__name__ == 'hypothesis.{name}'"
+    code = (
+        f"import hypothesis; assert hypothesis.{name}.__name__ == 'hypothesis.{name}'"
+    )
     subprocess.run([sys.executable, "-c", code], check=True)
 
 
