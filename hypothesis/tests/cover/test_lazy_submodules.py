@@ -13,7 +13,10 @@ import sys
 
 import pytest
 
+from tests.common.utils import skipif_emscripten
 
+
+@skipif_emscripten
 @pytest.mark.parametrize("name", ["stateful", "provisional"])
 def test_submodules_available_as_attributes_after_plain_import(name):
     code = (
@@ -22,6 +25,7 @@ def test_submodules_available_as_attributes_after_plain_import(name):
     subprocess.run([sys.executable, "-c", code], check=True)
 
 
+@skipif_emscripten
 def test_unknown_attribute_still_raises():
     code = (
         "import hypothesis\n"
