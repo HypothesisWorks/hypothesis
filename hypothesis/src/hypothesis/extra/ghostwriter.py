@@ -815,16 +815,66 @@ def _write_call(
     )
 
 
+def _scoped_nodes(tree):
+    """Yield expressions with the names bound in their lexical scope."""
+    pending = [(tree, frozenset())]
+    while pending:
+        node, scope = pending.pop()
+        yield node, scope
+        if isinstance(node, ast.Lambda):
+            args = {
+                arg.arg
+                for arg in ast.iter_child_nodes(node.args)
+                if isinstance(arg, ast.arg)
+            }
+            # Assignment expressions bind in the containing function, even
+            # when written inside a comprehension. Nested functions own theirs.
+            todo = [node.body]
+            while todo:
+                child = todo.pop()
+                if isinstance(child, ast.NamedExpr):
+                    args.add(child.target.id)
+                if isinstance(child, ast.Lambda):
+                    todo.append(child.args)
+                else:
+                    todo.extend(ast.iter_child_nodes(child))
+            pending.append((node.body, scope | args))
+            pending.append((node.args, scope))
+        elif isinstance(
+            node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+        ):
+            targets = {
+                n.id
+                for g in node.generators
+                for n in ast.walk(g.target)
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+            }
+            inner = scope | targets
+            pending.append((node.generators[0].iter, scope))
+            for i, generator in enumerate(node.generators):
+                pending.append((generator.target, inner))
+                if i:
+                    pending.append((generator.iter, inner))
+                pending.extend((condition, inner) for condition in generator.ifs)
+            values = (
+                [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
+            )
+            pending.extend((part, inner) for part in values)
+        else:
+            pending.extend((part, scope) for part in ast.iter_child_nodes(node))
+
+
 def _st_strategy_names(s: str) -> str:
     """Qualify strategy names without matching string literals."""
     # AST columns are UTF-8 byte offsets; StringIO preserves physical lines.
     lines = [line.encode() for line in StringIO(s, newline="")]
     names = []
-    for node in ast.walk(ast.parse(s, mode="eval")):
+    for node, bound in _scoped_nodes(ast.parse(s, mode="eval")):
         if not (
             isinstance(node, ast.Name)
             and isinstance(node.ctx, ast.Load)
             and node.id in st.__all__
+            and node.id not in bound
         ):
             continue
         row = node.lineno - 1
