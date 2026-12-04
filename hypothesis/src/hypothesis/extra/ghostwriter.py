@@ -113,6 +113,7 @@ from hypothesis.strategies._internal.core import BuildsStrategy
 from hypothesis.strategies._internal.deferred import DeferredStrategy
 from hypothesis.strategies._internal.flatmapped import FlatMapStrategy
 from hypothesis.strategies._internal.lazy import LazyStrategy, unwrap_strategies
+from hypothesis.strategies._internal.misc import JustStrategy
 from hypothesis.strategies._internal.strategies import (
     FilteredStrategy,
     MappedStrategy,
@@ -566,7 +567,7 @@ def _get_strategies(
             raise NotImplementedError("Expected to pass everything as kwargs")
 
         for k, v in strat.kwargs.items():
-            if _valid_syntax_repr(v)[1] == "nothing()" and k in hints:
+            if k in hints and _valid_syntax_repr(v)[1] == "nothing()":
                 # e.g. from_type(Hashable) is OK but the unwrapped repr is not
                 v = LazyStrategy(st.from_type, (hints[k],), {})
             if k in given_strategies:
@@ -673,59 +674,69 @@ def _imports_for_strategy(strategy):
     return imports
 
 
-def _valid_syntax_repr(strategy):
-    # For binary_op, we pass a variable name - so pass it right back again.
+def _valid_syntax_repr(strategy, *, qualified=False):
+    prefix = "st." if qualified else ""
+    try:
+        return _strategy_repr(strategy, prefix)
+    except (SyntaxError, RecursionError, InvalidArgument):
+        return set(), f"{prefix}nothing()"
+
+
+def _strategy_repr(strategy, prefix):
+    # Some callers already supply source, such as the shared operands variable.
     if isinstance(strategy, str):
-        return set(), strategy
+        return set(), _st_strategy_names(strategy) if prefix else strategy
     # Flatten and de-duplicate any one_of strategies, whether that's from resolving
     # a Union type or combining inputs to multiple functions.
-    try:
-        if isinstance(strategy, DeferredStrategy):
-            strategy = strategy.wrapped_strategy
-        if isinstance(strategy, OneOfStrategy):
-            seen = set()
-            elems = []
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", SmallSearchSpaceWarning)
-                strategy.element_strategies  # might warn on first access
-            for s in strategy.element_strategies:
-                if isinstance(s, SampledFromStrategy) and s.elements == (os.environ,):
-                    continue
-                if repr(s) not in seen:
-                    elems.append(s)
-                    seen.add(repr(s))
-            strategy = st.one_of(elems or st.nothing())
-        # hardcode some special cases for nicer reprs
-        if strategy == st.text().wrapped_strategy:
-            return set(), "text()"
-        if strategy == st.from_type(type):
-            return set(), "from_type(type)"
-        # Remove any typevars; we don't exploit them so they're just clutter here
-        if (
-            isinstance(strategy, LazyStrategy)
-            and strategy.function.__name__ == st.from_type.__name__
-            and strategy._LazyStrategy__representation is None
-        ):
-            strategy._LazyStrategy__args = tuple(
-                _strip_typevars(a) for a in strategy._LazyStrategy__args
-            )
-        # Return a syntactically-valid strategy repr, including fixing some
-        # strategy reprs and replacing invalid syntax reprs with `"nothing()"`.
-        # String-replace to hide the special case in from_type() for Decimal('snan')
-        r = (
-            repr(strategy)
-            .replace(".filter(_can_hash)", "")
-            .replace("hypothesis.strategies.", "")
+    if isinstance(strategy, DeferredStrategy):
+        strategy = strategy.wrapped_strategy
+    if isinstance(strategy, OneOfStrategy):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SmallSearchSpaceWarning)
+            branches = strategy.element_strategies
+        sources = {}
+        for branch in branches:
+            if isinstance(branch, SampledFromStrategy) and branch.elements == (
+                os.environ,
+            ):
+                continue
+            # Qualify each branch before comparing its source. Two callbacks
+            # with identical spelling can refer to different objects.
+            branch_imports, source = _strategy_repr(branch, prefix)
+            sources.setdefault(source, branch_imports)
+        imports = set().union(*sources.values())
+        if len(sources) > 1:
+            return imports, f"{prefix}one_of({', '.join(sources)})"
+        return imports, next(iter(sources), f"{prefix}nothing()")
+    # hardcode some special cases for nicer reprs
+    if strategy == st.text().wrapped_strategy:
+        return set(), f"{prefix}text()"
+    if strategy == st.from_type(type):
+        return set(), f"{prefix}from_type(type)"
+    # Remove any typevars; we don't exploit them so they're just clutter here
+    if (
+        isinstance(strategy, LazyStrategy)
+        and strategy.function.__name__ == st.from_type.__name__
+        and strategy._LazyStrategy__representation is None
+    ):
+        strategy._LazyStrategy__args = tuple(
+            _strip_typevars(a) for a in strategy._LazyStrategy__args
         )
-        # Replace <unknown> with ... in confusing lambdas
-        r = re.sub(r"(lambda.*?: )(<unknown>)([,)])", r"\1...\3", r)
-        compile(r, "<string>", "eval")
-        # Finally, try to work out the imports we need for builds(), .map(),
-        # .filter(), and .flatmap() to work without NameError
-        imports = {i for i in _imports_for_strategy(strategy) if i[1] in r}
-        return imports, r
-    except (SyntaxError, RecursionError, InvalidArgument):
-        return set(), "nothing()"
+    # Return a syntactically-valid strategy repr, including fixing some
+    # strategy reprs and replacing invalid syntax reprs with `"nothing()"`.
+    # String-replace to hide the special case in from_type() for Decimal('snan')
+    r = (
+        repr(strategy)
+        .replace(".filter(_can_hash)", "")
+        .replace("hypothesis.strategies.", "")
+    )
+    # Replace <unknown> with ... in confusing lambdas
+    r = re.sub(r"(lambda.*?: )(<unknown>)([,)])", r"\1...\3", r)
+    compile(r, "<string>", "eval")
+    # Finally, try to work out the imports we need for builds(), .map(),
+    # .filter(), and .flatmap() to work without NameError
+    imports = {i for i in _imports_for_strategy(strategy) if i[1] in r}
+    return imports, _st_strategy_names(r, strategy) if prefix else r
 
 
 # When we ghostwrite for a module, we want to treat that as the __module__ for
@@ -864,12 +875,23 @@ def _scoped_nodes(tree):
             pending.extend((part, scope) for part in ast.iter_child_nodes(node))
 
 
-def _st_strategy_names(s: str) -> str:
-    """Qualify strategy names without matching string literals."""
+def _st_strategy_names(s: str, strategy: str | st.SearchStrategy | None = None) -> str:
+    """Qualify free strategy names in an expression."""
+    tree = ast.parse(s, mode="eval")
+    # For a default callback we also know which objects its free names denote.
+    # Keep that information local to this callback's own representation.
+    known = {}
+    constructor = tree.body.func if isinstance(tree.body, ast.Call) else None
+    if isinstance(strategy, JustStrategy) and isinstance(constructor, ast.Name):
+        callback = strategy.value
+        if inspect.isfunction(callback) and callback.__name__ == "<lambda>":
+            with contextlib.suppress(ValueError):  # an empty closure cell
+                closure = inspect.getclosurevars(callback)
+                known = {**callback.__globals__, **closure.nonlocals}
     # AST columns are UTF-8 byte offsets; StringIO preserves physical lines.
     lines = [line.encode() for line in StringIO(s, newline="")]
     names = []
-    for node, bound in _scoped_nodes(ast.parse(s, mode="eval")):
+    for node, bound in _scoped_nodes(tree):
         if not (
             isinstance(node, ast.Name)
             and isinstance(node.ctx, ast.Load)
@@ -881,10 +903,14 @@ def _st_strategy_names(s: str) -> str:
         # The AST normalizes identifiers, but the old matcher used their spelling.
         if lines[row][node.col_offset : node.end_col_offset] != node.id.encode():
             continue
-        # Keep the existing suffix rule for compatibility with callbacks.
-        suffix = lines[row][node.end_col_offset :]
-        if suffix and suffix[0] not in b"= ":
-            names.append((row, node.col_offset))
+        if node.id in known and node is not constructor:
+            if known[node.id] is not getattr(st, node.id):
+                continue
+        else:
+            following = lines[row][node.end_col_offset :]
+            if not following or following[0] in b"= ":
+                continue
+        names.append((row, node.col_offset))
     for row, col in sorted(names, reverse=True):
         lines[row] = lines[row][:col] + b"st." + lines[row][col:]
     return b"".join(lines).decode()
@@ -917,9 +943,12 @@ def _make_test_body(
                 f"Can't write a property-based test for {names}, "
                 "because there are no arguments to generate."
             )
-        reprs = [((k, *_valid_syntax_repr(v))) for k, v in given_strategies.items()]
+        reprs = [
+            ((k, *_valid_syntax_repr(v, qualified=True)))
+            for k, v in given_strategies.items()
+        ]
         imports = imports.union(*(imp for _, imp, _ in reprs))
-        given_args = ", ".join(f"{k}={_st_strategy_names(v)}" for k, _, v in reprs)
+        given_args = ", ".join(f"{k}={source}" for k, _, source in reprs)
 
     if except_:
         # Convert to strings, either builtin names or qualified names.
@@ -1945,9 +1974,8 @@ def _make_binop_body(
         ]
         maker(do.__name__ + "_distributes_over", "abc", "\n".join(dist_parts))
 
-    operands_imports, operands_repr = _valid_syntax_repr(operands)
+    operands_imports, operands_repr = _valid_syntax_repr(operands, qualified=True)
     all_imports.update(operands_imports)
-    operands_repr = _st_strategy_names(operands_repr)
     classdef = ""
     if style == "unittest":
         classdef = f"class TestBinaryOperation{func.__name__}(unittest.TestCase):\n    "

@@ -10,9 +10,12 @@
 
 import ast
 import builtins
+import cmath
 import enum
+import fractions
 import inspect
 import json
+import math
 import re
 import socket
 import subprocess
@@ -31,7 +34,7 @@ import attr
 import click
 import pytest
 
-from hypothesis import HealthCheck, assume, settings
+from hypothesis import HealthCheck, assume, settings, strategies as st
 from hypothesis.errors import InvalidArgument, Unsatisfiable
 from hypothesis.extra import cli, ghostwriter
 from hypothesis.strategies import builds, from_type, just, lists, text
@@ -91,6 +94,7 @@ def test_strategies_with_invalid_syntax_repr_as_nothing():
     s = just(NoRepr())
     assert repr(s) == f"just({msg})"
     assert ghostwriter._valid_syntax_repr(s)[1] == "nothing()"
+    assert ghostwriter._valid_syntax_repr(s | just(1))[1] == "nothing()"
 
 
 class AnEnum(enum.Enum):
@@ -184,6 +188,87 @@ def takes_assignment_callback(callback=lambda: ((text := 1), text)[1]):
 )
 def test_preserves_callback_local_names(target):
     get_test_function(ghostwriter.fuzz(target))()
+
+
+def takes_global_lambda_reference(callback=lambda: text):
+    assert callback() is text
+
+
+def takes_nested_strategy(
+    callback=lambda: (lambda: text if text is not None else None)(),
+):
+    assert callback() is text
+
+
+def takes_generator_strategy(callback=lambda: next(text if i else None for i in [1])):
+    assert callback() is text
+
+
+def takes_strategy_comparison(callback=lambda value: text if value is text else None):
+    assert callback(text) is text
+    assert callback(None) is None
+
+
+def takes_local_comparison(callback=lambda text=1: text if text == 1 else None):
+    assert callback() == 1
+
+
+def takes_module_reference(
+    value: fractions.Fraction, callback=lambda x: (fractions if x else None, fractions)
+):
+    assert callback(True) == (fractions, fractions)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        takes_global_lambda_reference,
+        takes_nested_strategy,
+        takes_generator_strategy,
+        takes_strategy_comparison,
+        takes_local_comparison,
+        takes_module_reference,
+    ],
+)
+def test_ghostwriter_qualifies_global_lambda_reference(target):
+    get_test_function(ghostwriter.fuzz(target))()
+
+
+def select_fractions(fractions):
+    return lambda flag: fractions if flag else None
+
+
+def module_default(value: fractions.Fraction, callback=select_fractions(fractions)):
+    return callback(True)
+
+
+def strategy_default(
+    value: fractions.Fraction, callback=select_fractions(st.fractions)
+):
+    return callback(True)
+
+
+def test_equivalent_keeps_distinct_callback_bindings():
+    test = get_test_function(
+        ghostwriter.equivalent(module_default, strategy_default),
+        settings(derandomize=True, max_examples=30),
+    )
+    with unittest.mock.patch(
+        f"{__name__}.module_default", wraps=module_default
+    ) as calls:
+        test()
+    assert {call.kwargs["callback"](True) for call in calls.call_args_list} == {
+        fractions,
+        st.fractions,
+    }
+
+
+def test_discarded_union_member_does_not_supply_an_import():
+    imports, source = ghostwriter._valid_syntax_repr(
+        just(math.sqrt) | just(cmath.sqrt), qualified=True
+    )
+    assert source == "st.just(sqrt)"
+    assert imports == {("math", "sqrt")}
 
 
 @pytest.mark.parametrize(

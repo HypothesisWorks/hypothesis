@@ -1,7 +1,7 @@
 RELEASE_TYPE: patch
 
-This patch fixes :ref:`the Ghostwriter <ghostwriter>` qualifying a local name
-in a default callback as a strategy, which could change the value returned by
-the generated callback (:issue:`5002`).
+This patch fixes :ref:`the Ghostwriter <ghostwriter>` changing which object a
+default callback refers to, including when two callbacks use the same name
+for different objects.
 
 Thanks to Justin Guida for this fix!
