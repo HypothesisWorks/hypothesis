@@ -9,7 +9,7 @@
 # obtain one at https://mozilla.org/MPL/2.0/.
 
 from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network, ip_network
-from typing import Literal
+from typing import Literal, overload
 
 from hypothesis.errors import InvalidArgument
 from hypothesis.internal.validation import check_type
@@ -68,6 +68,38 @@ SPECIAL_IPv6_RANGES = (
     "fc00::/7",
     "fe80::/10",
 )
+
+
+@overload
+def ip_addresses(
+    *, v: Literal[4], network: str | IPv4Network | None = None
+) -> SearchStrategy[IPv4Address]: ...
+
+
+@overload
+def ip_addresses(
+    *, v: Literal[6], network: str | IPv6Network | None = None
+) -> SearchStrategy[IPv6Address]: ...
+
+
+@overload
+def ip_addresses(
+    *, v: None = None, network: IPv4Network
+) -> SearchStrategy[IPv4Address]: ...
+
+
+@overload
+def ip_addresses(
+    *, v: None = None, network: IPv6Network
+) -> SearchStrategy[IPv6Address]: ...
+
+
+@overload
+def ip_addresses(
+    *,
+    v: Literal[4, 6] | None = None,
+    network: str | IPv4Network | IPv6Network | None = None,
+) -> SearchStrategy[IPv4Address | IPv6Address]: ...
 
 
 @defines_strategy(force_reusable_values=True)

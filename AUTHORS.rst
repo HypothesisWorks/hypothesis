@@ -24,6 +24,7 @@ their individual contributions.
 * `Andrea Pierré <https://www.github.com/kir0ul>`_
 * `Andrea Reina <https://www.github.com/andreareina>`_
 * `Andrew Sansom <https://www.github.com/qthequartermasterman>`_
+* `Angel Rodriguez <https://github.com/arod19>`_
 * `Anne Archibald <https://www.github.com/td-anne>`_
 * `Anubhav Lal <https://github.com/anubhavlal07>`_
 * `Arjoonn Sharma <https://github.com/thesage21>`_
