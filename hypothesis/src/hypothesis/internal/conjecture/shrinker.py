@@ -94,6 +94,21 @@ def sort_key(nodes: Sequence[ChoiceNode]) -> tuple[int, tuple[int, ...]]:
     )
 
 
+def sort_key_lt(nodes1: Sequence[ChoiceNode], nodes2: Sequence[ChoiceNode]) -> bool:
+    """``sort_key(nodes1) < sort_key(nodes2)``, without computing the index of
+    every node. Candidates mostly share their nodes with the shrink target."""
+    if len(nodes1) != len(nodes2):
+        return len(nodes1) < len(nodes2)
+    for n1, n2 in zip(nodes1, nodes2, strict=True):
+        if n1 is n2:
+            continue
+        i1 = choice_to_index(n1.value, n1.constraints)
+        i2 = choice_to_index(n2.value, n2.constraints)
+        if i1 != i2:
+            return i1 < i2
+    return False
+
+
 @lru_cache(maxsize=4096)
 def _natural_simpler_chars(c, intervals):
     """Return single-char replacements for ``c`` derived from natural text
@@ -406,7 +421,7 @@ class Shrinker:
 
         # note that sort_key can raise on invalid nodes, so we need to check
         # choice_permitted first
-        if sort_key(self.nodes) < sort_key(nodes):
+        if sort_key_lt(self.nodes, nodes):
             return (False, None)
 
         result = self.engine.cached_test_function(
@@ -427,7 +442,7 @@ class Shrinker:
             return
         if (
             self.__predicate(data)
-            and sort_key(data.nodes) < sort_key(self.shrink_target.nodes)
+            and sort_key_lt(data.nodes, self.shrink_target.nodes)
             and self.__allow_transition(self.shrink_target, data)
         ):
             self.update_shrink_target(data)
@@ -1142,7 +1157,7 @@ class Shrinker:
         assert prev_target is not new_target
         prev_nodes = prev_target.nodes
         new_nodes = new_target.nodes
-        assert sort_key(new_target.nodes) < sort_key(prev_target.nodes)
+        assert sort_key_lt(new_target.nodes, prev_target.nodes)
 
         if len(prev_nodes) != len(new_nodes) or any(
             n1.type != n2.type for n1, n2 in zip(prev_nodes, new_nodes, strict=True)
@@ -1528,18 +1543,20 @@ class Shrinker:
         # from trivial to nontrivial, because the shrink ordering is dominated by
         # the complexity of the earlier node1. What matters is minimizing node1.
         shrink_towards = node1.constraints["shrink_towards"]
+        direction = 1 if node1.value > shrink_towards else -1
 
         def consider(n):
+            if n > abs(node1.value - shrink_towards):
+                return False
             return self.consider_new_nodes(
                 self.nodes[: node1.index]
-                + (node1.copy(with_value=node1.value - n),)
+                + (node1.copy(with_value=node1.value - direction * n),)
                 + self.nodes[node1.index + 1 : node2.index]
-                + (node2.copy(with_value=node2.value - n),)
+                + (node2.copy(with_value=node2.value - direction * n),)
                 + self.nodes[node2.index + 1 :]
             )
 
-        find_integer(lambda n: consider(shrink_towards - n))
-        find_integer(lambda n: consider(n - shrink_towards))
+        find_integer(consider)
 
     def lower_duplicated_characters(self, chooser):
         """

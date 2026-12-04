@@ -9,6 +9,7 @@
 # obtain one at https://mozilla.org/MPL/2.0/.
 
 import datetime as dt
+import sys
 import warnings
 
 import pytest
@@ -16,15 +17,24 @@ import pytest
 from hypothesis import assume, given
 from hypothesis.errors import FailedHealthCheck, InvalidArgument
 from hypothesis.strategies import data, datetimes, just, sampled_from, times
-from hypothesis.strategies._internal.datetime import _instant, datetime_does_not_exist
+from hypothesis.strategies._internal.datetime import (
+    _SCAN_HI,
+    _SCAN_LO,
+    _instant,
+    _probe_transitions,
+    _tz_state,
+    datetime_does_not_exist,
+)
 
 from tests.common.debug import assert_all_examples, find_any, minimal
 from tests.common.utils import Why, fails_with, xfail_on_crosshair
 
-# Prior to https://github.com/dateutil/dateutil/pull/1285/ on Python 3.12+,
-# and dateutil>=3.0 deprecates the `dateutil.zoneinfo` module.
-with warnings.catch_warnings(action="ignore", category=DeprecationWarning):
-    from dateutil import tz, zoneinfo
+# Before https://github.com/dateutil/dateutil/pull/1285/ `import datetime.tz`
+# calls `datetime.utcfromtimestamp` which is deprecated on Python 3.12+.
+with warnings.catch_warnings():
+    if sys.version_info[:2] >= (3, 12):
+        warnings.simplefilter("ignore", DeprecationWarning)
+    from dateutil import tz
 
 from hypothesis.extra.dateutil import timezones
 
@@ -64,9 +74,15 @@ def test_datetimes_stay_within_aware_bounds(data, lo, hi):
 
 
 def test_timezones_arg_to_datetimes_must_be_search_strategy():
-    all_timezones = zoneinfo.get_zonefile_instance().zones
+    timezone_names = [
+        "America/Port_of_Spain",
+        "Asia/Tomsk",
+        "Atlantic/Bermuda",
+        "Australia/West",
+        "Etc/GMT-11",
+    ]
     with pytest.raises(InvalidArgument):
-        datetimes(timezones=all_timezones).validate()
+        datetimes(timezones=timezone_names).validate()
 
 
 @given(times(timezones=timezones()))
@@ -139,3 +155,22 @@ def test_non_imaginary_datetimes_at_boundary(val):
     # This is expected to fail because Australia/Sydney is UTC+10,
     # and the filter logic overflows when checking for round-trips.
     raise AssertionError
+
+
+def _tz_state_via_utc(instant, tzinfo):
+    aware = instant.replace(tzinfo=dt.timezone.utc).astimezone(tzinfo)
+    return (aware.utcoffset(), aware.dst(), aware.tzname())
+
+
+@given(datetimes(min_value=_SCAN_LO, max_value=_SCAN_HI), timezones())
+def test_tz_state_matches_astimezone(instant, tzinfo):
+    assert _tz_state(instant, tzinfo) == _tz_state_via_utc(instant, tzinfo)
+
+
+def test_tz_state_matches_astimezone_at_dublin_transitions():
+    # Europe/Dublin has a negative DST offset since 1971
+    tzinfo = tz.gettz("Europe/Dublin")
+    for transition in _probe_transitions(tzinfo, _SCAN_LO, _SCAN_HI):
+        for seconds in (-1, 0, 1):
+            instant = transition + dt.timedelta(seconds=seconds)
+            assert _tz_state(instant, tzinfo) == _tz_state_via_utc(instant, tzinfo)

@@ -18,9 +18,10 @@ import pytest
 
 from hypothesis import Phase, given, note, settings, strategies as st
 from hypothesis.internal import scrutineer
-from hypothesis.internal.compat import PYPY
+from hypothesis.internal.compat import PYPY, WINDOWS
 from hypothesis.internal.scrutineer import (
     EXPLANATION_STUB,
+    ModuleLocation,
     explanatory_lines,
     get_explaining_locations,
     make_report,
@@ -172,6 +173,29 @@ def test_zipimported_stdlib_counts_as_stdlib(monkeypatch):
     # Under Pyodide the stdlib is imported from e.g. "/lib/python314.zip".
     monkeypatch.setattr(sys, "path", [*sys.path, "/fake/python314.zip"])
     assert Path("/fake/python314.zip") in scrutineer._stdlib_dirs()
+
+
+@pytest.mark.skipif(WINDOWS, reason="creating symlinks needs extra privileges")
+def test_symlinked_stdlib_and_site_packages(tmp_path, monkeypatch):
+    # A nixpkgs python3.withPackages environment has real stdlib and
+    # site-packages directories whose entries are symlinks into the nix store.
+    env = tmp_path / "env"
+    stdlib_module = env / "json" / "__init__.py"
+    site_packages_module = env / "site-packages" / "pkg" / "__init__.py"
+    for module in [stdlib_module, site_packages_module]:
+        target = tmp_path / "store" / module.parent.name
+        target.mkdir(parents=True)
+        (target / "__init__.py").touch()
+        module.parent.parent.mkdir(parents=True, exist_ok=True)
+        module.parent.symlink_to(target, target_is_directory=True)
+
+    monkeypatch.setattr(scrutineer, "STDLIB_DIRS", {env})
+    monkeypatch.setattr(scrutineer, "SITE_PACKAGES_DIRS", {env / "site-packages"})
+    assert ModuleLocation.from_path(str(stdlib_module)) is ModuleLocation.STDLIB
+    assert (
+        ModuleLocation.from_path(str(site_packages_module))
+        is ModuleLocation.SITE_PACKAGES
+    )
 
 
 def test_explanations_drop_stdlib_locations():
