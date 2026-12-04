@@ -1240,7 +1240,6 @@ class StateForActualGivenExecution:
             if result.expected_exception is not None
         ]
         exceptions.append(context)  # the immediate exception
-        # pyrefly: ignore [bad-argument-type]
         return FlakyFailure(err.reason, exceptions)
 
     def _execute_once_for_engine(self, data: ConjectureData) -> None:
