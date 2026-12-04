@@ -1256,7 +1256,6 @@ def builds(
 
             for kw, t in infer_for.items():
                 if t in _global_type_lookup:
-                    # pyrefly: ignore [bad-argument-type]
                     kwargs[kw] = from_type(t)
                 else:
                     # We defer resolution of these type annotations so that the obvious
