@@ -288,6 +288,22 @@ def test_settings_preserves_type(tmp_path):
     assert got == "def (x: int) -> int"
 
 
+def test_datetimes_naive_bounds_with_optional_timezones(tmp_path):
+    f = tmp_path / "check.py"
+    f.write_text(
+        textwrap.dedent("""
+            import datetime as dt
+            from hypothesis.strategies import datetimes, none, timezones
+
+            reveal_type(
+                datetimes(dt.datetime(2000, 1, 1), timezones=none() | timezones())
+            )
+            """),
+        encoding="utf-8",
+    )
+    assert get_mypy_analysed_type(f) == "SearchStrategy[datetime.datetime]"
+
+
 def test_stateful_bundle_generic_type(tmp_path):
     f = tmp_path / "check_mypy_on_stateful_bundle.py"
     f.write_text(
