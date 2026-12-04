@@ -15,6 +15,9 @@ It verifies your code against a wide range of input and minimizes any
 failing test cases it finds.
 """
 
+import importlib
+from typing import Any
+
 import _hypothesis_globals
 
 from hypothesis._settings import HealthCheck, Phase, Verbosity, settings
@@ -55,6 +58,17 @@ __all__ = [
     "settings",
     "target",
 ]
+
+_LAZY_SUBMODULES = ("provisional", "stateful")
+
+
+def __getattr__(name: str) -> Any:
+    # Make `import hypothesis; hypothesis.stateful` work without importing
+    # these submodules (and their dependencies) on every `import hypothesis`.
+    if name in _LAZY_SUBMODULES:
+        return importlib.import_module(f"hypothesis.{name}")
+    raise AttributeError(f"module 'hypothesis' has no attribute {name!r}")
+
 
 run()
 del run
