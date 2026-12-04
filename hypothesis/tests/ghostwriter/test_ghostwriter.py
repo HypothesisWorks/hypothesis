@@ -316,6 +316,88 @@ def test_ghostwriter_preserves_module_prefixes_in_string_literals(func, value):
     get_test_function(source_code)()
 
 
+def takes_callback_with_fstring(callback=lambda n: f"value={builtins.str(n)}"):
+    assert callback(1) == "value=1"
+
+
+def test_ghostwriter_fuzz_fstring_replacement_field():
+    # Regression test for issue #5006: the expressions in braces inside an
+    # f-string are code, not literal text, so module prefixes must still
+    # be stripped from them - otherwise the generated test refers to a
+    # name (e.g. "builtins") which it does not import.
+    source_code = ghostwriter.fuzz(takes_callback_with_fstring)
+    assert "builtins." not in source_code
+    get_test_function(source_code)()
+
+
+class OddRepr:
+    def __repr__(self):
+        return "("
+
+
+def takes_odd_repr(value=OddRepr()):
+    pass
+
+
+def test_ghostwriter_fuzz_invalid_strategy_repr():
+    # Regression test for issue #5006: a strategy repr which is not valid
+    # syntax must not prevent test generation; it is replaced with
+    # st.nothing(), as it was before the #5003 fix.
+    source_code = ghostwriter.fuzz(takes_odd_repr)
+    assert "st.nothing()" in source_code
+    # The generated test is valid code (get_test_function execs it), but
+    # cannot be run: nothing() cannot generate a value, so running it
+    # raises Unsatisfiable.
+    get_test_function(source_code)
+
+
+def test_strip_prefix_in_fstring():
+    # Direct tests of the Python 3.11 path, where a whole f-string is a
+    # single token: the token text is tested itself, rather than relying
+    # on the tokenizer (which splits f-strings on 3.12+).
+    strip = ghostwriter._strip_prefix_in_fstring
+    # Prefixes are stripped from replacement fields...
+    assert strip('f"value={builtins.str(n)}"', "builtins.") == 'f"value={str(n)}"'
+    # ... but not from string literals inside them, ...
+    assert (
+        strip("f\"{g('builtins.marker')}\"", "builtins.")
+        == "f\"{g('builtins.marker')}\""
+    )
+    # ... nor from literal format-spec text, ...
+    assert strip('f"{x:builtins.}"', "builtins.") == 'f"{x:builtins.}"'
+    # ... while nested fields in a format spec are still processed.
+    assert strip('f"{x:{builtins.width}}"', "builtins.") == 'f"{x:{width}}"'
+    # Escaped braces are literal text.
+    assert strip('f"{{builtins.}} {builtins.x}"', "builtins.") == 'f"{{builtins.}} {x}"'
+    # Conversions and bare lambdas are handled.
+    assert strip('f"{builtins.str(n)!r}"', "builtins.") == 'f"{str(n)!r}"'
+    assert strip('f"{lambda: builtins.str}"', "builtins.") == 'f"{lambda: str}"'
+    # Nested f-strings are handled.
+    assert strip("f\"{f'{builtins.y}'}\"", "builtins.") == "f\"{f'{y}'}\""
+    # Only the requested prefix is stripped.
+    assert (
+        strip('f"{builtins.x} and {__main__.y}"', "__main__.")
+        == 'f"{builtins.x} and {y}"'
+    )
+
+
+def test_strip_prefix_outside_strings_edge_cases():
+    # Untokenizable code falls back to the old blanket replacement.
+    assert ghostwriter._strip_prefix_outside_strings("(", "builtins.") == "("
+    # Regression test for issue #5006: str.splitlines() also splits on
+    # U+2028 inside a string literal, which shifted the offsets of all
+    # later tokens and corrupted the output.
+    source = (
+        'x = "a abcdefghijklmnop"\n' 'y = "builtins.marker"\n' "z = builtins.str(1)\n"
+    )
+    compile(source, "<original>", "exec")
+    stripped = ghostwriter._strip_prefix_outside_strings(source, "builtins.")
+    assert stripped == (
+        'x = "a abcdefghijklmnop"\n' 'y = "builtins.marker"\n' "z = str(1)\n"
+    )
+    compile(stripped, "<generated>", "exec")
+
+
 @pytest.mark.parametrize(
     "gw,args",
     [

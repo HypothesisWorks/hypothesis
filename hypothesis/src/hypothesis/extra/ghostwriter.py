@@ -687,33 +687,234 @@ def _strip_prefix_outside_strings(code: str, prefix: str) -> str:
     are still stripped, and the formatting of the code is untouched.
     """
     try:
-        tokens = tokenize.generate_tokens(io.StringIO(code).readline)
+        # Note that generate_tokens() is lazy, so the tokens must be
+        # consumed inside the try block: for code which cannot be
+        # tokenized (e.g. an invalid strategy repr such as "("), the
+        # TokenError is raised when the iterator is consumed, not when
+        # it is created (see issue #5006).
+        tokens = list(tokenize.generate_tokens(io.StringIO(code).readline))
     except (tokenize.TokenError, SyntaxError, IndentationError):
         # If the code cannot be tokenized, fall back to the old behaviour.
         return code.replace(prefix, "")
 
-    lines = code.splitlines(keepends=True)
+    # Token positions count physical lines, split on "\n" only: using
+    # str.splitlines() here would also split on e.g. U+2028 inside a
+    # string literal, shifting the offsets of all later tokens.
+    lines = code.split("\n")
 
     def offset(pos: tuple[int, int]) -> int:
         row, col = pos
-        return sum(map(len, lines[: row - 1])) + col
+        return sum(len(line) + 1 for line in lines[: row - 1]) + col
 
-    # STRING covers plain and f-string literals on Python 3.11; on 3.12+
-    # the text inside an f-string is an FSTRING_MIDDLE token, while the
-    # expressions in braces are ordinary code tokens.
-    spans = sorted(
-        (offset(tok.start), offset(tok.end))
-        for tok in tokens
-        if tokenize.tok_name.get(tok.type) in ("STRING", "FSTRING_MIDDLE")
-    )
+    # STRING covers plain string literals; on Python 3.12+ the text inside
+    # an f-string is an FSTRING_MIDDLE token, while the expressions in
+    # braces are ordinary code tokens.  On 3.11, however, a whole f-string
+    # is a single STRING token, so we process its replacement fields
+    # separately (see _strip_prefix_in_fstring) instead of treating the
+    # expressions in braces as literal text.
+    spans = []
+    for tok in tokens:
+        if tokenize.tok_name.get(tok.type) in ("STRING", "FSTRING_MIDDLE"):
+            start, end = offset(tok.start), offset(tok.end)
+            if tok.type == tokenize.STRING and _is_fstring(tok.string):
+                spans.append((start, end, _strip_prefix_in_fstring(tok.string, prefix)))
+            else:
+                spans.append((start, end, code[start:end]))
+    spans.sort()
     out = []
     pos = 0
-    for start, end in spans:
+    for start, end, text in spans:
         out.append(code[pos:start].replace(prefix, ""))
-        out.append(code[start:end])
+        out.append(text)
         pos = end
     out.append(code[pos:].replace(prefix, ""))
     return "".join(out)
+
+
+def _is_fstring(text: str) -> bool:
+    """Return True if ``text`` is an f-string literal, e.g. ``f"..."``."""
+    match = re.match(r"[A-Za-z]*", text)
+    return match is not None and "f" in match.group(0).lower()
+
+
+def _strip_prefix_in_fstring(text: str, prefix: str) -> str:
+    """Strip ``prefix`` from the replacement fields of an f-string literal.
+
+    On Python 3.11 the whole f-string is a single token, so the literal
+    text and the expressions in braces cannot be told apart by the
+    tokenizer.  We scan the literal ourselves, leaving the literal text
+    (and format-spec text) untouched and recursing into the code in each
+    replacement field, where string literals are again preserved.
+    """
+    match = re.match(r"([A-Za-z]*?)('''|\"\"\"|'|\")", text)
+    if match is None or "f" not in match.group(1).lower():
+        return text
+    quote = match.group(2)
+    start = match.end()
+    end = len(text) - len(quote)
+    if end < start:
+        return text
+    return text[:start] + _process_fstring_content(text[start:end], prefix) + text[end:]
+
+
+def _process_fstring_content(content: str, prefix: str) -> str:
+    """Process the inside of an f-string literal, or a format spec.
+
+    Literal text is left untouched; each ``{...}`` replacement field is
+    processed with :func:`_process_fstring_field`.  ``{{`` and ``}}``
+    are escaped braces, i.e. literal text.
+    """
+    out = []
+    i = 0
+    n = len(content)
+    while i < n:
+        if content[i : i + 2] in ("{{", "}}"):
+            out.append(content[i : i + 2])
+            i += 2
+        elif content[i] == "{":
+            j = _find_fstring_field_end(content, i)
+            if j is None:
+                # Unbalanced braces; not a valid f-string, so leave the
+                # rest untouched rather than guessing.
+                out.append(content[i:])
+                break
+            out.append("{" + _process_fstring_field(content[i + 1 : j], prefix) + "}")
+            i = j + 1
+        else:
+            out.append(content[i])
+            i += 1
+    return "".join(out)
+
+
+def _find_fstring_field_end(content: str, i: int) -> int | None:
+    """Return the index of the ``}`` closing the field opened at ``i``.
+
+    ``content[i]`` must be ``"{"``.  Brackets and string literals inside
+    the field are skipped over, so e.g. a ``}`` inside a nested string
+    does not close the field.  Returns None if the field is unbalanced.
+    """
+    depth = 0
+    j = i + 1
+    n = len(content)
+    while j < n:
+        c = content[j]
+        if c in "([{":
+            depth += 1
+            j += 1
+        elif c in ")]}":
+            if c == "}" and depth == 0:
+                return j
+            depth -= 1
+            j += 1
+        elif c in "'\"":
+            j2 = _skip_string(content, j)
+            if j2 is None:
+                return None
+            j = j2
+        else:
+            j += 1
+    return None
+
+
+def _skip_string(content: str, j: int) -> int | None:
+    """Return the index just past the string literal starting at ``j``.
+
+    ``content[j]`` must be a quote character; a string prefix (``r``,
+    ``b``, ``f``, ``u`` and combinations) immediately before it is taken
+    into account.  For f-strings, replacement fields inside the literal
+    are skipped over recursively, so a quote inside one of them does not
+    end the string.  Returns None if the string is unterminated.
+    """
+    k = j - 1
+    while k >= 0 and content[k] in "rRbBuUfF":
+        k -= 1
+    string_prefix = content[k + 1 : j].lower()
+    is_fstring = "f" in string_prefix
+    is_raw = "r" in string_prefix
+    quote = content[j]
+    if content[j : j + 3] == quote * 3:
+        quote *= 3
+    n = len(content)
+    i = j + len(quote)
+    while i < n:
+        if not is_raw and content[i] == "\\":
+            i += 2
+            continue
+        if is_fstring and content[i] == "{":
+            if content[i : i + 2] == "{{":
+                i += 2
+                continue
+            j2 = _find_fstring_field_end(content, i)
+            if j2 is None:
+                return None
+            i = j2 + 1
+            continue
+        if is_fstring and content[i : i + 2] == "}}":
+            i += 2
+            continue
+        if content[i : i + len(quote)] == quote:
+            return i + len(quote)
+        i += 1
+    return None
+
+
+def _split_fstring_field(field: str) -> tuple[str, str | None, str | None]:
+    """Split a replacement field into expression and format spec.
+
+    Returns ``(expr, ":", format_spec)``, or ``(field, None, None)`` if
+    there is no format spec.  The ``:`` separating them is the first one
+    at bracket depth zero; a ``:`` belonging to a bare ``lambda`` at the
+    same depth is part of the expression, not the separator.
+    """
+    depth = 0
+    lambda_pending = False
+    j = 0
+    n = len(field)
+    while j < n:
+        c = field[j]
+        if c in "([{":
+            depth += 1
+            j += 1
+        elif c in ")]}":
+            depth -= 1
+            j += 1
+        elif c in "'\"":
+            j2 = _skip_string(field, j)
+            if j2 is None:
+                return field, None, None
+            j = j2
+        elif c == ":" and depth == 0:
+            if lambda_pending:
+                lambda_pending = False
+                j += 1
+            else:
+                return field[:j], ":", field[j + 1 :]
+        elif (
+            depth == 0
+            and field[j : j + 6] == "lambda"
+            and (j == 0 or not (field[j - 1].isalnum() or field[j - 1] == "_"))
+            and (j + 6 >= n or not (field[j + 6].isalnum() or field[j + 6] == "_"))
+        ):
+            lambda_pending = True
+            j += 6
+        else:
+            j += 1
+    return field, None, None
+
+
+def _process_fstring_field(field: str, prefix: str) -> str:
+    """Strip ``prefix`` from the code in one f-string replacement field.
+
+    The format spec (after the first top-level ``:``) is literal text,
+    apart from its own nested replacement fields, so only the expression
+    part is stripped - recursively, so string literals inside it (and
+    nested f-strings) are preserved.
+    """
+    expr, sep, fmt = _split_fstring_field(field)
+    expr = _strip_prefix_outside_strings(expr, prefix)
+    if sep is None:
+        return expr
+    return expr + sep + _process_fstring_content(fmt, prefix)
 
 
 def _valid_syntax_repr(strategy):
