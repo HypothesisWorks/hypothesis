@@ -86,8 +86,10 @@ def test_style_validation():
         ghostwriter._check_style("not a valid style")
 
 
-def test_strategies_with_invalid_syntax_repr_as_nothing():
-    msg = "$$ this repr is not Python syntax $$"
+@pytest.mark.parametrize(
+    "msg", ["$$ this repr is not Python syntax $$", "$$.filter(_can_hash)"]
+)
+def test_strategies_with_invalid_syntax_repr_as_nothing(msg):
 
     class NoRepr:
         def __repr__(self):
@@ -247,6 +249,43 @@ def takes_quote_fill(callback=lambda xs: f"{builtins.len(xs):'>3}"):
 
 def test_quote_fill_in_callback():
     get_test_function(ghostwriter.fuzz(takes_quote_fill))()
+
+
+def test_strategy_cleanup_preserves_user_filter_in_formatted_value():
+    obj = unittest.mock.Mock()
+    obj.filter.return_value = "filtered"
+    source = 'f"{obj.filter(_can_hash)=}"'
+    result = eval(
+        ghostwriter._clean_strategy_repr(source), {"obj": obj, "_can_hash": hash}
+    )
+    assert result == "obj.filter(_can_hash)='filtered'"
+    obj.filter.assert_called_once_with(hash)
+
+
+def takes_cleanup_strings(a=".filter(_can_hash)", b="lambda x: <unknown>)"):
+    assert a == ".filter(_can_hash)"
+    assert b == "lambda x: <unknown>)"
+
+
+def test_strategy_repr_cleanup_preserves_literal_values():
+    get_test_function(ghostwriter.fuzz(takes_cleanup_strings))()
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        (
+            'tuples(integers().filter(_can_hash), integers().filter(bool), just(".filter(_can_hash)"))',
+            'tuples(integers(), integers().filter(bool), just(".filter(_can_hash)"))',
+        ),
+        (
+            'tuples(just(lambda x: <unknown>), just(lambda x: x), just("<unknown>"))',
+            'tuples(just(lambda x: ...), just(lambda x: x), just("<unknown>"))',
+        ),
+    ],
+)
+def test_cleanup_only_changes_internal_strategy_expressions(source, expected):
+    assert ghostwriter._clean_strategy_repr(source) == expected
 
 
 class AnEnum(enum.Enum):

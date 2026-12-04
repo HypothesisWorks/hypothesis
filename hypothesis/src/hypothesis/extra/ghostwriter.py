@@ -757,6 +757,33 @@ class _SourceEdits:
         return self.apply(edits)
 
 
+def _clean_strategy_repr(r):
+    source = _SourceEdits(r)
+    try:
+        tree = ast.parse(r, mode="eval")
+    except SyntaxError:
+        if "<unknown>" not in r:
+            raise
+        # Use the mask only to locate missing lambda bodies by byte offset.
+        tree = ast.parse(r.replace("<unknown>", "_unknown_"), mode="eval")
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Lambda):
+                first, last = source.start(node.body), source.end(node.body)
+                if source.data[first:last] == b"<unknown>":
+                    source.replace(first, last, "...")
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.Lambda, ast.JoinedStr)):
+            continue
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            first, last = source.end(node.func.value), source.end(node)
+            if source.data[first:last] == b".filter(_can_hash)":
+                source.replace(first, last, "")
+        pending.extend(ast.iter_child_nodes(node))
+    return source.apply(source.edits)
+
+
 def _valid_syntax_repr(strategy, *, qualified=False):
     prefix = "st." if qualified else ""
     try:
@@ -808,9 +835,9 @@ def _strategy_repr(strategy, prefix):
     # Return a syntactically-valid strategy repr, including fixing some
     # strategy reprs and replacing invalid syntax reprs with `"nothing()"`.
     # String-replace to hide the special case in from_type() for Decimal('snan')
-    r = repr(strategy).replace(".filter(_can_hash)", "")
-    # Replace <unknown> with ... in confusing lambdas
-    r = re.sub(r"(lambda.*?: )(<unknown>)([,)])", r"\1...\3", r)
+    r = repr(strategy)
+    if "<unknown>" in r or ".filter(_can_hash)" in r:
+        r = _clean_strategy_repr(r)
     compile(r, "<string>", "eval")
     # Finally, try to work out the imports we need for builds(), .map(),
     # .filter(), and .flatmap() to work without NameError
