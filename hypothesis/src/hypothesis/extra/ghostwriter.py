@@ -84,7 +84,7 @@ import warnings
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from io import StringIO
-from itertools import permutations, zip_longest
+from itertools import pairwise, permutations, zip_longest
 from keyword import iskeyword as _iskeyword
 from string import ascii_lowercase
 from textwrap import dedent, indent
@@ -674,6 +674,89 @@ def _imports_for_strategy(strategy):
     return imports
 
 
+class _SourceEdits:
+    """Edit Python source at the byte offsets recorded by its AST."""
+
+    def __init__(self, source):
+        self.data = source.encode()
+        self.offsets = [0]
+        for line in StringIO(source, newline=""):
+            self.offsets.append(self.offsets[-1] + len(line.encode()))
+        self.edits = []
+
+    def start(self, node):
+        return self.offsets[node.lineno - 1] + node.col_offset
+
+    def end(self, node):
+        return self.offsets[node.end_lineno - 1] + node.end_col_offset
+
+    def replace(self, first, last, text):
+        self.edits.append((first, last, text.encode()))
+
+    def apply(self, edits):
+        data = self.data
+        for first, last, replacement in sorted(edits, reverse=True):
+            data = data[:first] + replacement + data[last:]
+        return data.decode()
+
+    def render(self, tree):
+        if not self.edits:
+            return self.data.decode()
+        # A debug field includes its original expression as literal text. Make
+        # that label explicit before editing the expression inside the braces.
+        edits = self.edits.copy()
+
+        def fields(root):
+            for string in ast.walk(root):
+                if isinstance(string, ast.JoinedStr):
+                    for prev, part in pairwise([None, *string.values]):
+                        if isinstance(part, ast.FormattedValue):
+                            yield (
+                                part,
+                                prev.value if isinstance(prev, ast.Constant) else "",
+                            )
+
+        selected = []
+        for index, (node, literal) in enumerate(fields(tree)):
+            first, last = self.start(node.value), self.end(node.value)
+            if not any(first <= cut < last for cut, _, _ in self.edits):
+                continue
+            # Only closing parentheses and trivia may separate the expression
+            # from its debug "=". Preserve an explicit conversion or format spec.
+            trivia = rb"(?:\s|\\(?:\r\n?|\n)|#[^\r\n]*(?:\r\n?|\n))"
+            debug = re.match(
+                rb"(?:\)|" + trivia + rb")*(=)" + trivia + rb"*", self.data[last:]
+            )
+            if debug is None:
+                continue
+            label_end = last + debug.end()
+            brace = self.start(node)
+            if self.data[brace : brace + 1] != b"{":
+                brace = first - 1
+                while self.data[brace : brace + 1] in b" (\t\r\n\f":
+                    brace -= 1
+            equals = last + debug.start(1)
+            conversion = b"!r" if self.data[label_end : label_end + 1] == b"}" else b""
+            edits.append((equals, label_end, conversion))
+            selected.append((index, brace, literal))
+        plain = self.apply(edits)
+        if not selected:
+            return plain
+        # Renaming references and disabling debug syntax preserve the order of
+        # formatted fields. Only the preceding literal loses the debug label.
+        prefixes = [prefix for _, prefix in fields(ast.parse(plain))]
+        for index, brace, literal in selected:
+            label = literal.removeprefix(prefixes[index])
+            # Quotes, escapes, and braces can be syntax in a raw or nested
+            # f-string. A character field spells these literally in either form.
+            unsafe = r"""[{}'"\\\r\n]"""
+            if self.data[brace - 1 : brace] == b"\\":
+                unsafe = "^.|" + unsafe
+            label = re.sub(unsafe, lambda m: "{" + str(ord(m[0])) + ":c}", label)
+            edits.append((brace, brace, label.encode()))
+        return self.apply(edits)
+
+
 def _valid_syntax_repr(strategy, *, qualified=False):
     prefix = "st." if qualified else ""
     try:
@@ -725,11 +808,7 @@ def _strategy_repr(strategy, prefix):
     # Return a syntactically-valid strategy repr, including fixing some
     # strategy reprs and replacing invalid syntax reprs with `"nothing()"`.
     # String-replace to hide the special case in from_type() for Decimal('snan')
-    r = (
-        repr(strategy)
-        .replace(".filter(_can_hash)", "")
-        .replace("hypothesis.strategies.", "")
-    )
+    r = repr(strategy).replace(".filter(_can_hash)", "")
     # Replace <unknown> with ... in confusing lambdas
     r = re.sub(r"(lambda.*?: )(<unknown>)([,)])", r"\1...\3", r)
     compile(r, "<string>", "eval")
@@ -875,8 +954,17 @@ def _scoped_nodes(tree):
             pending.extend((part, scope) for part in ast.iter_child_nodes(node))
 
 
+def _fresh_name(name, tree, used=()):
+    names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    names.update(node.arg for node in ast.walk(tree) if isinstance(node, ast.arg))
+    names.update(used)
+    while name in names:
+        name += "_"
+    return name
+
+
 def _st_strategy_names(s: str, strategy: str | st.SearchStrategy | None = None) -> str:
-    """Qualify free strategy names in an expression."""
+    """Qualify free strategy names while retaining source spelling and literals."""
     tree = ast.parse(s, mode="eval")
     # For a default callback we also know which objects its free names denote.
     # Keep that information local to this callback's own representation.
@@ -888,32 +976,49 @@ def _st_strategy_names(s: str, strategy: str | st.SearchStrategy | None = None) 
             with contextlib.suppress(ValueError):  # an empty closure cell
                 closure = inspect.getclosurevars(callback)
                 known = {**callback.__globals__, **closure.nonlocals}
-    # AST columns are UTF-8 byte offsets; StringIO preserves physical lines.
-    lines = [line.encode() for line in StringIO(s, newline="")]
-    names = []
+    source = _SourceEdits(s)
+    changes = []
+    needs_alias = False
     for node, bound in _scoped_nodes(tree):
-        if not (
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "hypothesis"
+            and node.attr == "strategies"
+            and "hypothesis" not in bound
+        ):
+            suffix = ""
+        elif (
             isinstance(node, ast.Name)
-            and isinstance(node.ctx, ast.Load)
             and node.id in st.__all__
             and node.id not in bound
+            and isinstance(node.ctx, ast.Load)
         ):
-            continue
-        row = node.lineno - 1
-        # The AST normalizes identifiers, but the old matcher used their spelling.
-        if lines[row][node.col_offset : node.end_col_offset] != node.id.encode():
-            continue
-        if node.id in known and node is not constructor:
-            if known[node.id] is not getattr(st, node.id):
+            first, last = source.start(node), source.end(node)
+            if source.data[first:last] != node.id.encode():
                 continue
+            if node.id in known and node is not constructor:
+                if known[node.id] is not getattr(st, node.id):
+                    continue
+            else:
+                following = source.data[last : last + 1]
+                if not following or following in b"= ":
+                    continue
+            suffix = "." + node.id
         else:
-            following = lines[row][node.end_col_offset :]
-            if not following or following[0] in b"= ":
-                continue
-        names.append((row, node.col_offset))
-    for row, col in sorted(names, reverse=True):
-        lines[row] = lines[row][:col] + b"st." + lines[row][col:]
-    return b"".join(lines).decode()
+            continue
+        changes.append((node, suffix))
+        needs_alias |= "st" in bound
+
+    # Keep an existing "st" parameter local. The fresh binding captures only
+    # the strategy references added here.
+    alias = _fresh_name("st", tree) if needs_alias else "st"
+    for node, suffix in changes:
+        source.replace(source.start(node), source.end(node), alias + suffix)
+    result = source.render(tree)
+    if needs_alias:
+        return f"(lambda {alias}: {result})(st)"
+    return result
 
 
 def _make_test_body(
@@ -1184,15 +1289,58 @@ def _are_annotations_used(*functions: Callable) -> bool:
 
 
 def _make_test(imports: ImportSet, body: str) -> str:
-    # Discarding "builtins." and "__main__" probably isn't particularly useful
-    # for user code, but important for making a good impression in demos.
-    body = body.replace("builtins.", "").replace("__main__.", "")
-    imports |= {("hypothesis", "given"), ("hypothesis", "strategies as st")}
+    do_not_import = {"builtins", "__main__", "hypothesis.strategies"}
+    imports = (imports - do_not_import) | {
+        ("hypothesis", "given"),
+        ("hypothesis", "strategies as st"),
+    }
+    if any(prefix in body for prefix in ("builtins.", "__main__.")):
+        tree = ast.parse(body)
+        source = _SourceEdits(body)
+        # Keep an explicit module name if shortening would capture a generated
+        # parameter, another local, or an import.
+        occupied = {
+            i[1].split(" as ")[-1] if isinstance(i, tuple) else i.split(".")[0]
+            for i in imports
+        }
+        occupied.update(n.arg for n in ast.walk(tree) if isinstance(n, ast.arg))
+        occupied.update(
+            n.id
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+        )
+        aliases = {
+            root: _fresh_name("_" + root.strip("_"), tree, occupied)
+            for root in ("builtins", "__main__")
+            if root in occupied
+        }
+        for node, bound in _scoped_nodes(tree):
+            if not isinstance(node, ast.Attribute) or not isinstance(
+                node.value, ast.Name
+            ):
+                continue
+            root = node.value.id
+            if root in bound:
+                continue
+            if root not in ("builtins", "__main__"):
+                continue
+            # An unqualified name must still denote the same object.
+            first, last = source.start(node), source.end(node.value)
+            if (
+                node.attr not in occupied
+                and source.data[first : last + 1] == (root + ".").encode()
+            ):
+                source.replace(first, last + 1, "")
+            elif root in aliases:
+                imports.add(f"{root} as {aliases[root]}")
+                source.replace(first, last, aliases[root])
+            else:
+                imports.add(root)
+        body = source.render(tree)
     if "        reject()\n" in body:
         imports.add(("hypothesis", "reject"))
 
-    do_not_import = {"builtins", "__main__", "hypothesis.strategies"}
-    direct = {f"import {i}" for i in imports - do_not_import if isinstance(i, str)}
+    direct = {f"import {i}" for i in imports if isinstance(i, str)}
     from_imports = defaultdict(set)
     for module, name in {i for i in imports if isinstance(i, tuple)}:
         if not (module.startswith("hypothesis.strategies") and name in st.__all__):

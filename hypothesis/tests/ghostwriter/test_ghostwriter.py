@@ -33,7 +33,9 @@ from typing import Any, ForwardRef, Literal, TypeVar, get_args
 import attr
 import click
 import pytest
+from example_code import hypothesis as named_callable
 
+import hypothesis
 from hypothesis import HealthCheck, assume, settings, strategies as st
 from hypothesis.errors import InvalidArgument, Unsatisfiable
 from hypothesis.extra import cli, ghostwriter
@@ -95,6 +97,156 @@ def test_strategies_with_invalid_syntax_repr_as_nothing():
     assert repr(s) == f"just({msg})"
     assert ghostwriter._valid_syntax_repr(s)[1] == "nothing()"
     assert ghostwriter._valid_syntax_repr(s | just(1))[1] == "nothing()"
+
+
+def takes_prefixes(
+    a: Literal["builtins.marker"],
+    b: Literal["__main__.marker"],
+    c: Literal["hypothesis.strategies.marker"],
+):
+    assert (a, b, c) == (
+        "builtins.marker",
+        "__main__.marker",
+        "hypothesis.strategies.marker",
+    )
+
+
+def test_preserves_module_prefixes_in_literals():
+    get_test_function(ghostwriter.fuzz(takes_prefixes))()
+
+
+class FormattedDefault:
+    def __repr__(self):
+        return '''lambda xs: f"{builtins.len(xs)=} {builtins.dict(𝚒𝚏=1)} {'\xa0'}"'''
+
+    def __call__(self, xs):
+        return f"builtins.len(xs)={len(xs)} {{'if': 1}} {chr(160)}"
+
+
+def takes_formatted_default(callback=FormattedDefault()):
+    assert callback([0]) == "builtins.len(xs)=1 {'if': 1} \xa0"
+
+
+def test_preserves_debug_labels_and_keyword_spelling():
+    get_test_function(ghostwriter.fuzz(takes_formatted_default))()
+
+
+class NestedDebugCallback:
+    def __repr__(self):
+        return (
+            'lambda obj: f"""{builtins.len([])=}|{obj:{(builtins.len([1])'
+            ' # nested field\n) = }}|{builtins.len([1, 2])=}"""'
+        )
+
+    def __call__(self, obj):
+        return eval(repr(self))(obj)
+
+
+def takes_nested_debug_callback(callback=NestedDebugCallback()):
+    class EchoSpec:
+        def __format__(self, spec):
+            return spec
+
+    obj = EchoSpec()
+    assert callback(obj) == NestedDebugCallback()(obj)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="requires PEP 701")
+def test_nested_debug_field_preserves_the_format_spec():
+    get_test_function(ghostwriter.fuzz(takes_nested_debug_callback))()
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="requires PEP 701")
+def test_equals_in_fstring_comment():
+    source = 'f"""{builtins.len([0])  # expected = 1\n}"""'
+    namespace = {}
+    exec(ghostwriter._make_test(set(), "result = " + source), namespace)
+    assert namespace["result"] == "1"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        r'''rf"\{ (builtins.len({'x'})) =}"''',
+        'f"{ (builtins.len([0])) =:02}"',
+        pytest.param(
+            'f"""{builtins.len([0])  # a comment\n = }"""',
+            marks=pytest.mark.skipif(
+                sys.version_info < (3, 12), reason="requires PEP 701"
+            ),
+        ),
+    ],
+)
+def test_debug_field_keeps_its_display_text(source):
+    namespace = {}
+    exec(ghostwriter._make_test(set(), "result = " + source), namespace)
+    assert namespace["result"] == eval(source, {"builtins": builtins})
+
+
+def test_debug_field_with_python_311_ast_locations():
+    source = 'f"{ (builtins.len([])) = }"'
+    tree = ast.parse(source, mode="eval")
+    # Python 3.11 gives the field the span of the entire f-string.
+    ast.copy_location(tree.body.values[-1], tree.body)
+    edits = ghostwriter._SourceEdits(source)
+    edits.replace(source.index("builtins."), source.index("len"), "")
+    assert eval(edits.render(tree), {}) == " (builtins.len([])) = 0"
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="requires PEP 701")
+@pytest.mark.parametrize("prefix", ["f", "rf"])
+@pytest.mark.parametrize("parameters", ["", "len=0, builtins=0"])
+def test_debug_line_continuation_preserves_original_quoting(prefix, parameters):
+    source = prefix + '"""literal { (\\\n builtins.len([0])) = }"""'
+    body = f"def run({parameters}):\n    return {source}\nresult = run()"
+    namespace = {}
+    exec(ghostwriter._make_test(set(), body), namespace)
+    assert namespace["result"] == eval(source, {"builtins": builtins})
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_unicode_line_separator_in_literal(newline):
+    body = 'x = "a\u2028abcdefghijklmnop"\ny = "builtins.marker"\nz = builtins.len(x)\n'
+    namespace = {}
+    exec(ghostwriter._make_test(set(), body.replace("\n", newline)), namespace)
+    assert (namespace["y"], namespace["z"]) == ("builtins.marker", 18)
+
+
+def takes_qualified_defaults(
+    other=named_callable,
+    by_name=lambda text=1: hypothesis.strategies.text,
+    by_alias=lambda st=1: hypothesis.strategies.text,
+    by_builtin=lambda len: builtins.len(len),
+):
+    assert other is named_callable
+    assert by_name() is text
+    assert by_alias() is text
+    assert by_builtin([0]) == 1
+
+
+def test_qualified_callbacks_keep_their_bindings():
+    get_test_function(ghostwriter.fuzz(takes_qualified_defaults))()
+
+
+def length_of(obj: list[int], len: int = 0) -> int:
+    return builtins.len(obj)
+
+
+def length_with_shadowed_module(obj: list[int], len: int, builtins: int) -> int:
+    return length_of(obj, len)
+
+
+@pytest.mark.parametrize("target", [length_of, length_with_shadowed_module])
+def test_parameter_shadows_builtin_call(target):
+    get_test_function(ghostwriter.equivalent(len, target))()
+
+
+def takes_quote_fill(callback=lambda xs: f"{builtins.len(xs):'>3}"):
+    assert callback([0]) == "''1"
+
+
+def test_quote_fill_in_callback():
+    get_test_function(ghostwriter.fuzz(takes_quote_fill))()
 
 
 class AnEnum(enum.Enum):
