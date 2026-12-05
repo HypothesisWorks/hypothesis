@@ -83,6 +83,7 @@ import types
 import warnings
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Iterable, Mapping
+from io import StringIO
 from itertools import permutations, zip_longest
 from keyword import iskeyword as _iskeyword
 from string import ascii_lowercase
@@ -814,14 +815,79 @@ def _write_call(
     )
 
 
-def _st_strategy_names(s: str) -> str:
-    """Replace strategy name() with st.name().
+def _scoped_nodes(tree):
+    """Yield expressions with the names bound in their lexical scope."""
+    pending = [(tree, frozenset())]
+    while pending:
+        node, scope = pending.pop()
+        yield node, scope
+        if isinstance(node, ast.Lambda):
+            args = {
+                arg.arg
+                for arg in ast.iter_child_nodes(node.args)
+                if isinstance(arg, ast.arg)
+            }
+            # Assignment expressions bind in the containing function, even
+            # when written inside a comprehension. Nested functions own theirs.
+            todo = [node.body]
+            while todo:
+                child = todo.pop()
+                if isinstance(child, ast.NamedExpr):
+                    args.add(child.target.id)
+                if isinstance(child, ast.Lambda):
+                    todo.append(child.args)
+                else:
+                    todo.extend(ast.iter_child_nodes(child))
+            pending.append((node.body, scope | args))
+            pending.append((node.args, scope))
+        elif isinstance(
+            node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+        ):
+            targets = {
+                n.id
+                for g in node.generators
+                for n in ast.walk(g.target)
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+            }
+            inner = scope | targets
+            pending.append((node.generators[0].iter, scope))
+            for i, generator in enumerate(node.generators):
+                pending.append((generator.target, inner))
+                if i:
+                    pending.append((generator.iter, inner))
+                pending.extend((condition, inner) for condition in generator.ifs)
+            values = (
+                [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
+            )
+            pending.extend((part, inner) for part in values)
+        else:
+            pending.extend((part, scope) for part in ast.iter_child_nodes(node))
 
-    Uses a tricky re.sub() to avoid problems with frozensets() matching
-    sets() too.
-    """
-    names = "|".join(sorted(st.__all__, key=len, reverse=True))
-    return re.sub(pattern=rf"\b(?:{names})\b[^= ]", repl=r"st.\g<0>", string=s)
+
+def _st_strategy_names(s: str) -> str:
+    """Qualify strategy names without matching string literals."""
+    # AST columns are UTF-8 byte offsets; StringIO preserves physical lines.
+    lines = [line.encode() for line in StringIO(s, newline="")]
+    names = []
+    for node, bound in _scoped_nodes(ast.parse(s, mode="eval")):
+        if not (
+            isinstance(node, ast.Name)
+            and isinstance(node.ctx, ast.Load)
+            and node.id in st.__all__
+            and node.id not in bound
+        ):
+            continue
+        row = node.lineno - 1
+        # The AST normalizes identifiers, but the old matcher used their spelling.
+        if lines[row][node.col_offset : node.end_col_offset] != node.id.encode():
+            continue
+        # Keep the existing suffix rule for compatibility with callbacks.
+        suffix = lines[row][node.end_col_offset :]
+        if suffix and suffix[0] not in b"= ":
+            names.append((row, node.col_offset))
+    for row, col in sorted(names, reverse=True):
+        lines[row] = lines[row][:col] + b"st." + lines[row][col:]
+    return b"".join(lines).decode()
 
 
 def _make_test_body(
@@ -853,8 +919,7 @@ def _make_test_body(
             )
         reprs = [((k, *_valid_syntax_repr(v))) for k, v in given_strategies.items()]
         imports = imports.union(*(imp for _, imp, _ in reprs))
-        given_args = ", ".join(f"{k}={v}" for k, _, v in reprs)
-    given_args = _st_strategy_names(given_args)
+        given_args = ", ".join(f"{k}={_st_strategy_names(v)}" for k, _, v in reprs)
 
     if except_:
         # Convert to strings, either builtin names or qualified names.

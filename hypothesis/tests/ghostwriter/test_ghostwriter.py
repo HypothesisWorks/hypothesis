@@ -25,7 +25,7 @@ from decimal import Decimal
 from pathlib import Path
 from textwrap import dedent
 from types import FunctionType, ModuleType
-from typing import Any, ForwardRef, TypeVar
+from typing import Any, ForwardRef, Literal, TypeVar, get_args
 
 import attr
 import click
@@ -34,7 +34,7 @@ import pytest
 from hypothesis import HealthCheck, assume, settings
 from hypothesis.errors import InvalidArgument, Unsatisfiable
 from hypothesis.extra import cli, ghostwriter
-from hypothesis.strategies import builds, from_type, just, lists
+from hypothesis.strategies import builds, from_type, just, lists, text
 from hypothesis.strategies._internal.core import from_regex
 from hypothesis.strategies._internal.lazy import LazyStrategy
 
@@ -109,6 +109,160 @@ def test_ghostwriter_exploits_arguments_with_enum_defaults():
     test = get_test_function(source_code)
     with pytest.raises(AssertionError):
         test()
+
+
+StringModes = Literal["text", "binary", "lists()", "it's binary", 'say "don\'t text"']
+
+
+def takes_string_literal(mode: StringModes):
+    assert mode in get_args(StringModes)
+
+
+def test_ghostwriter_preserves_string_literals():
+    get_test_function(ghostwriter.fuzz(takes_string_literal))()
+
+
+def takes_strategy_factory(factory=text):
+    assert factory is text
+
+
+def test_ghostwriter_qualifies_strategy_values():
+    get_test_function(ghostwriter.fuzz(takes_strategy_factory))()
+
+
+def takes_default_binding(callback=lambda text=1: text + 1):
+    assert callback() == 2
+
+
+def takes_comprehension_binding(
+    callback=lambda values: [text + "!" for text in values],
+):
+    assert callback(["a"]) == ["a!"]
+
+
+@pytest.mark.parametrize("func", [takes_default_binding, takes_comprehension_binding])
+def test_ghostwriter_preserves_lambda_bindings(func):
+    get_test_function(ghostwriter.fuzz(func))()
+
+
+def takes_parameter_reference(callback=lambda text=1: text):
+    assert callback() == 1, "lambda parameter reference changed"
+
+
+def test_ghostwriter_preserves_lambda_parameter_reference():
+    get_test_function(ghostwriter.fuzz(takes_parameter_reference))()
+
+
+def takes_comprehension_callback(callback=lambda fs: [text() for text in fs]):
+    assert callback([lambda: "ok"]) == ["ok"]
+
+
+def takes_nested_comprehension(
+    callback=lambda fs: [f for text in fs for f in (text, just)],
+):
+    assert callback([1]) == [1, just]
+
+
+def takes_subscript_target(callback=lambda box: [None for box[text] in [1]]):
+    box = {}
+    callback(box)
+    assert box == {text: 1}
+
+
+def takes_assignment_callback(callback=lambda: ((text := 1), text)[1]):
+    assert callback() == 1
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        takes_comprehension_callback,
+        takes_nested_comprehension,
+        takes_subscript_target,
+        takes_assignment_callback,
+    ],
+)
+def test_preserves_callback_local_names(target):
+    get_test_function(ghostwriter.fuzz(target))()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "lambda text=1: text",
+        "lambda text=1, /: text",
+        "lambda *, text=1: text",
+        "lambda *text: text",
+        "lambda **text: text",
+        "lambda integers=1: integers",
+        "lambda text=1: (lambda: text)()",
+        "lambda text=1: (lambda f=text: f)()",
+        'lambda text=1: f"{text!r}"',
+        "lambda text=1: [text for _ in range(1)]",
+        "lambda 𝑡𝑒𝑥𝑡=1: text",
+    ],
+)
+def test_ghostwriter_preserves_lambda_parameter_uses(source):
+    assert ghostwriter._st_strategy_names(f"just({source})") == f"st.just({source})"
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        (
+            "just(lambda: fractions if flag else None)",
+            "st.just(lambda: fractions if flag else None)",
+        ),
+        (
+            "just(lambda text=text: text)",
+            "st.just(lambda text=st.text: text)",
+        ),
+        (
+            "just(lambda f=(lambda text=1: text): text())",
+            "st.just(lambda f=(lambda text=1: text): st.text())",
+        ),
+        (
+            "tuples(just(lambda text=1: text), text())",
+            "st.tuples(st.just(lambda text=1: text), st.text())",
+        ),
+    ],
+)
+def test_ghostwriter_distinguishes_local_and_global_names(source, expected):
+    assert ghostwriter._st_strategy_names(source) == expected
+
+
+def takes_formatter(formatter=lambda n: f"\t{{{just(n)!r}"):
+    assert formatter(1) == "\t{just(1)"
+
+
+def test_ghostwriter_preserves_escaped_braces_in_fstrings():
+    get_test_function(ghostwriter.fuzz(takes_formatter))()
+
+
+def test_ghostwriter_preserves_unicode_line_separators():
+    source = 'tuples(just("\u2028"), text())'
+    assert (
+        ghostwriter._st_strategy_names(source)
+        == 'st.tuples(st.just("\u2028"), st.text())'
+    )
+
+
+@pytest.mark.parametrize("source", ["just(lambda 𝑡𝑒𝑥𝑡: [𝑡𝑒𝑥𝑡])", "just(𝑡𝑒𝑥𝑡)"])
+def test_ghostwriter_preserves_unicode_identifiers(source):
+    assert ghostwriter._st_strategy_names(source) == f"st.{source}"
+
+
+def test_ghostwriter_preserves_keyword_names():
+    source = 'builds(dict, text=just("text"))'
+    assert (
+        ghostwriter._st_strategy_names(source)
+        == 'st.builds(dict, text=st.just("text"))'
+    )
+
+
+def test_ghostwriter_qualifies_fstring_expressions():
+    source = 'rf"π text {{x}} {just(1)!r}"'
+    assert ghostwriter._st_strategy_names(source) == 'rf"π text {{x}} {st.just(1)!r}"'
 
 
 def timsort(seq: Sequence[int]) -> list[int]:
