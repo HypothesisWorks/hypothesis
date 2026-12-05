@@ -83,6 +83,7 @@ import types
 import warnings
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Iterable, Mapping
+from io import StringIO
 from itertools import permutations, zip_longest
 from keyword import iskeyword as _iskeyword
 from string import ascii_lowercase
@@ -815,13 +816,28 @@ def _write_call(
 
 
 def _st_strategy_names(s: str) -> str:
-    """Replace strategy name() with st.name().
-
-    Uses a tricky re.sub() to avoid problems with frozensets() matching
-    sets() too.
-    """
-    names = "|".join(sorted(st.__all__, key=len, reverse=True))
-    return re.sub(pattern=rf"\b(?:{names})\b[^= ]", repl=r"st.\g<0>", string=s)
+    """Qualify strategy names without matching string literals."""
+    # AST columns are UTF-8 byte offsets; StringIO preserves physical lines.
+    lines = [line.encode() for line in StringIO(s, newline="")]
+    names = []
+    for node in ast.walk(ast.parse(s, mode="eval")):
+        if not (
+            isinstance(node, ast.Name)
+            and isinstance(node.ctx, ast.Load)
+            and node.id in st.__all__
+        ):
+            continue
+        row = node.lineno - 1
+        # The AST normalizes identifiers, but the old matcher used their spelling.
+        if lines[row][node.col_offset : node.end_col_offset] != node.id.encode():
+            continue
+        # Keep the existing suffix rule for compatibility with callbacks.
+        suffix = lines[row][node.end_col_offset :]
+        if suffix and suffix[0] not in b"= ":
+            names.append((row, node.col_offset))
+    for row, col in sorted(names, reverse=True):
+        lines[row] = lines[row][:col] + b"st." + lines[row][col:]
+    return b"".join(lines).decode()
 
 
 def _make_test_body(
@@ -853,8 +869,7 @@ def _make_test_body(
             )
         reprs = [((k, *_valid_syntax_repr(v))) for k, v in given_strategies.items()]
         imports = imports.union(*(imp for _, imp, _ in reprs))
-        given_args = ", ".join(f"{k}={v}" for k, _, v in reprs)
-    given_args = _st_strategy_names(given_args)
+        given_args = ", ".join(f"{k}={_st_strategy_names(v)}" for k, _, v in reprs)
 
     if except_:
         # Convert to strings, either builtin names or qualified names.
