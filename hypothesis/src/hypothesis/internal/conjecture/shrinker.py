@@ -835,9 +835,15 @@ class Shrinker:
             if random_attempt.status < Status.VALID:
                 continue
             self.incorporate_test_data(random_attempt)
+            if initial is not self.shrink_target:
+                return True
             for j in spans:
+                if j >= len(random_attempt.spans):
+                    break
                 initial_span = initial.spans[j]
                 attempt_span = random_attempt.spans[j]
+                if attempt_span.start != i:
+                    continue
                 contents = random_attempt.nodes[attempt_span.start : attempt_span.end]
                 self.consider_new_nodes(
                     nodes[:i] + contents + nodes[initial_span.end :]
@@ -1789,7 +1795,7 @@ class Shrinker:
         if self.shrink_target is not prev:
             return
 
-        if isinstance(attempt, ConjectureResult):
+        if isinstance(attempt, ConjectureResult) and i < len(attempt.spans):
             new_span = attempt.spans[i]
             new_replacement = attempt.nodes[new_span.start : new_span.end]
             self.consider_new_nodes(prefix + new_replacement + suffix)
