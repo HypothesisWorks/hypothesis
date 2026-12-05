@@ -113,6 +113,17 @@ DIFF_REVEALED_TYPES = [
         "dict[int, datetime.datetime]",
         "dict[int, datetime]",
     ),
+    DifferingRevealedTypes("ip_addresses(v=4)", "ipaddress.IPv4Address", "IPv4Address"),
+    DifferingRevealedTypes(
+        "ip_addresses(v=6, network='2001:db8::/32')",
+        "ipaddress.IPv6Address",
+        "IPv6Address",
+    ),
+    DifferingRevealedTypes(
+        "ip_addresses(network='10.0.0.0/8')",
+        "ipaddress.IPv4Address | ipaddress.IPv6Address",
+        "IPv4Address | IPv6Address",
+    ),
     # mypy joins heterogeneous values to their common base, pyright keeps the union
     DifferingRevealedTypes(
         "fixed_dictionaries({'a': text(), 'b': integers()})",
