@@ -10,9 +10,12 @@
 
 import ast
 import builtins
+import cmath
 import enum
+import fractions
 import inspect
 import json
+import math
 import re
 import socket
 import subprocess
@@ -25,16 +28,18 @@ from decimal import Decimal
 from pathlib import Path
 from textwrap import dedent
 from types import FunctionType, ModuleType
-from typing import Any, ForwardRef, TypeVar
+from typing import Any, ForwardRef, Literal, TypeVar, get_args
 
 import attr
 import click
 import pytest
+from example_code import hypothesis as named_callable
 
-from hypothesis import HealthCheck, assume, settings
+import hypothesis
+from hypothesis import HealthCheck, assume, settings, strategies as st
 from hypothesis.errors import InvalidArgument, Unsatisfiable
 from hypothesis.extra import cli, ghostwriter
-from hypothesis.strategies import builds, from_type, just, lists
+from hypothesis.strategies import builds, from_type, just, lists, text
 from hypothesis.strategies._internal.core import from_regex
 from hypothesis.strategies._internal.lazy import LazyStrategy
 
@@ -81,8 +86,10 @@ def test_style_validation():
         ghostwriter._check_style("not a valid style")
 
 
-def test_strategies_with_invalid_syntax_repr_as_nothing():
-    msg = "$$ this repr is not Python syntax $$"
+@pytest.mark.parametrize(
+    "msg", ["$$ this repr is not Python syntax $$", "$$.filter(_can_hash)"]
+)
+def test_strategies_with_invalid_syntax_repr_as_nothing(msg):
 
     class NoRepr:
         def __repr__(self):
@@ -91,6 +98,194 @@ def test_strategies_with_invalid_syntax_repr_as_nothing():
     s = just(NoRepr())
     assert repr(s) == f"just({msg})"
     assert ghostwriter._valid_syntax_repr(s)[1] == "nothing()"
+    assert ghostwriter._valid_syntax_repr(s | just(1))[1] == "nothing()"
+
+
+def takes_prefixes(
+    a: Literal["builtins.marker"],
+    b: Literal["__main__.marker"],
+    c: Literal["hypothesis.strategies.marker"],
+):
+    assert (a, b, c) == (
+        "builtins.marker",
+        "__main__.marker",
+        "hypothesis.strategies.marker",
+    )
+
+
+def test_preserves_module_prefixes_in_literals():
+    get_test_function(ghostwriter.fuzz(takes_prefixes))()
+
+
+class FormattedDefault:
+    def __repr__(self):
+        return '''lambda xs: f"{builtins.len(xs)=} {builtins.dict(𝚒𝚏=1)} {'\xa0'}"'''
+
+    def __call__(self, xs):
+        return f"builtins.len(xs)={len(xs)} {{'if': 1}} {chr(160)}"
+
+
+def takes_formatted_default(callback=FormattedDefault()):
+    assert callback([0]) == "builtins.len(xs)=1 {'if': 1} \xa0"
+
+
+def test_preserves_debug_labels_and_keyword_spelling():
+    get_test_function(ghostwriter.fuzz(takes_formatted_default))()
+
+
+class NestedDebugCallback:
+    def __repr__(self):
+        return (
+            'lambda obj: f"""{builtins.len([])=}|{obj:{(builtins.len([1])'
+            ' # nested field\n) = }}|{builtins.len([1, 2])=}"""'
+        )
+
+    def __call__(self, obj):
+        return eval(repr(self))(obj)
+
+
+def takes_nested_debug_callback(callback=NestedDebugCallback()):
+    class EchoSpec:
+        def __format__(self, spec):
+            return spec
+
+    obj = EchoSpec()
+    assert callback(obj) == NestedDebugCallback()(obj)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="requires PEP 701")
+def test_nested_debug_field_preserves_the_format_spec():
+    get_test_function(ghostwriter.fuzz(takes_nested_debug_callback))()
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="requires PEP 701")
+def test_equals_in_fstring_comment():
+    source = 'f"""{builtins.len([0])  # expected = 1\n}"""'
+    namespace = {}
+    exec(ghostwriter._make_test(set(), "result = " + source), namespace)
+    assert namespace["result"] == "1"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        r'''rf"\{ (builtins.len({'x'})) =}"''',
+        'f"{ (builtins.len([0])) =:02}"',
+        pytest.param(
+            'f"""{builtins.len([0])  # a comment\n = }"""',
+            marks=pytest.mark.skipif(
+                sys.version_info < (3, 12), reason="requires PEP 701"
+            ),
+        ),
+    ],
+)
+def test_debug_field_keeps_its_display_text(source):
+    namespace = {}
+    exec(ghostwriter._make_test(set(), "result = " + source), namespace)
+    assert namespace["result"] == eval(source, {"builtins": builtins})
+
+
+def test_debug_field_with_python_311_ast_locations():
+    source = 'f"{ (builtins.len([])) = }"'
+    tree = ast.parse(source, mode="eval")
+    # Python 3.11 gives the field the span of the entire f-string.
+    ast.copy_location(tree.body.values[-1], tree.body)
+    edits = ghostwriter._SourceEdits(source)
+    edits.replace(source.index("builtins."), source.index("len"), "")
+    assert eval(edits.render(tree), {}) == " (builtins.len([])) = 0"
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="requires PEP 701")
+@pytest.mark.parametrize("prefix", ["f", "rf"])
+@pytest.mark.parametrize("parameters", ["", "len=0, builtins=0"])
+def test_debug_line_continuation_preserves_original_quoting(prefix, parameters):
+    source = prefix + '"""literal { (\\\n builtins.len([0])) = }"""'
+    body = f"def run({parameters}):\n    return {source}\nresult = run()"
+    namespace = {}
+    exec(ghostwriter._make_test(set(), body), namespace)
+    assert namespace["result"] == eval(source, {"builtins": builtins})
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_unicode_line_separator_in_literal(newline):
+    body = 'x = "a\u2028abcdefghijklmnop"\ny = "builtins.marker"\nz = builtins.len(x)\n'
+    namespace = {}
+    exec(ghostwriter._make_test(set(), body.replace("\n", newline)), namespace)
+    assert (namespace["y"], namespace["z"]) == ("builtins.marker", 18)
+
+
+def takes_qualified_defaults(
+    other=named_callable,
+    by_name=lambda text=1: hypothesis.strategies.text,
+    by_alias=lambda st=1: hypothesis.strategies.text,
+    by_builtin=lambda len: builtins.len(len),
+):
+    assert other is named_callable
+    assert by_name() is text
+    assert by_alias() is text
+    assert by_builtin([0]) == 1
+
+
+def test_qualified_callbacks_keep_their_bindings():
+    get_test_function(ghostwriter.fuzz(takes_qualified_defaults))()
+
+
+def length_of(obj: list[int], len: int = 0) -> int:
+    return builtins.len(obj)
+
+
+def length_with_shadowed_module(obj: list[int], len: int, builtins: int) -> int:
+    return length_of(obj, len)
+
+
+@pytest.mark.parametrize("target", [length_of, length_with_shadowed_module])
+def test_parameter_shadows_builtin_call(target):
+    get_test_function(ghostwriter.equivalent(len, target))()
+
+
+def takes_quote_fill(callback=lambda xs: f"{builtins.len(xs):'>3}"):
+    assert callback([0]) == "''1"
+
+
+def test_quote_fill_in_callback():
+    get_test_function(ghostwriter.fuzz(takes_quote_fill))()
+
+
+def test_strategy_cleanup_preserves_user_filter_in_formatted_value():
+    obj = unittest.mock.Mock()
+    obj.filter.return_value = "filtered"
+    source = 'f"{obj.filter(_can_hash)=}"'
+    result = eval(
+        ghostwriter._clean_strategy_repr(source), {"obj": obj, "_can_hash": hash}
+    )
+    assert result == "obj.filter(_can_hash)='filtered'"
+    obj.filter.assert_called_once_with(hash)
+
+
+def takes_cleanup_strings(a=".filter(_can_hash)", b="lambda x: <unknown>)"):
+    assert a == ".filter(_can_hash)"
+    assert b == "lambda x: <unknown>)"
+
+
+def test_strategy_repr_cleanup_preserves_literal_values():
+    get_test_function(ghostwriter.fuzz(takes_cleanup_strings))()
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        (
+            'tuples(integers().filter(_can_hash), integers().filter(bool), just(".filter(_can_hash)"))',
+            'tuples(integers(), integers().filter(bool), just(".filter(_can_hash)"))',
+        ),
+        (
+            'tuples(just(lambda x: <unknown>), just(lambda x: x), just("<unknown>"))',
+            'tuples(just(lambda x: ...), just(lambda x: x), just("<unknown>"))',
+        ),
+    ],
+)
+def test_cleanup_only_changes_internal_strategy_expressions(source, expected):
+    assert ghostwriter._clean_strategy_repr(source) == expected
 
 
 class AnEnum(enum.Enum):
@@ -109,6 +304,241 @@ def test_ghostwriter_exploits_arguments_with_enum_defaults():
     test = get_test_function(source_code)
     with pytest.raises(AssertionError):
         test()
+
+
+StringModes = Literal["text", "binary", "lists()", "it's binary", 'say "don\'t text"']
+
+
+def takes_string_literal(mode: StringModes):
+    assert mode in get_args(StringModes)
+
+
+def test_ghostwriter_preserves_string_literals():
+    get_test_function(ghostwriter.fuzz(takes_string_literal))()
+
+
+def takes_strategy_factory(factory=text):
+    assert factory is text
+
+
+def test_ghostwriter_qualifies_strategy_values():
+    get_test_function(ghostwriter.fuzz(takes_strategy_factory))()
+
+
+def takes_default_binding(callback=lambda text=1: text + 1):
+    assert callback() == 2
+
+
+def takes_comprehension_binding(
+    callback=lambda values: [text + "!" for text in values],
+):
+    assert callback(["a"]) == ["a!"]
+
+
+@pytest.mark.parametrize("func", [takes_default_binding, takes_comprehension_binding])
+def test_ghostwriter_preserves_lambda_bindings(func):
+    get_test_function(ghostwriter.fuzz(func))()
+
+
+def takes_parameter_reference(callback=lambda text=1: text):
+    assert callback() == 1, "lambda parameter reference changed"
+
+
+def test_ghostwriter_preserves_lambda_parameter_reference():
+    get_test_function(ghostwriter.fuzz(takes_parameter_reference))()
+
+
+def takes_comprehension_callback(callback=lambda fs: [text() for text in fs]):
+    assert callback([lambda: "ok"]) == ["ok"]
+
+
+def takes_nested_comprehension(
+    callback=lambda fs: [f for text in fs for f in (text, just)],
+):
+    assert callback([1]) == [1, just]
+
+
+def takes_subscript_target(callback=lambda box: [None for box[text] in [1]]):
+    box = {}
+    callback(box)
+    assert box == {text: 1}
+
+
+def takes_assignment_callback(callback=lambda: ((text := 1), text)[1]):
+    assert callback() == 1
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        takes_comprehension_callback,
+        takes_nested_comprehension,
+        takes_subscript_target,
+        takes_assignment_callback,
+    ],
+)
+def test_preserves_callback_local_names(target):
+    get_test_function(ghostwriter.fuzz(target))()
+
+
+def takes_global_lambda_reference(callback=lambda: text):
+    assert callback() is text
+
+
+def takes_nested_strategy(
+    callback=lambda: (lambda: text if text is not None else None)(),
+):
+    assert callback() is text
+
+
+def takes_generator_strategy(callback=lambda: next(text if i else None for i in [1])):
+    assert callback() is text
+
+
+def takes_strategy_comparison(callback=lambda value: text if value is text else None):
+    assert callback(text) is text
+    assert callback(None) is None
+
+
+def takes_local_comparison(callback=lambda text=1: text if text == 1 else None):
+    assert callback() == 1
+
+
+def takes_module_reference(
+    value: fractions.Fraction, callback=lambda x: (fractions if x else None, fractions)
+):
+    assert callback(True) == (fractions, fractions)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        takes_global_lambda_reference,
+        takes_nested_strategy,
+        takes_generator_strategy,
+        takes_strategy_comparison,
+        takes_local_comparison,
+        takes_module_reference,
+    ],
+)
+def test_ghostwriter_qualifies_global_lambda_reference(target):
+    get_test_function(ghostwriter.fuzz(target))()
+
+
+def select_fractions(fractions):
+    return lambda flag: fractions if flag else None
+
+
+def module_default(value: fractions.Fraction, callback=select_fractions(fractions)):
+    return callback(True)
+
+
+def strategy_default(
+    value: fractions.Fraction, callback=select_fractions(st.fractions)
+):
+    return callback(True)
+
+
+def test_equivalent_keeps_distinct_callback_bindings():
+    test = get_test_function(
+        ghostwriter.equivalent(module_default, strategy_default),
+        settings(derandomize=True, max_examples=30),
+    )
+    with unittest.mock.patch(
+        f"{__name__}.module_default", wraps=module_default
+    ) as calls:
+        test()
+    assert {call.kwargs["callback"](True) for call in calls.call_args_list} == {
+        fractions,
+        st.fractions,
+    }
+
+
+def test_discarded_union_member_does_not_supply_an_import():
+    imports, source = ghostwriter._valid_syntax_repr(
+        just(math.sqrt) | just(cmath.sqrt), qualified=True
+    )
+    assert source == "st.just(sqrt)"
+    assert imports == {("math", "sqrt")}
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "lambda text=1: text",
+        "lambda text=1, /: text",
+        "lambda *, text=1: text",
+        "lambda *text: text",
+        "lambda **text: text",
+        "lambda integers=1: integers",
+        "lambda text=1: (lambda: text)()",
+        "lambda text=1: (lambda f=text: f)()",
+        'lambda text=1: f"{text!r}"',
+        "lambda text=1: [text for _ in range(1)]",
+        "lambda 𝑡𝑒𝑥𝑡=1: text",
+    ],
+)
+def test_ghostwriter_preserves_lambda_parameter_uses(source):
+    assert ghostwriter._st_strategy_names(f"just({source})") == f"st.just({source})"
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        (
+            "just(lambda: fractions if flag else None)",
+            "st.just(lambda: fractions if flag else None)",
+        ),
+        (
+            "just(lambda text=text: text)",
+            "st.just(lambda text=st.text: text)",
+        ),
+        (
+            "just(lambda f=(lambda text=1: text): text())",
+            "st.just(lambda f=(lambda text=1: text): st.text())",
+        ),
+        (
+            "tuples(just(lambda text=1: text), text())",
+            "st.tuples(st.just(lambda text=1: text), st.text())",
+        ),
+    ],
+)
+def test_ghostwriter_distinguishes_local_and_global_names(source, expected):
+    assert ghostwriter._st_strategy_names(source) == expected
+
+
+def takes_formatter(formatter=lambda n: f"\t{{{just(n)!r}"):
+    assert formatter(1) == "\t{just(1)"
+
+
+def test_ghostwriter_preserves_escaped_braces_in_fstrings():
+    get_test_function(ghostwriter.fuzz(takes_formatter))()
+
+
+def test_ghostwriter_preserves_unicode_line_separators():
+    source = 'tuples(just("\u2028"), text())'
+    assert (
+        ghostwriter._st_strategy_names(source)
+        == 'st.tuples(st.just("\u2028"), st.text())'
+    )
+
+
+@pytest.mark.parametrize("source", ["just(lambda 𝑡𝑒𝑥𝑡: [𝑡𝑒𝑥𝑡])", "just(𝑡𝑒𝑥𝑡)"])
+def test_ghostwriter_preserves_unicode_identifiers(source):
+    assert ghostwriter._st_strategy_names(source) == f"st.{source}"
+
+
+def test_ghostwriter_preserves_keyword_names():
+    source = 'builds(dict, text=just("text"))'
+    assert (
+        ghostwriter._st_strategy_names(source)
+        == 'st.builds(dict, text=st.just("text"))'
+    )
+
+
+def test_ghostwriter_qualifies_fstring_expressions():
+    source = 'rf"π text {{x}} {just(1)!r}"'
+    assert ghostwriter._st_strategy_names(source) == 'rf"π text {{x}} {st.just(1)!r}"'
 
 
 def timsort(seq: Sequence[int]) -> list[int]:
