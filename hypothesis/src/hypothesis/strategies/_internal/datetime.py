@@ -820,8 +820,8 @@ def datetimes(
 
 @overload
 def datetimes(
-    min_value: None = None,
-    max_value: None = None,
+    min_value: NaiveDatetime | None = None,
+    max_value: NaiveDatetime | None = None,
     *,
     timezones: SearchStrategy[dt.tzinfo | None],
     allow_imaginary: bool = True,
