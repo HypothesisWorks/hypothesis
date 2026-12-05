@@ -132,6 +132,7 @@ from hypothesis.internal.scrutineer import (
     Trace,
     Tracer,
     explanatory_lines,
+    monitoring_session,
     tractable_coverage_report,
 )
 from hypothesis.internal.validation import check_type
@@ -1464,7 +1465,8 @@ class StateForActualGivenExecution:
         self._runner = runner
         # Use the Conjecture engine to run the test function many times
         # on different inputs.
-        runner.run()
+        with monitoring_session():
+            runner.run()
         note_statistics(runner.statistics)
         if observability_enabled():
             self._deliver_information_message(
