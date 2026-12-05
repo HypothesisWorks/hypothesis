@@ -805,7 +805,6 @@ def datetimes(
     max_value: NaiveDatetime | None = None,
     *,
     timezones: SearchStrategy[None] | None = None,
-    allow_imaginary: bool = True,
 ) -> SearchStrategy[NaiveDatetime]: ...
 
 
