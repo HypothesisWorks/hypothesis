@@ -452,17 +452,16 @@ def _strategy(
                 return BINARY_CHAR.filter(lambda b: b not in blacklist)
 
             strategy = _intervals_to_strategy(
-                unwrap_strategies(alphabet).intervals
-                & charmap.query(exclude_characters=c),
+                unwrap_strategies(alphabet).intervals - IntervalSet.from_string(c),
                 description=f"The negated literal {c!r}",
             )
             if context.flags & re.IGNORECASE:
                 # Case-insensitive matching is not swapcase(): '\u0130' matches 'i',
                 # 'k' matches the Kelvin sign '\u212a'.  So we ask the regex engine.
-                pattern = re.compile(
-                    re.escape(c), context.flags & (re.IGNORECASE | re.ASCII)
+                loc_flags = context.flags & (re.IGNORECASE | re.ASCII)
+                return strategy.filter(
+                    re.compile(f"[^{re.escape(c)}]", loc_flags).fullmatch
                 )
-                strategy = strategy.filter(lambda s: pattern.fullmatch(s) is None)
             return strategy
 
         elif code == sre.CATEGORY:  # pragma: no cover  # python 3.16+
