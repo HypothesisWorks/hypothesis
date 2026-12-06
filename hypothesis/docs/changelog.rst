@@ -18,6 +18,17 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.170.30:
+
+---------------------
+6.170.30 - 2026-12-06
+---------------------
+
+This patch fixes the type annotations of
+:func:`~hypothesis.strategies.datetimes`, which since :v:`6.158.0` rejected
+naive bounds combined with a ``timezones`` strategy that can generate both
+``None`` and :class:`~python:datetime.tzinfo` objects.
+
 .. _v6.170.29:
 
 ---------------------
