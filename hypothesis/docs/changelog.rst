@@ -18,6 +18,20 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.170.31:
+
+---------------------
+6.170.31 - 2026-12-06
+---------------------
+
+This patch improves import-detection in :ref:`the Ghostwriter <ghostwriter>`
+(:issue:`4943`). Ghostwritten tests now import the :func:`functools.partial`
+filters that :pypi:`annotated-types` bounds give, including those of a
+:func:`~hypothesis.strategies.floats` strategy whose bounds absorb the filter,
+and write the metadata of an :obj:`~typing.Annotated` parameter with its module.
+
+Thanks to Zac Kienzle for this fix!
+
 .. _v6.170.30:
 
 ---------------------
