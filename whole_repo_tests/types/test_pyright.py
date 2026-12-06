@@ -300,6 +300,23 @@ def test_django_from_field(tmp_path):
     assert get_pyright_analysed_type(f) == "SearchStrategy[Any]"
 
 
+def test_datetimes_naive_bounds_with_optional_timezones(tmp_path: Path):
+    f = tmp_path / "test.py"
+    f.write_text(
+        textwrap.dedent("""
+            import datetime as dt
+            from hypothesis.strategies import datetimes, none, timezones
+
+            reveal_type(
+                datetimes(dt.datetime(2000, 1, 1), timezones=none() | timezones())
+            )
+            """),
+        encoding="utf-8",
+    )
+    _write_config(tmp_path, {"typeCheckingMode": "strict"})
+    assert get_pyright_analysed_type(f) == "SearchStrategy[datetime]"
+
+
 def test_pyright_tuples_pos_args_only(tmp_path: Path):
     file = tmp_path / "test.py"
     file.write_text(
