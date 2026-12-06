@@ -22,7 +22,7 @@ click==8.5.1
     #   -r requirements/coverage.in
     #   black
     #   hypothesis
-coverage[toml]==7.17.5
+coverage[toml]==7.18.0
     # via
     #   hypofuzz
     #   pytest-cov
@@ -46,9 +46,9 @@ hyperframe==6.1.0
     # via h2
 hypofuzz==25.11.1
     # via -r requirements/fuzzing.in
-hypothesis[cli,watchdog]==6.170.23
+hypothesis[cli,watchdog]==6.170.29
     # via hypofuzz
-idna==3.20
+idna==3.21
     # via
     #   anyio
     #   trio
@@ -76,7 +76,7 @@ packaging==26.4
     # via
     #   black
     #   pytest
-pandas==3.1.1
+pandas==3.1.2
     # via -r requirements/coverage.in
 pathspec==1.1.1
     # via black
