@@ -418,6 +418,7 @@ class ConjectureRunner:
             elapsed = time.perf_counter() - start_time
             # A phase can be entered more than once (the explain phase runs once
             # per shrinking target), so accumulate into any existing bucket.
+            # pyrefly: ignore [no-matching-overload]
             stats = self.statistics.setdefault(
                 phase + "-phase",  # type: ignore
                 {"duration-seconds": 0.0, "test-cases": []},
