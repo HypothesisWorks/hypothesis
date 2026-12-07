@@ -324,6 +324,62 @@ else:
         if store.results:
             item.hypothesis_report_information = "\n".join(store.results)
 
+    def _is_pytest_trace_wrapper(obj):
+        # pytest implements --trace by replacing the test function with a
+        # wrapper which calls it under `pdb.runcall()`; see
+        # `_pytest.debugging.wrap_pytest_function_for_tracing`.  We identify
+        # that wrapper by its code object, so that we never strip off some
+        # other decorator which happens to wrap a Hypothesis test.
+        code = getattr(obj, "__code__", None)
+        trace_wrapper = "wrap_pytest_function_for_tracing.<locals>.wrapper"
+        pytest_file = getattr(sys.modules.get("_pytest.debugging"), "__file__", None)
+        return (
+            getattr(code, "co_qualname", None) == trace_wrapper
+            and code.co_filename == pytest_file
+        )
+
+    # trylast, so that this runs after pytest's own --trace wrapper has
+    # replaced pyfuncitem.obj.
+    @pytest.hookimpl(hookwrapper=True, trylast=True)
+    def pytest_pyfunc_call(pyfuncitem):
+        __tracebackhide__ = True
+        if not (
+            "hypothesis" in sys.modules
+            and pyfuncitem.config.getoption("trace", False)
+            and _is_pytest_trace_wrapper(pyfuncitem.obj)
+        ):
+            yield
+            return
+
+        from hypothesis import core, is_hypothesis_test
+
+        inner = pyfuncitem.obj.__wrapped__
+        # We create the debugger with pytest's private `_init_pdb`, so that
+        # --pdbcls and capture suspension work as normal.  Check that it still
+        # exists before we unwrap anything: if a future pytest removes it, we
+        # want pytest's own --trace behaviour rather than an error when we try
+        # to stop.
+        pytest_pdb = getattr(sys.modules["_pytest.debugging"], "pytestPDB", None)
+        if not (is_hypothesis_test(inner) and hasattr(pytest_pdb, "_init_pdb")):
+            yield
+            return
+
+        # Running the whole @given wrapper under pdb.runcall() stops at the
+        # start of our wrapper, and leaves the user to step through data
+        # generation and shrinking (very slowly, with tracing enabled).
+        # Instead, we run the engine as normal and only start the debugger
+        # for the first execution of the test and the final executions -
+        # explicit examples, and the replay of each minimal failing example.
+        def runcall(func, /, *args, **kwargs):
+            __tracebackhide__ = True
+            # Create the debugger lazily, because this also suspends output
+            # capturing - which we only want to do if we actually stop.
+            return pytest_pdb._init_pdb("runcall").runcall(func, *args, **kwargs)
+
+        pyfuncitem.obj = inner
+        with core.debugger_runcall.with_value(runcall):
+            yield
+
     def _stash_get(config, key, default):
         if hasattr(config, "stash"):
             # pytest 7
