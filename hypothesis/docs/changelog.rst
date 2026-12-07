@@ -18,6 +18,15 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.170.33:
+
+---------------------
+6.170.33 - 2026-12-07
+---------------------
+
+This patch makes some minor internal type annotation improvements, with no
+user-visible change.
+
 .. _v6.170.32:
 
 ---------------------
