@@ -29,6 +29,7 @@ their individual contributions.
 * `Anubhav Lal <https://github.com/anubhavlal07>`_
 * `Arjoonn Sharma <https://github.com/thesage21>`_
 * `Arjun Aravind <https://github.com/Arjun-Aravind>`_
+* `Asım Mirza Çiftler <https://github.com/Asimmirzac>`_
 * `Ben Anhalt <https://github.com/benanhalt>`_
 * `Ben Peterson <https://github.com/killthrush>`_ (killthrush@hotmail.com)
 * `Benjamin Lee <https://github.com/Benjamin-Lee>`_ (benjamindlee@me.com)
