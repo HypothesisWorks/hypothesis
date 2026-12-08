@@ -26,6 +26,8 @@ from .revealed_types import (
     NUMPY_REVEALED_TYPES,
     PYTHON_VERSIONS,
     REVEALED_TYPES,
+    SAMPLED_FROM_ENUM_PREAMBLE,
+    SAMPLED_FROM_ENUM_REVEALED_TYPES,
 )
 
 
@@ -149,6 +151,16 @@ def test_revealed_types(tmp_path, val, expect):
 def test_filter_typeguard_revealed_types(tmp_path, val, expect):
     f = tmp_path / "check.py"
     f.write_text(FILTER_TYPEGUARD_PREAMBLE + f"reveal_type({val})\n", encoding="utf-8")
+    assert get_mypy_analysed_type(f) == f"SearchStrategy[{expect}]"
+
+
+@pytest.mark.parametrize(
+    "val,expect",
+    [(x.value, x.mypy) for x in SAMPLED_FROM_ENUM_REVEALED_TYPES],
+)
+def test_sampled_from_enum_revealed_types(tmp_path, val, expect):
+    f = tmp_path / "check.py"
+    f.write_text(SAMPLED_FROM_ENUM_PREAMBLE + f"reveal_type({val})\n", encoding="utf-8")
     assert get_mypy_analysed_type(f) == f"SearchStrategy[{expect}]"
 
 

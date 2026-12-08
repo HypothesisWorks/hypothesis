@@ -90,10 +90,31 @@ FILTER_TYPEGUARD_REVEALED_TYPES = [
 ]
 
 
+SAMPLED_FROM_ENUM_PREAMBLE = """\
+import enum
+from hypothesis.strategies import *
+class Color(enum.Enum):
+    RED = 1
+    BLUE = 2
+class Code(enum.IntEnum):
+    OK = 200
+class Perm(enum.Flag):
+    R = 1
+    W = 2
+"""
+
+
 class DifferingRevealedTypes(NamedTuple):
     value: str
     mypy: str
     pyright: str
+
+
+SAMPLED_FROM_ENUM_REVEALED_TYPES = [
+    DifferingRevealedTypes("sampled_from(Color)", "check.Color", "Color"),
+    DifferingRevealedTypes("sampled_from(Code)", "check.Code", "Code"),
+    DifferingRevealedTypes("sampled_from(Perm)", "check.Perm", "Perm"),
+]
 
 
 DIFF_REVEALED_TYPES = [

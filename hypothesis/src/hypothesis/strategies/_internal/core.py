@@ -176,20 +176,21 @@ def booleans() -> SearchStrategy[bool]:
     return BooleansStrategy()
 
 
+EnumT = TypeVar("EnumT", bound=enum.Enum)
+
+
 @overload
 def sampled_from(elements: Sequence[T]) -> SearchStrategy[T]: ...
 
 
 @overload
-def sampled_from(elements: type[enum.Enum]) -> SearchStrategy[Any]:
-    # `SearchStrategy[Enum]` is unreliable due to metaclass issues.
-    ...
+def sampled_from(elements: type[EnumT]) -> SearchStrategy[EnumT]: ...
 
 
 @overload
 def sampled_from(
-    elements: type[enum.Enum] | Sequence[Any],
-) -> SearchStrategy[Any]: ...
+    elements: type[EnumT] | Sequence[T],
+) -> SearchStrategy[EnumT | T]: ...
 
 
 @defines_strategy(eager="try")
