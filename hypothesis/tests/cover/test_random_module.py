@@ -28,7 +28,12 @@ from hypothesis.internal import entropy
 from hypothesis.internal.compat import GRAALPY, PYPY
 from hypothesis.internal.entropy import deterministic_PRNG
 
-from tests.common.utils import skipif_threading, xfail_if_gil_disabled
+from tests.common.utils import (
+    Why,
+    skipif_threading,
+    xfail_if_gil_disabled,
+    xfail_on_crosshair,
+)
 
 
 def gc_collect():
@@ -181,6 +186,7 @@ def test_each_example_starts_from_the_same_global_random_state():
 
 
 @skipif_threading  # modifying global random state
+@xfail_on_crosshair(Why.nested_given)
 def test_nested_given_does_not_disturb_outer_random_state():
     @given(st.integers())
     def inner(x):
