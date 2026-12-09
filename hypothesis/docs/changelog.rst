@@ -18,6 +18,17 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.170.36:
+
+---------------------
+6.170.36 - 2026-12-09
+---------------------
+
+This patch further reduces Hypothesis' overhead for each test case, mostly by
+saving and restoring the global random state once per test rather than once
+per test case. For simple properties and strategies, generating test cases
+takes up to a quarter less time; most tests will see a smaller improvement.
+
 .. _v6.170.35:
 
 ---------------------
