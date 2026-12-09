@@ -74,7 +74,7 @@ from hypothesis.internal.floats import (
     sign_aware_lte,
 )
 from hypothesis.internal.intervalsets import IntervalSet
-from hypothesis.internal.observability import PredicateCounts
+from hypothesis.internal.observability import ObservabilityConfig, PredicateCounts
 from hypothesis.internal.reflection import function_location
 from hypothesis.reporting import debug_report
 from hypothesis.utils.conventions import UniqueIdentifier, not_set
@@ -727,6 +727,9 @@ class ConjectureData:
         self.length: int = 0
         self.index: int = 0
         self.notes: list[str] = []
+        # The observability configuration in effect for this test case, or None
+        # if observability is disabled.
+        self.observability: ObservabilityConfig | None = ObservabilityConfig.current()
         self.status: Status = Status.VALID
         self.frozen: bool = False
         self.testcounter: int = threadlocal.global_test_counter
@@ -1295,7 +1298,6 @@ class ConjectureData:
         label: int | None = None,
         observe_as: str | None = None,
     ) -> "Ex":
-        from hypothesis.internal.observability import observability_enabled
         from hypothesis.strategies._internal.lazy import unwrap_strategies
         from hypothesis.strategies._internal.utils import to_jsonable
 
@@ -1383,7 +1385,7 @@ class ConjectureData:
                     f"while generating {key.removeprefix('generate:')!r} from {strategy!r}",
                 )
                 raise
-            if observability_enabled():
+            if self.observability:
                 avoid = self.provider.avoid_realization
                 self._observability_args[key] = to_jsonable(v, avoid_realization=avoid)
             self.__span_record.record_value_for_span(span_index, v)

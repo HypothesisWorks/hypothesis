@@ -700,7 +700,7 @@ def execute_explicit_examples(state, wrapped_test, arguments, kwargs, original_s
                     )
 
                 empty_data.freeze()
-                if observability_enabled():
+                if empty_data.observability:
                     tc = make_testcase(
                         run_start=state._start_timestamp,
                         property=state.test_identifier,
@@ -1075,7 +1075,7 @@ class StateForActualGivenExecution:
         self._string_repr = ""
         text_repr = None
         test = self._proxied_test(
-            timed=self.settings.deadline is not None or observability_enabled()
+            timed=self.settings.deadline is not None or bool(data.observability)
         )
 
         def run(data: ConjectureData) -> None:
@@ -1127,7 +1127,7 @@ class StateForActualGivenExecution:
                     printer.text(" <state machine>")
                 report(printer.getvalue())
 
-            if observability_enabled():
+            if data.observability:
                 printer = RepresentationPrinter(context=context)
                 printer.repr_call(
                     test.__name__,
@@ -1161,7 +1161,7 @@ class StateForActualGivenExecution:
                 if data._stateful_repr_parts is not None:
                     self._string_repr = "\n".join(data._stateful_repr_parts)
 
-                if observability_enabled():
+                if data.observability:
                     printer = RepresentationPrinter(context=context)
                     for name, value in data._observability_args.items():
                         if name.startswith("generate:Draw "):
@@ -1345,7 +1345,7 @@ class StateForActualGivenExecution:
                 # Formatting tracebacks is expensive, and we usually only need the
                 # traceback for the final reported failure - so defer it unless
                 # we're about to print it or record it for observability.
-                if current_verbosity() >= Verbosity.verbose or observability_enabled():
+                if current_verbosity() >= Verbosity.verbose or data.observability:
                     data.expected_traceback = format_exception(
                         e, get_trimmed_traceback()
                     )
@@ -1377,7 +1377,7 @@ class StateForActualGivenExecution:
             except BackendCannotProceed:
                 data.events = {}
 
-            if observability_enabled() and not backend_cannot_proceed:
+            if data.observability and not backend_cannot_proceed:
                 if runner := getattr(self, "_runner", None):
                     phase = runner._current_phase
                 else:  # pragma: no cover  # in case of messing with internals
@@ -1621,7 +1621,7 @@ class StateForActualGivenExecution:
                 raise NotImplementedError("This should be unreachable")
             finally:
                 ran_test_case.freeze()
-                if observability_enabled():
+                if ran_test_case.observability:
                     # log our observability line for the final failing test case
                     tc = make_testcase(
                         run_start=self._start_timestamp,
@@ -2426,7 +2426,7 @@ def given(
                     status = Status.INTERESTING
                     raise
                 finally:
-                    if observability_enabled():
+                    if data.observability:
                         data.freeze()
                         tc = make_testcase(
                             run_start=state._start_timestamp,
