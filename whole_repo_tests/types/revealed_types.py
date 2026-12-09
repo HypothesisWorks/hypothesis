@@ -64,6 +64,7 @@ REVEALED_TYPES = [
     ),
     ("from_regex(r'.', alphabet=None)", "str"),
     ("fixed_dictionaries({'a': booleans()})", "dict[str, bool]"),
+    ("fixed_dictionaries({'a': booleans()}, optional=None)", "dict[str, bool]"),
     ("fixed_dictionaries({'a': booleans(), 'b': integers()})", "dict[str, int]"),
     ("fixed_dictionaries({}, optional={'a': booleans()})", "dict[str, bool]"),
     (

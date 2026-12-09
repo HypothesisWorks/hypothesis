@@ -537,6 +537,8 @@ V2 = TypeVar("V2")
 @overload
 def fixed_dictionaries(
     mapping: Mapping[K, SearchStrategy[V]],
+    *,
+    optional: None = None,
 ) -> SearchStrategy[dict[K, V]]: ...
 
 
