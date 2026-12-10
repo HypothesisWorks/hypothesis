@@ -1,20 +1,31 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 import textwrap
 import unittest
 
 import _pytest
 import pytest
-from common import (
+
+from hypothesis import given, strategies as st
+from hypothesis.database import DirectoryBasedExampleDatabase, InMemoryExampleDatabase
+from hypothesis.extra.hypofuzz.database import FailureState, HypofuzzDatabase
+from hypothesis.extra.hypofuzz.hypofuzz import FailedFatally, FuzzTarget
+from hypothesis.internal.conjecture.data import Status
+
+from tests.hypofuzz.common import (
     fuzz,
     setup_test_code,
     wait_for,
     wait_for_test_key,
 )
-from hypothesis import given, strategies as st
-from hypothesis.database import DirectoryBasedExampleDatabase, InMemoryExampleDatabase
-from hypothesis.internal.conjecture.data import Status
-
-from hypofuzz.database import FailureState, HypofuzzDatabase
-from hypofuzz.hypofuzz import FailedFatally, FuzzTarget
 
 
 def test_fuzz_one_process():
@@ -114,7 +125,7 @@ def test_fuzz_target_reraises_skip_exception(SkipException):
     # FuzzTarget which finds a skip exception.
     @given(st.integers())
     def test_a(n):
-        raise SkipException()
+        raise SkipException
 
     target = FuzzTarget.from_hypothesis_test(
         test_a, database=HypofuzzDatabase(InMemoryExampleDatabase())

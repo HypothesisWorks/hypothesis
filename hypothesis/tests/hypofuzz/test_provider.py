@@ -1,13 +1,34 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 import sys
 from collections.abc import Iterable, Sequence
 from random import Random
 
 import pytest
+
 from hypothesis import assume, given, settings, strategies as st
 from hypothesis._settings import local_settings
 from hypothesis.control import BuildContext
 from hypothesis.database import InMemoryExampleDatabase
-from hypothesis.errors import FlakyBackendFailure
+from hypothesis.extra.hypofuzz import provider
+from hypothesis.extra.hypofuzz.coverage import CoverageCollector
+from hypothesis.extra.hypofuzz.database import (
+    ChoicesT,
+    FailureState,
+    HypofuzzDatabase,
+    Phase,
+    test_keys_key,
+)
+from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
+from hypothesis.extra.hypofuzz.provider import HypofuzzProvider, QueuePriority
 from hypothesis.internal.conjecture.choice import choice_equal, choice_permitted
 from hypothesis.internal.conjecture.data import ConjectureData
 from hypothesis.internal.conjecture.provider_conformance import (
@@ -15,19 +36,8 @@ from hypothesis.internal.conjecture.provider_conformance import (
     constraints_strategy,
 )
 from hypothesis.internal.reflection import function_digest
-from strategies import nodes
 
-from hypofuzz import provider
-from hypofuzz.coverage import CoverageCollector
-from hypofuzz.database import (
-    ChoicesT,
-    FailureState,
-    HypofuzzDatabase,
-    Phase,
-    test_keys_key,
-)
-from hypofuzz.hypofuzz import FuzzTarget
-from hypofuzz.provider import HypofuzzProvider, QueuePriority
+from tests.hypofuzz.strategies import nodes
 
 
 class EmptyCoverageCollector(CoverageCollector):
@@ -299,7 +309,7 @@ def test_backend_setting_can_fail():
     with pytest.raises(AssertionError, match="unique identifier"):
         f()
 
-    key = list(db.data[test_keys_key])[0]
+    key = next(iter(db.data[test_keys_key]))
     hypofuzz_db = HypofuzzDatabase(db)
     failures = list(
         hypofuzz_db.failures(state=FailureState.UNSHRUNK).fetch(key)
@@ -313,15 +323,10 @@ def test_explicit_backend_errors_without_db():
     def f(n):
         pass
 
-    # validation errors raised by backends are treated as failures and replayed
-    # by hypothesis. Maybe we need a BackendValidationError which is not replayed,
-    # or a separate PrimitiveProvider.validate method? (careful about where in
-    # the lifecycle the latter fits; needs access to the test function and settings).
-    with pytest.raises(FlakyBackendFailure):
+    with pytest.raises(ValueError, match="cannot be combined with"):
         f()
 
 
-@pytest.mark.skipif(sys.version_info < (3, 10), reason="different branches on 3.9?")
 def test_does_not_switch_to_generate_when_replaying(monkeypatch):
     @given(st.integers())
     def test_a(n):

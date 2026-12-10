@@ -252,7 +252,8 @@ def setup(app):
 
 
 language = "en"
-exclude_patterns = ["_build", "prolog.rst"]
+# TODO: the HypoFuzz docs have been imported, but not yet integrated.
+exclude_patterns = ["_build", "prolog.rst", "hypofuzz"]
 pygments_style = "sphinx"
 todo_include_todos = False
 

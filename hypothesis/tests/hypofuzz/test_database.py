@@ -1,8 +1,18 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 import json
 import subprocess
 
 import pytest
-from common import BASIC_TEST_CODE, fuzz, setup_test_code, wait_for, wait_for_test_key
+
 from hypothesis import given, strategies as st
 from hypothesis.database import (
     DirectoryBasedExampleDatabase,
@@ -10,10 +20,7 @@ from hypothesis.database import (
     choices_from_bytes,
     choices_to_bytes,
 )
-from hypothesis.internal.conjecture.choice import choice_equal
-from strategies import choices
-
-from hypofuzz.database import (
+from hypothesis.extra.hypofuzz.database import (
     DatabaseEvent,
     DatabaseEventKey,
     FailureState,
@@ -25,7 +32,7 @@ from hypofuzz.database import (
     Report,
     test_keys_key,
 )
-from hypofuzz.database.database import (
+from hypothesis.extra.hypofuzz.database.database import (
     _failure_observation_postfix,
     _failure_postfix,
     corpus_key,
@@ -33,7 +40,17 @@ from hypofuzz.database.database import (
     reports_key,
     rolling_observations_key,
 )
-from hypofuzz.hypofuzz import FuzzTarget
+from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
+from hypothesis.internal.conjecture.choice import choice_equal
+
+from tests.hypofuzz.common import (
+    BASIC_TEST_CODE,
+    fuzz,
+    setup_test_code,
+    wait_for,
+    wait_for_test_key,
+)
+from tests.hypofuzz.strategies import choices
 
 
 def test_database_stores_reports_and_metadata_correctly(tmp_path):
@@ -51,7 +68,7 @@ def test_database_stores_reports_and_metadata_correctly(tmp_path):
         for _ in range(5):
             # wait for new db entries to roll in
             wait_for(
-                lambda: len(list(db.reports.fetch(key))) > previous_size,
+                lambda n=previous_size: len(list(db.reports.fetch(key))) > n,
                 timeout=15,
                 interval=0.05,
             )
@@ -339,7 +356,9 @@ def test_database_event(key, event_key, value_strategy, serializer):
         assert event.key is event_key
         if isinstance(value, tuple):
             assert len(event.value) == len(value)
-            assert all(choice_equal(v1, v2) for v1, v2 in zip(event.value, value))
+            assert all(
+                choice_equal(v1, v2) for v1, v2 in zip(event.value, value, strict=True)
+            )
         else:
             assert event.value == value
 

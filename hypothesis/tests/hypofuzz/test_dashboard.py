@@ -1,6 +1,16 @@
-import requests
-from common import (
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
+from tests.hypofuzz.common import (
     BASIC_TEST_CODE,
+    check_serves_frontend,
     dashboard,
     fuzz,
     setup_test_code,
@@ -13,7 +23,7 @@ def test_can_launch_dashboard(tmp_path):
     test_dir, _db_dir = setup_test_code(tmp_path, BASIC_TEST_CODE)
 
     with dashboard(test_path=test_dir) as dash:
-        requests.get(f"http://localhost:{dash.port}", timeout=10).raise_for_status()
+        check_serves_frontend(dash.port)
         dash.state()
 
 
@@ -60,7 +70,7 @@ def test_dashboard_failure(tmp_path):
     with dashboard(test_path=test_dir) as dash:
         failures = dash.state()["test_a.py::test_maybe_fail"]["failures"]
         assert len(failures) == 1
-        failure = list(failures.values())[0]
+        failure = next(iter(failures.values()))
         assert failure["observation"]["property"] == "test_a.py::test_maybe_fail"
         # TODO wait for shrinking to finish? or put that into a separate test?
         assert failure["state"] in ["unshrunk", "shrunk"]
@@ -82,7 +92,7 @@ def test_dashboard_failure(tmp_path):
     with dashboard(test_path=test_dir) as dash:
         failures = dash.state()["test_a.py::test_maybe_fail"]["failures"]
         assert len(failures) == 1
-        failure = list(failures.values())[0]
+        failure = next(iter(failures.values()))
         assert failure["observation"]["property"] == "test_a.py::test_maybe_fail"
         assert failure["state"] in ["unshrunk", "shrunk"]
 

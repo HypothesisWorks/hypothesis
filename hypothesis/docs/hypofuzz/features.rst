@@ -29,7 +29,7 @@ to show more information.
 Fuzzer details
 --------------
 
-HypoFuzz is, compared to other fuzzers in the literature, a bizzare mixture of
+HypoFuzz is, compared to other fuzzers in the literature, a bizarre mixture of
 every technique that seems to work.  Instead of being based on "one brilliant
 idea" (oversimplifying, AFL = "coverage-guided mutation", :cite:`AFLFast`
 =  "bias towards rare branches", etc.), we have a single simple goal:

@@ -1,3 +1,13 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 """Adaptive fuzzing for property-based tests using Hypothesis."""
 
 import os
@@ -10,14 +20,14 @@ from typing import Any, NamedTuple
 import _pytest
 import attr
 import attrs
-import hypothesis
 import pluggy
 import pytest
 import sortedcontainers
 import watchdog
-from hypothesis.internal.escalation import belongs_to
 
-import hypofuzz
+import hypothesis
+from hypothesis.extra import hypofuzz
+from hypothesis.internal.escalation import belongs_to
 
 # (start_file, end_file): {start: {end: branch}}
 _BRANCH_CACHE: dict[

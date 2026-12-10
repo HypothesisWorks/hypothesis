@@ -1,11 +1,22 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 import multiprocessing
+from collections.abc import Sequence
 from multiprocessing import Process
 
-from common import setup_test_code, wait_for
 from hypothesis.database import DirectoryBasedExampleDatabase
+from hypothesis.extra.hypofuzz.database import HypofuzzDatabase
+from hypothesis.extra.hypofuzz.hypofuzz import FuzzWorkerHub, _start_worker
 
-from hypofuzz.database import HypofuzzDatabase
-from hypofuzz.hypofuzz import FuzzWorkerHub, _start_worker
+from tests.hypofuzz.common import setup_test_code, wait_for
 
 test_code = """
 @given(st.integers())
@@ -22,10 +33,10 @@ def test_c():
 """
 
 
-def start_worker(manager, *, pytest_args, nodeids: list[str] = []) -> None:
+def start_worker(manager, *, pytest_args, nodeids: Sequence[str] = ()) -> None:
     shared_state = manager.dict()
     shared_state["hub_state"] = manager.dict()
-    shared_state["hub_state"]["nodeids"] = nodeids
+    shared_state["hub_state"]["nodeids"] = list(nodeids)
     shared_state["worker_state"] = manager.dict()
     shared_state["worker_state"]["nodeids"] = manager.dict()
     shared_state["worker_state"]["valid_nodeids"] = manager.list()
@@ -93,7 +104,7 @@ def test_worker_writes_worker_identity(tmp_path):
         process, _shared_state = start_worker(manager, pytest_args=[str(test_dir)])
 
         wait_for(lambda: len(list(db.worker_uuids.fetch())) > 0, interval=0.01)
-        uuid = list(db.worker_uuids.fetch())[0]
+        uuid = next(iter(db.worker_uuids.fetch()))
         wait_for(lambda: db.worker_identities.fetch(uuid) is not None, interval=0.01)
 
         process.kill()

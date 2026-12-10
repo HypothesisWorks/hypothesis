@@ -1,8 +1,18 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 import abc
 from random import Random
 
-from hypofuzz.corpus import Corpus, Fingerprint
-from hypofuzz.database import ChoicesT
+from hypothesis.extra.hypofuzz.corpus import Corpus, Fingerprint
+from hypothesis.extra.hypofuzz.database import ChoicesT
 
 
 class Mutator(abc.ABC):
@@ -46,7 +56,7 @@ class CrossOverMutator(Mutator):
             # matter what weight we assign to it (but we can't error by giving
             # an empty iterable to `min`, or dividing by zero with `total`.)
             (_weight(fingerprint) if fingerprint else 1)
-            for fingerprint in self.corpus.fingerprints.keys()
+            for fingerprint in self.corpus.fingerprints
         ]
         total = sum(weights)
         return [x / total for x in weights]

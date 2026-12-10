@@ -1,7 +1,17 @@
-from hypothesis import given, strategies as st
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
 
-from hypofuzz.compat import bisect_right
-from hypofuzz.utils import fast_bisect_right, k_way_merge
+from bisect import bisect_right
+
+from hypothesis import given, strategies as st
+from hypothesis.extra.hypofuzz.utils import fast_bisect_right, k_way_merge
 
 
 @given(st.data())

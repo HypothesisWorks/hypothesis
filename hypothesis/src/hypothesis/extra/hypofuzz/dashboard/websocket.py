@@ -1,4 +1,13 @@
-import abc
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 import dataclasses
 import json
 from typing import Any
@@ -6,7 +15,7 @@ from typing import Any
 from starlette.routing import WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from hypofuzz.dashboard.models import (
+from hypothesis.extra.hypofuzz.dashboard.models import (
     AddObservationsEvent,
     AddReportsEvent,
     AddTestsEvent,
@@ -19,8 +28,8 @@ from hypofuzz.dashboard.models import (
     dashboard_observation,
     dashboard_report,
 )
-from hypofuzz.dashboard.test import Test
-from hypofuzz.database import HypofuzzEncoder, ReportWithDiff
+from hypothesis.extra.hypofuzz.dashboard.test import Test
+from hypothesis.extra.hypofuzz.database import HypofuzzEncoder, ReportWithDiff
 
 websockets: set["HypofuzzWebsocket"] = set()
 
@@ -42,7 +51,7 @@ def _sample_reports(
     # * sample more tightly earlier on and less tightly later on. This improves
     #   log x axis graphs, which show more early intervals than late intervals.
     #   (but we probably don't want to do a full log sampling, which would make
-    #   the linear graph look worse in comparison. Something inbetween log and
+    #   the linear graph look worse in comparison. Something in between log and
     #   linear).
     count_reports = sum(len(reports) for reports in reports_by_worker.values())
     by_worker = {}
@@ -60,8 +69,7 @@ def _sample_reports(
     return by_worker
 
 
-class HypofuzzWebsocket(abc.ABC):
-
+class HypofuzzWebsocket:
     def __init__(self, websocket: WebSocket) -> None:
         self.websocket = websocket
 
@@ -96,7 +104,10 @@ class HypofuzzWebsocket(abc.ABC):
 
 class OverviewWebsocket(HypofuzzWebsocket):
     async def send_tests(self, tests: dict[str, Test]) -> None:
-        from hypofuzz.dashboard.dashboard import COLLECTION_RESULT, TESTS
+        from hypothesis.extra.hypofuzz.dashboard.dashboard import (
+            COLLECTION_RESULT,
+            TESTS,
+        )
 
         assert COLLECTION_RESULT is not None
 
@@ -230,7 +241,7 @@ async def broadcast_event(event: DashboardEventT) -> None:
 
 
 async def websocket_route(websocket: WebSocket) -> None:
-    from hypofuzz.dashboard.dashboard import TESTS, db
+    from hypothesis.extra.hypofuzz.dashboard.dashboard import TESTS, db
 
     assert db is not None
 

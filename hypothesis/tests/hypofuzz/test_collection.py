@@ -1,7 +1,18 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 """Tests for the hypofuzz library."""
 
 import pytest
-from common import collect, collect_names
+
+from tests.hypofuzz.common import collect, collect_names
 
 
 def test_collects_autouse_fixtures():
@@ -27,7 +38,7 @@ def test_collects_autouse_that_uses_fixture():
 
 
 def test_collects_explicit_autouse_fixture():
-    # if the autouse fixture *wasnt* here, this test would not be collected
+    # if the autouse fixture *wasn't* here, this test would not be collected
     # because of the explicit fixture. Make sure this is still true in light
     # of our special logic for autouse fixtures.
     code = """

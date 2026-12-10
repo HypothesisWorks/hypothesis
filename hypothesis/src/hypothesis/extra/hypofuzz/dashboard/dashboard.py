@@ -1,3 +1,13 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 """Live web dashboard for a fuzzing run."""
 
 import math
@@ -9,20 +19,19 @@ from typing import Any, Literal
 import trio
 from hypercorn.config import Config
 from hypercorn.trio import serve
+from starlette.applications import Starlette
+from starlette.responses import FileResponse, PlainTextResponse
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+from trio import MemoryReceiveChannel
+
 from hypothesis import settings
 from hypothesis.database import (
     ListenerEventT,
 )
-from starlette.applications import Starlette
-from starlette.responses import FileResponse, RedirectResponse, Response
-from starlette.routing import Mount, Route
-from starlette.staticfiles import StaticFiles
-from starlette.types import Scope
-from trio import MemoryReceiveChannel
-
-from hypofuzz.collection import CollectionResult
-from hypofuzz.dashboard.api import api_routes
-from hypofuzz.dashboard.models import (
+from hypothesis.extra.hypofuzz.collection import CollectionResult
+from hypothesis.extra.hypofuzz.dashboard.api import api_routes
+from hypothesis.extra.hypofuzz.dashboard.models import (
     AddFailuresEvent,
     AddObservationsEvent,
     AddReportsEvent,
@@ -35,13 +44,17 @@ from hypofuzz.dashboard.models import (
     dashboard_observation,
     dashboard_report,
 )
-from hypofuzz.dashboard.patching import (
+from hypothesis.extra.hypofuzz.dashboard.patching import (
     add_patch,
     start_patching_thread,
 )
-from hypofuzz.dashboard.test import Test
-from hypofuzz.dashboard.websocket import broadcast_event, websocket_routes, websockets
-from hypofuzz.database import (
+from hypothesis.extra.hypofuzz.dashboard.test import Test
+from hypothesis.extra.hypofuzz.dashboard.websocket import (
+    broadcast_event,
+    websocket_routes,
+    websockets,
+)
+from hypothesis.extra.hypofuzz.database import (
     DatabaseEvent,
     DatabaseEventKey,
     FailureState,
@@ -51,7 +64,7 @@ from hypofuzz.database import (
     ObservationStatus,
     Report,
 )
-from hypofuzz.hypofuzz import FuzzTarget
+from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
 
 # these two test dicts always contain the same values, just with different access
 # keys
@@ -64,16 +77,6 @@ TESTS_BY_KEY: dict[bytes, "Test"] = {}
 LOADING_STATE: dict[bytes, bool] = {}
 COLLECTION_RESULT: CollectionResult | None = None
 db: HypofuzzDatabase | None = None
-
-
-class DocsStaticFiles(StaticFiles):
-    async def get_response(self, path: str, scope: Scope) -> Response:
-        # with StaticFiles(..., html=True), you can get /docs/ to load index.html.
-        # But I'd like it to *redirect* to index.html, so /docs/ is not confused
-        # for the canonical /docs/index/html url.
-        if path == ".":
-            return RedirectResponse(url=f"{scope['path']}index.html")
-        return await super().get_response(path, scope)
 
 
 async def serve_app(app: Any, host: str, port: int) -> None:
@@ -388,7 +391,7 @@ def start_dashboard_process(
     host: str = "localhost",
     print_status: bool = False,
 ) -> None:
-    from hypofuzz.collection import collect_tests
+    from hypothesis.extra.hypofuzz.collection import collect_tests
 
     global COLLECTION_RESULT
     global db
@@ -416,17 +419,27 @@ def start_dashboard_process(
 
 
 dist = Path(__file__).parent.parent / "frontend" / "dist"
-dist.mkdir(exist_ok=True)
-routes = [
-    *websocket_routes,
-    *api_routes,
-    Mount("/assets", StaticFiles(directory=dist / "assets")),
-    # StaticFiles only matches /docs/, not /docs, for some reason
-    Route("/docs", lambda request: RedirectResponse(url="/docs/")),
-    Mount("/docs", DocsStaticFiles(directory=dist / "docs")),
-    Mount("/favicon", StaticFiles(directory=dist / "favicon")),
-    # catchall fallback. react will handle the routing of dynamic urls here,
-    # such as to a node id. This also includes the 404 page.
-    Route("/{path:path}", FileResponse(dist / "index.html")),
-]
+routes = [*websocket_routes, *api_routes]
+if (dist / "index.html").exists():
+    routes += [
+        Mount("/assets", StaticFiles(directory=dist / "assets")),
+        Mount("/favicon", StaticFiles(directory=dist / "favicon")),
+        # catchall fallback. react will handle the routing of dynamic urls here,
+        # such as to a node id. This also includes the 404 page.
+        Route("/{path:path}", FileResponse(dist / "index.html")),
+    ]
+else:
+    # Wheels and sdists include the built dashboard, but a source checkout
+    # doesn't until `npm run build` has been run in hypothesis/frontend/.
+    routes.append(
+        Route(
+            "/{path:path}",
+            PlainTextResponse(
+                "The HypoFuzz dashboard frontend has not been built.\n\n"
+                "Run `npm ci && npm run build` in hypothesis/frontend/, "
+                "or install a released version of Hypothesis.",
+                status_code=501,
+            ),
+        )
+    )
 app = Starlette(routes=routes)

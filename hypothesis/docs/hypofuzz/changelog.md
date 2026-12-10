@@ -305,7 +305,7 @@ basic residual-risk estimation, free-for-noncommercial-use on PyPI.
 
 (v21-05-1)=
 ## 21.05.1
-Improved dashboard, fixed memory leaks, support arbitary `hypothesis.event()`
+Improved dashboard, fixed memory leaks, support arbitrary `hypothesis.event()`
 calls as coverage, performance improvements.
 
 (v20-09-1)=

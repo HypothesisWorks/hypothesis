@@ -1,9 +1,19 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Any, ClassVar, Literal, TypedDict, Union
+from typing import Any, ClassVar, Literal, TypedDict
 
-from hypofuzz.dashboard.test import Test
-from hypofuzz.database import (
+from hypothesis.extra.hypofuzz.dashboard.test import Test
+from hypothesis.extra.hypofuzz.database import (
     FailureState,
     FatalFailure,
     Observation,
@@ -154,16 +164,16 @@ class SetFatalFailureEvent(DashboardEvent):
     fatal_failure: DashboardFatalFailure | None
 
 
-DashboardEventT = Union[
-    AddTestsEvent,
-    AddReportsEvent,
-    AddObservationsEvent,
-    AddFailuresEvent,
-    SetFailuresEvent,
-    SetStatusEvent,
-    TestLoadFinishedEvent,
-    SetFatalFailureEvent,
-]
+DashboardEventT = (
+    AddTestsEvent
+    | AddReportsEvent
+    | AddObservationsEvent
+    | AddFailuresEvent
+    | SetFailuresEvent
+    | SetStatusEvent
+    | TestLoadFinishedEvent
+    | SetFatalFailureEvent
+)
 
 
 def dashboard_observation(observation: Observation) -> DashboardObservation:

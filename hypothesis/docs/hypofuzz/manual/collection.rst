@@ -43,10 +43,9 @@ If you would like to skip a test under HypoFuzz while keeping it part of your no
 .. code-block:: python
 
     import pytest
-    from hypothesis import given, strategies as st
-
     from hypofuzz.detection import in_hypofuzz_run
 
+    from hypothesis import given, strategies as st
 
     @pytest.mark.skipif(in_hypofuzz_run())
     @given(st.integers())

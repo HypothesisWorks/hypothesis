@@ -1,3 +1,13 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 import json
 from dataclasses import dataclass
 from enum import Enum
@@ -8,6 +18,7 @@ from typing import (
     Union,
 )
 
+from hypothesis.extra.hypofuzz.utils import convert_to_fuzzjson
 from hypothesis.internal.conjecture.data import Status
 from hypothesis.internal.observability import (
     ObservationMetadata as HypothesisObservationMetadata,
@@ -15,10 +26,8 @@ from hypothesis.internal.observability import (
     TestCaseObservation,
 )
 
-from hypofuzz.utils import convert_to_fuzzjson
 
-
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=False)
 class WorkerIdentity:
     uuid: str
     operating_system: str
@@ -61,7 +70,7 @@ class Stability(Enum):
 
 
 # only the subset of the metadata that we store from HypothesisObservation.
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=False)
 class ObservationMetadata:
     traceback: str | None
     reproduction_decorator: str | None
@@ -88,7 +97,7 @@ class ObservationMetadata:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=False)
 class Observation:
     # we're only storing test_case reports for now. We may store information
     # messages in the future as well.
@@ -186,7 +195,7 @@ class StatusCounts(dict):
         return all(self[status] < other[status] for status in self)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=False)
 class Report:
     """
     An incremental progress marker of a fuzzing campaign. We save a new report
@@ -229,7 +238,7 @@ class Report:
             return None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=False)
 class ReportWithDiff(Report):
     # This fields are not stored in the database, but are computed for an
     # individual Report, relative to another Report.
@@ -301,7 +310,7 @@ class FailureState(Enum):
     FIXED = "fixed"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=False)
 class FatalFailure:
     nodeid: str
     traceback: str

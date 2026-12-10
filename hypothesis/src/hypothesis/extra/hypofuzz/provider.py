@@ -1,3 +1,13 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 import dataclasses
 import math
 import time
@@ -10,11 +20,31 @@ from enum import IntEnum
 from random import Random
 from typing import Any, ClassVar, TypeVar, cast
 
+from sortedcontainers import SortedList
+
 import hypothesis
 import hypothesis.internal.observability
 from hypothesis import settings
 from hypothesis.control import current_build_context
 from hypothesis.database import BackgroundWriteDatabase
+from hypothesis.extra.hypofuzz.corpus import Behavior, Choices, Corpus
+from hypothesis.extra.hypofuzz.coverage import Branch, CoverageCollector
+from hypothesis.extra.hypofuzz.database import (
+    ChoicesT,
+    DatabaseEvent,
+    DatabaseEventKey,
+    FailureState,
+    HypofuzzDatabase,
+    Observation,
+    Phase,
+    Report,
+    Stability,
+    StatusCounts,
+    test_keys_key,
+)
+from hypothesis.extra.hypofuzz.detection import in_hypofuzz_run
+from hypothesis.extra.hypofuzz.mutator import BlackBoxMutator, CrossOverMutator
+from hypothesis.extra.hypofuzz.utils import lerp, process_uuid
 from hypothesis.internal.conjecture.choice import (
     ChoiceConstraintsT,
     ChoiceT,
@@ -35,26 +65,6 @@ from hypothesis.internal.reflection import (
     function_digest,
     get_pretty_function_description,
 )
-from sortedcontainers import SortedList
-
-from hypofuzz.corpus import Behavior, Choices, Corpus
-from hypofuzz.coverage import Branch, CoverageCollector
-from hypofuzz.database import (
-    ChoicesT,
-    DatabaseEvent,
-    DatabaseEventKey,
-    FailureState,
-    HypofuzzDatabase,
-    Observation,
-    Phase,
-    Report,
-    Stability,
-    StatusCounts,
-    test_keys_key,
-)
-from hypofuzz.detection import in_hypofuzz_run
-from hypofuzz.mutator import BlackBoxMutator, CrossOverMutator
-from hypofuzz.utils import lerp, process_uuid
 
 T = TypeVar("T")
 
@@ -474,7 +484,7 @@ class HypofuzzProvider(PrimitiveProvider):
             self.phase is Phase.GENERATE
             and self.elapsed_time
             > self._last_observed + self.ROLLING_OBSERVATION_INTERVAL
-            # We only save rolling observations if the queue priorty is None, ie the
+            # We only save rolling observations if the queue priority is None, ie the
             # input was generated via mutation. This prevents biasing towards replayed
             # choice sequences.
             and priority is None
@@ -520,9 +530,9 @@ class HypofuzzProvider(PrimitiveProvider):
         assert observation.type == "test_case"
         if self._errored_in_startup:
             # this is the observation for the exception we raised in _startup,
-            # we don't want to do anything here (or trigger internal assertions
+            # or for Hypothesis replaying it under the default backend. We
+            # don't want to do anything here (or trigger internal assertions
             # from not finishing startup)
-            assert observation.status == "failed"
             return
 
         assert observation.property == self.nodeid
@@ -621,7 +631,7 @@ class HypofuzzProvider(PrimitiveProvider):
         observation = dataclasses.replace(
             observation,
             # run_start is normally relative to StateForActualGivenExecution, which we
-            # re-use per FuzzTarget. Overwrite with the current timestamp for use
+            # reuse per FuzzTarget. Overwrite with the current timestamp for use
             # in sorting observations. This is not perfectly reliable in a
             # distributed setting, but is good enough.
             run_start=self._state.start_time,

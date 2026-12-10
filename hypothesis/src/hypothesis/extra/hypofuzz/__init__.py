@@ -1,6 +1,15 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 """Adaptive fuzzing for property-based tests using Hypothesis."""
 
-from hypofuzz.detection import in_hypofuzz_run
+from hypothesis.extra.hypofuzz.detection import in_hypofuzz_run
 
-__version__ = "25.11.01"
 __all__: list[str] = ["in_hypofuzz_run"]

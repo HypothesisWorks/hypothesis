@@ -121,7 +121,11 @@ def lint():
     # in Claude Code remote sessions.
     if os.getenv("CLAUDE_CODE_REMOTE") != "true":
         pip_tool("zizmor", ".github/")
-    vendored_data = ("tlds-alpha-by-domain.txt", "leap-seconds.txt")
+    vendored_data = (
+        "tlds-alpha-by-domain.txt",
+        "leap-seconds.txt",
+        "package-lock.json",
+    )
     codespell(*(p for p in all_files() if p.name not in vendored_data))
 
     failed = False
@@ -952,6 +956,7 @@ standard_tox_task("numpy-nightly", py="3.12")
 standard_tox_task("coverage")
 standard_tox_task("conjecture-coverage")
 standard_tox_task("snapshots")
+standard_tox_task("hypofuzz")
 
 
 @python_tests

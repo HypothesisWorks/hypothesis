@@ -1,3 +1,13 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 """Adaptive fuzzing for property-based tests using Hypothesis."""
 
 import contextlib
@@ -20,12 +30,13 @@ from pathlib import Path
 from random import Random
 from typing import Any, Literal, NoReturn
 
-import hypothesis
 import pytest
 from _pytest.fixtures import FixtureRequest, FuncFixtureInfo
 from _pytest.nodes import Item
 from _pytest.python import Class
 from _pytest.unittest import TestCaseFunction
+
+import hypothesis
 from hypothesis import HealthCheck, Verbosity, settings
 from hypothesis.core import (
     StateForActualGivenExecution,
@@ -34,6 +45,25 @@ from hypothesis.core import (
 )
 from hypothesis.database import ListenerEventT
 from hypothesis.errors import StopTest
+from hypothesis.extra.hypofuzz import detection
+from hypothesis.extra.hypofuzz.bayes import behaviors_per_second, softmax
+from hypothesis.extra.hypofuzz.collection import collect_tests
+from hypothesis.extra.hypofuzz.corpus import (
+    get_shrinker,
+)
+from hypothesis.extra.hypofuzz.database import (
+    ChoicesT,
+    DatabaseEvent,
+    FailureState,
+    FatalFailure,
+    HypofuzzDatabase,
+    Observation,
+    Phase,
+    WorkerIdentity,
+    convert_db_key,
+)
+from hypothesis.extra.hypofuzz.provider import HypofuzzProvider
+from hypothesis.extra.hypofuzz.utils import process_uuid
 from hypothesis.internal.conjecture.data import (
     ConjectureData,
     Status,
@@ -51,27 +81,6 @@ from hypothesis.internal.reflection import (
     get_pretty_function_description,
     get_signature,
 )
-
-import hypofuzz
-from hypofuzz import detection
-from hypofuzz.bayes import behaviors_per_second, softmax
-from hypofuzz.collection import collect_tests
-from hypofuzz.corpus import (
-    get_shrinker,
-)
-from hypofuzz.database import (
-    ChoicesT,
-    DatabaseEvent,
-    FailureState,
-    FatalFailure,
-    HypofuzzDatabase,
-    Observation,
-    Phase,
-    WorkerIdentity,
-    convert_db_key,
-)
-from hypofuzz.provider import HypofuzzProvider
-from hypofuzz.utils import process_uuid
 
 # 1 hour
 SHRINK_TIMEOUT = 60 * 60
@@ -347,7 +356,7 @@ class FuzzTarget:
 
             data = ConjectureData.for_choices(shrinker.shrink_target.choices)
             # make sure to carry over explain-phase comments
-            data.slice_comments = shrinker.shrink_target.slice_comments
+            data.span_comments = shrinker.shrink_target.span_comments
 
             self.provider._start_phase(Phase.FAILED)
             observation = None
@@ -597,7 +606,7 @@ class FuzzWorker:
         #
         # If there are git submodules or other weird things then it matters which
         # target we pick here. I'm not going to worry too much about it yet.
-        dir_target = list(self.collected_targets.values())[0]
+        dir_target = next(iter(self.collected_targets.values()))
         self.worker_identity = worker_identity(
             in_directory=Path(inspect.getfile(dir_target.wrapped_test)).parent
         )
@@ -813,7 +822,7 @@ class FuzzWorkerHub:
                     break
             partitions.append(nodeids)
 
-        for state, nodeids in zip(self.shared_states, partitions):
+        for state, nodeids in zip(self.shared_states, partitions, strict=True):
             state["hub_state"]["nodeids"] = nodeids
 
 
@@ -863,7 +872,7 @@ def worker_identity(*, in_directory: Path | None = None) -> WorkerIdentity:
         operating_system=platform.system(),
         python_version=".".join(map(str, python_version)),
         hypothesis_version=hypothesis.__version__,
-        hypofuzz_version=hypofuzz.__version__,
+        hypofuzz_version=hypothesis.__version__,
         pid=os.getpid(),
         hostname=socket.gethostname(),  # In K8s, this is typically the pod name
         pod_name=os.getenv("HOSTNAME"),

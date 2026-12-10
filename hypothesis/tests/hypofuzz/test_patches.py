@@ -1,4 +1,18 @@
-from common import (
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
+from hypothesis.database import DirectoryBasedExampleDatabase
+from hypothesis.extra._patching import _get_patch_for
+from hypothesis.extra.hypofuzz.database import HypofuzzDatabase
+
+from tests.hypofuzz.common import (
     BASIC_TEST_CODE,
     dashboard,
     fuzz,
@@ -6,10 +20,6 @@ from common import (
     wait_for,
     wait_for_test_key,
 )
-from hypothesis.database import DirectoryBasedExampleDatabase
-from hypothesis.extra._patching import _get_patch_for
-
-from hypofuzz.database import HypofuzzDatabase
 
 
 def test_patches(tmp_path):

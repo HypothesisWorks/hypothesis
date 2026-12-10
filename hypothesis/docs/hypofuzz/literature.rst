@@ -22,7 +22,7 @@ Fuzzers can generally be divided into two categories:
 
 2. *Mutational* fuzzers derive new inputs by mutating known inputs, and adding
    interesting examples to the 'pool' of known inputs.  Greybox mutational fuzzers
-   reliabily find security vulnerabilities in almost any previously-unfuzzed C code,
+   reliably find security vulnerabilities in almost any previously-unfuzzed C code,
    but are only rarely applied to search for semantic or non-security bugs.
 
 Hypothesis takes a hybrid approach, using (mostly) generational fuzzing to find
@@ -94,7 +94,7 @@ For an essay on the *differences*, see David MacIver's `What is Property-Based T
 
 The core of Hypothesis in in fact a blackbox structure-aware fuzzer,
 and of course HypoFuzz itself is a greybox fuzzer built on our shared
-IR layer.  Three things make HypoFuzz different from tradional fuzzers.
+IR layer.  Three things make HypoFuzz different from traditional fuzzers.
 
 1. HypoFuzz is designed to work with many more targets than most fuzzers -
    we operate on *test suites*, not single binaries.
@@ -232,7 +232,7 @@ feedback offers a very large improvement over blackbox generational fuzzing.
 While they use `"Peach pits" <https://www.peach.tech/products/peach-fuzzer/peach-pits/>`__
 to define the input grammar - and as the blackbox baseline - we can get the same
 structural information directly from instrumentation in the Hypothesis internals
-without any additional work for users or implementors.
+without any additional work for users or implementers.
 Doing so will also give Hypothesis `better ways to explain why your test failed
 <https://github.com/HypothesisWorks/hypothesis/issues/3411>`__ essentially for free.
 
@@ -299,7 +299,7 @@ FairFuzz shares the goal of increasing coverage of rare branches, but does so by
 detecting regions of the input which may be required to do so and disabling
 mutations of those regions.  Their evaluation finds that this noticeably improves
 coverage on code with deeply nested conditionals, against a baseline which includes
-an early version of AFL-Fast (``-explore`` schedule added in 2.33, evaulation uses
+an early version of AFL-Fast (``-explore`` schedule added in 2.33, evaluation uses
 2.40, ``-fast`` schedule seems to be best).
 
 
@@ -515,7 +515,7 @@ Nonetheless, the `PLASMA-UMass <https://plasma-umass.org/>`__ team have released
 coverage tool for Python based on just this principle - and explicitly list fuzzing
 as one of the applications.
 
-Augumenting PyPy's tracing JIT to report coverage information would probably also be
+Augmenting PyPy's tracing JIT to report coverage information would probably also be
 fruitful, and very fast given the JIT-friendly repeated execution pattern of fuzzing.
 
 

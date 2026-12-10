@@ -17,7 +17,6 @@ For example, if you are testing a url parser, you might consider strings with mu
 
     from hypothesis import event, given, strategies as st
 
-
     @given(st.urls())
     def test_parse_url(url: str):
         if len(url.split(".")) > 2:

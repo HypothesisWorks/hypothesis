@@ -53,7 +53,6 @@ Once you've written your own database, you can tell HypoFuzz to use it like any 
     from hypothesis import settings
     from hypothesis.database import ExampleDatabase
 
-
     class MyDatabase(ExampleDatabase):
         def fetch(self, key: bytes):
             pass
@@ -63,7 +62,6 @@ Once you've written your own database, you can tell HypoFuzz to use it like any 
 
         def delete(self, key: bytes, value: bytes):
             pass
-
 
     db = MyDatabase()
     settings.register_profile("custom_db", database=db)

@@ -84,9 +84,12 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "!hypothesis/src/**" = ["T20"]
 "hypothesis/src/hypothesis/extra/cli.py" = ["T20"]
+"hypothesis/src/hypothesis/extra/hypofuzz/**" = ["T20"]
 "hypothesis/src/hypothesis/reporting.py" = ["T20"]
 "hypothesis/src/hypothesis/core.py" = ["B030", "B904"]
 "hypothesis/src/hypothesis/internal/compat.py" = ["F401"]
+# these tests assert on the exact branches taken through their source code
+"hypothesis/tests/hypofuzz/test_coverage.py" = ["E701", "PIE790", "RET504", "RUF100"]
 "hypothesis/tests/nocover/test_imports.py" = ["F403", "F405"]
 "hypothesis/tests/numpy/test_randomness.py" = ["NPY002"]
 "hypothesis/src/hypothesis/internal/conjecture/*" = ["B023"]

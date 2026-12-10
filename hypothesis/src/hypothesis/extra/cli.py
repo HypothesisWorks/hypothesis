@@ -25,8 +25,8 @@
 
 This module requires the :pypi:`click` package, and provides Hypothesis' command-line
 interface, for e.g. :ref:`'ghostwriting' tests <ghostwriter>` via the terminal.
-It's also where `HypoFuzz <https://hypofuzz.com/>`__ adds the :command:`hypothesis fuzz`
-command (`learn more about that here <https://hypofuzz.com/docs/quickstart.html>`__).
+It also provides the :command:`hypothesis fuzz` command for `HypoFuzz <https://hypofuzz.com/>`__
+(`learn more about that here <https://hypofuzz.com/docs/quickstart.html>`__).
 """
 
 import builtins
@@ -73,6 +73,25 @@ else:
     @click.version_option()
     def main():
         pass
+
+    try:
+        from hypothesis.extra.hypofuzz.entrypoint import fuzz
+    except ImportError:
+
+        @click.command(
+            context_settings={"ignore_unknown_options": True},
+            add_help_option=False,
+        )
+        @click.argument("args", nargs=-1, type=click.UNPROCESSED)
+        def fuzz(args):
+            """[hypofuzz] runs tests with an adaptive coverage-guided fuzzer."""
+            raise click.UsageError(
+                "`hypothesis fuzz` requires additional dependencies.  Run:\n\n"
+                "    python -m pip install --upgrade 'hypothesis[fuzz]'\n\n"
+                "and try again."
+            )
+
+    main.add_command(fuzz)  # type: ignore  # Click adds the .add_command attribute
 
     def obj_name(s: str) -> object:
         """This "type" imports whatever object is named by a dotted string."""

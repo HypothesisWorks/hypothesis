@@ -1,14 +1,24 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 import threading
 from collections import defaultdict
 from collections.abc import Sequence
 from queue import Empty, Queue
 from typing import TYPE_CHECKING, Any, Literal
 
-from hypothesis.extra._patching import get_patch_for, make_patch as _make_patch
 from sortedcontainers import SortedList
 
-from hypofuzz import __version__
-from hypofuzz.database import Observation
+from hypothesis import __version__
+from hypothesis.extra._patching import get_patch_for, make_patch as _make_patch
+from hypothesis.extra.hypofuzz.database import Observation
 
 if TYPE_CHECKING:
     from typing import TypeAlias

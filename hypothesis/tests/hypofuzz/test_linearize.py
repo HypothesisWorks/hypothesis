@@ -1,17 +1,27 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 import dataclasses
 from collections import defaultdict
 
 import pytest
-from hypothesis import HealthCheck, assume, given, settings, strategies as st
-from hypothesis.internal.conjecture.data import Status
 
-from hypofuzz.dashboard.test import Test
-from hypofuzz.database import (
+from hypothesis import HealthCheck, assume, given, settings, strategies as st
+from hypothesis.extra.hypofuzz.dashboard.test import Test
+from hypothesis.extra.hypofuzz.database import (
     Phase,
     Report,
     StatusCounts,
     WorkerIdentity,
 )
+from hypothesis.internal.conjecture.data import Status
 
 
 def workers(*, uuid):
@@ -88,7 +98,7 @@ def reports(
         )
     )
     reports = []
-    for uuid, (start_time, end_time) in zip(uuids, intervals):
+    for uuid, (start_time, end_time) in zip(uuids, intervals, strict=True):
         # reports from the same worker always have monotonically increasing
         # coverage, ninputs, and elapsed_time. timestamp is usually sorted as well,
         # but need not be (and we do not rely on it being sorted).
@@ -115,7 +125,9 @@ def reports(
                 unique=True,
             ).map(sorted)
         )
-        for ninput, timestamp, elapsed_time in zip(ninputs, timestamps, elapsed_times):
+        for ninput, timestamp, elapsed_time in zip(
+            ninputs, timestamps, elapsed_times, strict=True
+        ):
             status_counts = StatusCounts()
             # TODO distribute ninput over all the statuses
             status_counts[Status.VALID] = ninput
@@ -142,7 +154,7 @@ def reports(
 def assert_reports_almost_equal(reports1, reports2):
     # like `assert reports1 == reports2`, but handles floating-point errors
     assert len(reports1) == len(reports2)
-    for report1, report2 in zip(reports1, reports2):
+    for report1, report2 in zip(reports1, reports2, strict=True):
         for attr in set(dataclasses.asdict(report1)) - {
             # (report1 xor report2) might be a ReportWithDiff
             "status_counts_diff",

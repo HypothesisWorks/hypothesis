@@ -106,7 +106,7 @@ export function Layout() {
 
           <div className="sidebar__separator"></div>
           <a
-            href={`${import.meta.env.BASE_URL.replace(/\/$/, "")}/docs/`}
+            href="https://hypofuzz.com/docs/"
             className="sidebar__link__text"
           >
             <div className={`sidebar__link`}>

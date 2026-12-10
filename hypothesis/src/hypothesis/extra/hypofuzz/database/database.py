@@ -1,3 +1,13 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 import abc
 import dataclasses
 import hashlib
@@ -14,16 +24,15 @@ from typing import (
     overload,
 )
 
+from sortedcontainers import SortedList
+
 from hypothesis.database import (
     ExampleDatabase,
     ListenerEventT,
     choices_from_bytes,
     choices_to_bytes,
 )
-from hypothesis.internal.conjecture.choice import ChoiceT
-from sortedcontainers import SortedList
-
-from hypofuzz.database.models import (
+from hypothesis.extra.hypofuzz.database.models import (
     FailureState,
     FatalFailure,
     Observation,
@@ -31,7 +40,8 @@ from hypofuzz.database.models import (
     Report,
     WorkerIdentity,
 )
-from hypofuzz.database.utils import ChoicesT, HashableIterable
+from hypothesis.extra.hypofuzz.database.utils import ChoicesT, HashableIterable
+from hypothesis.internal.conjecture.choice import ChoiceT
 
 test_keys_key = b"hypofuzz.test_keys"
 # a set of all known worker_uuids
@@ -510,7 +520,7 @@ class HypofuzzEncoder(json.JSONEncoder):
         return super().default(obj)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=False)
 class DatabaseEvent:
     type: Literal["save", "delete"]
     database_key: bytes

@@ -89,6 +89,7 @@ jobs:
           - check-coverage
           - check-conjecture-coverage
           - check-snapshots
+          - check-hypofuzz
           - check-release-smoke
           - check-py311-cover
           - check-py311-nocover

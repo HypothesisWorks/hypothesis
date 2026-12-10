@@ -1,3 +1,13 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 import dataclasses
 import inspect
 import os
@@ -15,15 +25,30 @@ from pathlib import Path
 from queue import Queue
 
 import requests
+
 from hypothesis.database import DirectoryBasedExampleDatabase
+from hypothesis.extra.hypofuzz import collection
+from hypothesis.extra.hypofuzz.collection import CollectionResult, collect_tests
+from hypothesis.extra.hypofuzz.database import (
+    FailureState,
+    HypofuzzDatabase,
+    test_keys_key,
+)
 from hypothesis.internal.escalation import InterestingOrigin
 from hypothesis.internal.reflection import get_pretty_function_description
 
-from hypofuzz.collection import CollectionResult, collect_tests
-from hypofuzz.database import FailureState, HypofuzzDatabase, test_keys_key
+FRONTEND_DIST = Path(collection.__file__).parent / "frontend" / "dist"
 
 
-@dataclass(frozen=True)
+def check_serves_frontend(port: int) -> None:
+    # A source checkout only has the frontend after running `npm run build`
+    # in hypothesis/frontend/; without it the dashboard still serves the api.
+    resp = requests.get(f"http://localhost:{port}", timeout=10)
+    built = (FRONTEND_DIST / "index.html").exists()
+    assert resp.status_code == (200 if built else 501), resp.text
+
+
+@dataclass(frozen=True, slots=False)
 class Dashboard:
     port: int
     process: subprocess.Popen
@@ -62,7 +87,7 @@ def wait_for_test_key(db, *, timeout=10):
     )
     # assume we're only working with a single test
     assert len(keys) == 1
-    return list(keys)[0]
+    return next(iter(keys))
 
 
 def _enqueue_output(stream, queue):
@@ -168,7 +193,11 @@ def dashboard(
         )
 
     wait_for(
-        lambda: requests.get(f"http://localhost:{port}").status_code == 200,
+        # use an api route, since / is only served once the frontend is built
+        lambda: requests.get(
+            f"http://localhost:{port}/api/collection_status/"
+        ).status_code
+        == 200,
         timeout=2,
         interval=0.01,
     )
@@ -298,7 +327,7 @@ def write_test_code(path: Path, db_dir, code: str) -> None:
             from hypothesis.database import DirectoryBasedExampleDatabase
             from hypothesis.stateful import RuleBasedStateMachine, rule
 
-            from hypofuzz import in_hypofuzz_run
+            from hypothesis.extra.hypofuzz import in_hypofuzz_run
 
             settings.register_profile("testing", settings(database=DirectoryBasedExampleDatabase("{db_dir}")))
             settings.load_profile("testing")
@@ -379,8 +408,8 @@ def fuzz_with_no_error(tmp_path, code):
 
 
 @contextmanager
-def with_in_hypofuzz_run(value: bool = True):
-    from hypofuzz import detection
+def with_in_hypofuzz_run(*, value: bool = True):
+    from hypothesis.extra.hypofuzz import detection
 
     before = detection._in_hypofuzz_run
     detection._in_hypofuzz_run = value

@@ -1,11 +1,24 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 import sys
 
 import pytest
 
-from hypofuzz.coverage import CoverageCollector
+from hypothesis.extra.hypofuzz.coverage import CoverageCollector
 
 # ruff: noqa: PLW0120, E701
 
+# We use `...` rather than `pass` as a no-op statement in these tests, because
+# our autoformatter removes any redundant `pass`.
+#
 # The way to read the branch format for these tests is:
 #  ((source_line, source_column), (destination_line, destination_column))
 
@@ -53,9 +66,9 @@ class Collector:
 
 def test_branchless():
     def f():
-        pass
-        pass
-        pass
+        ...
+        ...
+        ...
 
     with Collector(f) as collector:
         f()
@@ -64,13 +77,13 @@ def test_branchless():
 
 def test_branchless_nested_function():
     def f():
-        pass
+        ...
 
         def g():
             return 1
 
         g()
-        pass
+        ...
 
     with Collector(f) as collector:
         f()
@@ -81,7 +94,7 @@ def test_branchless_unconditional_true():
     # I think the interpreter optimizes this branch out.
     def f():
         if True:
-            pass
+            ...
 
     with Collector(f) as collector:
         f()
@@ -91,7 +104,7 @@ def test_branchless_unconditional_true():
 def test_branchless_unconditional_false():
     def f():
         if False:
-            pass
+            ...
 
     with Collector(f) as collector:
         f()
@@ -101,8 +114,8 @@ def test_branchless_unconditional_false():
 def test_if():
     def f(x):
         if x == 1:
-            pass
-        pass
+            ...
+        ...
 
     # false
     with Collector(f) as collector:
@@ -118,8 +131,8 @@ def test_if():
 def test_if_oneline():
     # fmt: off
     def f(x):
-        if x == 1: pass
-        pass
+        if x == 1: ...
+        ...
     # fmt: on
 
     # false
@@ -176,7 +189,7 @@ def test_if_nested():
                 pass  # L5
         else:
             pass  # L7
-        pass
+        ...
 
     # false
     collector = Collector(f)
@@ -196,7 +209,7 @@ def test_while():
         n = 0
         while n < 5:
             n += 1
-        pass
+        ...
 
     collector = Collector(f)
     with collector:
@@ -220,8 +233,8 @@ def test_while():
 def test_while_initial_false():
     def f(x):
         while x == 1:
-            pass
-        pass
+            ...
+        ...
 
     collector = Collector(f)
     with collector:
@@ -242,8 +255,8 @@ def test_for_no_else_no_break():
     # stable, though.
     def f():
         for _ in range(10):
-            pass
-        pass
+            ...
+        ...
 
     with Collector(f) as collector:
         f()
@@ -256,7 +269,7 @@ def test_for_no_else_break():
     def f():
         for _ in range(10):
             break
-        pass
+        ...
 
     with Collector(f) as collector:
         f()
@@ -269,7 +282,7 @@ def test_for_else_no_break():
             pass  # L2
         else:
             pass  # L4
-        pass
+        ...
 
     with Collector(f) as collector:
         f()
@@ -281,8 +294,8 @@ def test_for_else_break():
         for _ in range(10):
             break
         else:
-            pass
-        pass
+            ...
+        ...
 
     with Collector(f) as collector:
         f()
@@ -297,7 +310,7 @@ def test_for_loop_break_does_not_branch():
         for i in range(10):
             if i == 5 and should_break:
                 break
-        pass
+        ...
 
     with Collector(f) as collector:
         f(should_break=False)

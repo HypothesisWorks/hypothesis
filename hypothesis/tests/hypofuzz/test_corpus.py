@@ -1,15 +1,22 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 """Tests for the hypofuzz library."""
 
 import sys
 
 import pytest
-from common import interesting_origin
+
 from hypothesis import event, given, note, strategies as st
 from hypothesis.database import InMemoryExampleDatabase
-from hypothesis.internal.observability import ObservationMetadata, TestCaseObservation
-from strategies import nodes
-
-from hypofuzz.corpus import (
+from hypothesis.extra.hypofuzz.corpus import (
     Branch,
     Corpus,
     Fingerprint,
@@ -17,8 +24,12 @@ from hypofuzz.corpus import (
     Status,
     sort_key,
 )
-from hypofuzz.database import HypofuzzDatabase
-from hypofuzz.hypofuzz import FuzzTarget
+from hypothesis.extra.hypofuzz.database import HypofuzzDatabase
+from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
+from hypothesis.internal.observability import ObservationMetadata, TestCaseObservation
+
+from tests.hypofuzz.common import interesting_origin
+from tests.hypofuzz.strategies import nodes
 
 
 def behaviors(fnames=st.sampled_from("abc")) -> st.SearchStrategy[frozenset[Branch]]:
@@ -49,6 +60,8 @@ def observations(
             ObservationMetadata,
             traceback=st.just(None),
             reproduction_decorator=st.just(None),
+            notes=st.just([]),
+            status_reason_location=st.just(None),
             predicates=st.just({}),
             backend=st.just({}),
             sys_argv=st.just([]),

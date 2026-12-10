@@ -1,3 +1,13 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 """CLI and Python API for the fuzzer."""
 
 import io
@@ -11,15 +21,16 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from _pytest.nodes import Item
 from _pytest.skipping import evaluate_condition
+from packaging import version
+
 from hypothesis import HealthCheck, Phase, settings
 from hypothesis.database import BackgroundWriteDatabase
 from hypothesis.stateful import get_state_machine_test
-from packaging import version
 
 if TYPE_CHECKING:
     # We have to defer imports to within functions here, because this module
     # is a Hypothesis entry point and is thus imported earlier than the others.
-    from hypofuzz.hypofuzz import FuzzTarget
+    from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
 
 pytest8 = version.parse(pytest.__version__) >= version.parse("8.0.0")
 
@@ -55,8 +66,8 @@ class _ItemsCollector:
         }
 
     def pytest_collection_finish(self, session: pytest.Session) -> None:
-        from hypofuzz.database import HypofuzzDatabase
-        from hypofuzz.hypofuzz import FuzzTarget
+        from hypothesis.extra.hypofuzz.database import HypofuzzDatabase
+        from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
 
         # We guarantee (and enforce here at collection-time) that all tests
         # collected by hypofuzz use the same database, and that that database is

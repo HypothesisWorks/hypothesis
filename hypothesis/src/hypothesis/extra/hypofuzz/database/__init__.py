@@ -1,11 +1,21 @@
-from hypofuzz.database.database import (
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
+from hypothesis.extra.hypofuzz.database.database import (
     DatabaseEvent,
     DatabaseEventKey,
     HypofuzzDatabase,
     HypofuzzEncoder,
     test_keys_key,
 )
-from hypofuzz.database.models import (
+from hypothesis.extra.hypofuzz.database.models import (
     FailureState,
     FatalFailure,
     Observation,
@@ -18,7 +28,7 @@ from hypofuzz.database.models import (
     StatusCounts,
     WorkerIdentity,
 )
-from hypofuzz.database.utils import ChoicesT, convert_db_key
+from hypothesis.extra.hypofuzz.database.utils import ChoicesT, convert_db_key
 
 __all__ = [
     "ChoicesT",

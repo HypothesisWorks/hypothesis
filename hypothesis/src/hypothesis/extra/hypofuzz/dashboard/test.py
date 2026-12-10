@@ -1,12 +1,20 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 import math
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import TypeVar
 
-from hypothesis.internal.cache import LRUCache
-
-from hypofuzz.compat import bisect_right
-from hypofuzz.database import (
+from hypothesis.extra.hypofuzz.database import (
     FailureState,
     FatalFailure,
     Observation,
@@ -17,7 +25,8 @@ from hypofuzz.database import (
     StatusCounts,
     convert_db_key,
 )
-from hypofuzz.utils import fast_bisect_right, k_way_merge
+from hypothesis.extra.hypofuzz.utils import fast_bisect_right, k_way_merge
+from hypothesis.internal.cache import LRUCache
 
 T = TypeVar("T")
 
@@ -93,9 +102,7 @@ class Test:
         # this function is pretty expensive. Only call it at important junctures,
         # or in tests
         linear_keys = [self._linear_sort_key(r) for r in self.linear_reports]
-        assert all(
-            k1 <= k2 for k1, k2 in zip(linear_keys, linear_keys[1:])
-        ), linear_keys
+        assert all(k1 <= k2 for k1, k2 in pairwise(linear_keys)), linear_keys
 
         linear_status_counts = self.linear_status_counts()
         assert all(

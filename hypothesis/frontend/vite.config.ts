@@ -28,6 +28,8 @@ export default defineConfig(({ mode }) => {
       }
     },
     build: {
+      outDir: '../src/hypothesis/extra/hypofuzz/frontend/dist',
+      emptyOutDir: true,
       rollupOptions: {
         output: {
           manualChunks: {

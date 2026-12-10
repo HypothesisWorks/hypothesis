@@ -1,11 +1,27 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 """Adaptive fuzzing for property-based tests using Hypothesis."""
 
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Set
 from random import Random
-from typing import TYPE_CHECKING, Union
+from typing import TYPE_CHECKING
 
 from hypothesis import settings
+from hypothesis.extra.hypofuzz.database import (
+    ChoicesT,
+    FailureState,
+    HypofuzzDatabase,
+    Observation,
+)
 from hypothesis.internal.conjecture.choice import (
     ChoiceNode,
     ChoiceT,
@@ -21,8 +37,6 @@ from hypothesis.internal.conjecture.shrinker import Shrinker, sort_key as _sort_
 from hypothesis.internal.escalation import InterestingOrigin
 from hypothesis.internal.observability import TestCaseObservation
 
-from hypofuzz.database import ChoicesT, FailureState, HypofuzzDatabase, Observation
-
 if TYPE_CHECKING:
     from typing import TypeAlias
 
@@ -30,7 +44,7 @@ NodesT: "TypeAlias" = tuple[ChoiceNode, ...]
 # (start, end) where start = end = (filename, line, column)
 Branch: "TypeAlias" = tuple[tuple[str, int, int], tuple[str, int, int]]
 # Branch | event | target (use NewType for the latter two? they're both strings)
-Behavior: "TypeAlias" = Union[Branch, str]
+Behavior: "TypeAlias" = Branch | str
 Fingerprint: "TypeAlias" = Set[Behavior]
 
 

@@ -1,3 +1,13 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 import json
 from typing import Any
 
@@ -6,17 +16,17 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from hypofuzz.dashboard.models import (
+from hypothesis.extra.hypofuzz.dashboard.models import (
     dashboard_failures,
     dashboard_observation,
     dashboard_report,
     dashboard_test,
 )
-from hypofuzz.dashboard.patching import (
+from hypothesis.extra.hypofuzz.dashboard.patching import (
     covering_patch,
     failing_patch,
 )
-from hypofuzz.database import HypofuzzEncoder
+from hypothesis.extra.hypofuzz.database import HypofuzzEncoder
 
 
 class HypofuzzJSONResponse(JSONResponse):
@@ -38,7 +48,7 @@ def try_format(code: str) -> str:
 
 
 async def api_tests(request: Request) -> Response:
-    from hypofuzz.dashboard.dashboard import TESTS
+    from hypothesis.extra.hypofuzz.dashboard.dashboard import TESTS
 
     return HypofuzzJSONResponse(
         {nodeid: dashboard_test(test) for nodeid, test in TESTS.items()}
@@ -46,14 +56,14 @@ async def api_tests(request: Request) -> Response:
 
 
 async def api_test(request: Request) -> Response:
-    from hypofuzz.dashboard.dashboard import TESTS
+    from hypothesis.extra.hypofuzz.dashboard.dashboard import TESTS
 
     nodeid = request.path_params["nodeid"]
     return HypofuzzJSONResponse(dashboard_test(TESTS[nodeid]))
 
 
 def _patches() -> dict[str, dict[str, str | None]]:
-    from hypofuzz.dashboard.dashboard import COLLECTION_RESULT
+    from hypothesis.extra.hypofuzz.dashboard.dashboard import COLLECTION_RESULT
 
     assert COLLECTION_RESULT is not None
     return {
@@ -71,7 +81,7 @@ async def api_patches(request: Request) -> Response:
 
 async def api_available_patches(request: Request) -> Response:
     # returns the nodeids with available patches
-    from hypofuzz.dashboard.patching import PATCHES
+    from hypothesis.extra.hypofuzz.dashboard.patching import PATCHES
 
     nodeids = [
         nodeid
@@ -82,7 +92,7 @@ async def api_available_patches(request: Request) -> Response:
 
 
 async def api_patch(request: Request) -> Response:
-    from hypofuzz.dashboard.dashboard import COLLECTION_RESULT, TESTS
+    from hypothesis.extra.hypofuzz.dashboard.dashboard import COLLECTION_RESULT, TESTS
 
     assert COLLECTION_RESULT is not None
     nodeid = request.path_params["nodeid"]
@@ -95,7 +105,7 @@ async def api_patch(request: Request) -> Response:
 
 
 def _collection_status() -> list[dict[str, Any]]:
-    from hypofuzz.dashboard.dashboard import COLLECTION_RESULT
+    from hypothesis.extra.hypofuzz.dashboard.dashboard import COLLECTION_RESULT
 
     assert COLLECTION_RESULT is not None
 
@@ -120,7 +130,7 @@ async def api_collection_status(request: Request) -> Response:
 
 # get the backing state of the dashboard, suitable for use by dashboard_state/*.json.
 async def api_backing_state_tests(request: Request) -> Response:
-    from hypofuzz.dashboard.dashboard import TESTS
+    from hypothesis.extra.hypofuzz.dashboard.dashboard import TESTS
 
     tests = {
         nodeid: {
@@ -139,7 +149,7 @@ async def api_backing_state_tests(request: Request) -> Response:
 
 
 async def api_backing_state_observations(request: Request) -> Response:
-    from hypofuzz.dashboard.dashboard import TESTS
+    from hypothesis.extra.hypofuzz.dashboard.dashboard import TESTS
 
     observations = {
         nodeid: {

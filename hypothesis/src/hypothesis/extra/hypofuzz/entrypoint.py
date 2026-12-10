@@ -1,3 +1,13 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 """CLI and Python API for the fuzzer."""
 
 import os
@@ -6,16 +16,12 @@ from multiprocessing import Process
 from typing import NoReturn
 
 import click
-import hypothesis.extra.cli
 import psutil
-from hypothesis.internal.conjecture.providers import AVAILABLE_PROVIDERS
 
-from hypofuzz import detection
-
-AVAILABLE_PROVIDERS["hypofuzz"] = "hypofuzz.provider.HypofuzzProvider"
+from hypothesis.extra.hypofuzz import detection
 
 
-@hypothesis.extra.cli.main.command()  # type: ignore
+@click.command()
 @click.option(
     "-n",
     "--numprocesses",
@@ -75,7 +81,9 @@ def fuzz(
 
     dash_proc = None
     if dashboard or dashboard_only:
-        from hypofuzz.dashboard.dashboard import start_dashboard_process
+        from hypothesis.extra.hypofuzz.dashboard.dashboard import (
+            start_dashboard_process,
+        )
 
         dash_proc = Process(
             target=start_dashboard_process,
@@ -122,14 +130,14 @@ def _debug_ranges_disabled() -> bool:
 
 
 def _fuzz_impl(n_processes: int, pytest_args: tuple[str, ...]) -> None:
-    from hypofuzz.hypofuzz import FuzzWorkerHub
+    from hypothesis.extra.hypofuzz.hypofuzz import FuzzWorkerHub
 
     if sys.version_info[:2] >= (3, 12) and _debug_ranges_disabled():
         raise Exception(
             "The current python interpreter lacks position information for its "
             "code, which Hypothesis relies on to track branch coverage.\n\nThis can "
             "happen if you passed -X no_debug_ranges or set the PYTHONNODEBUGRANGES "
-            "enviornment variable before running python."
+            "environment variable before running python."
         )
 
     # Before doing anything with our arguments, we'll check that none
@@ -143,7 +151,7 @@ def _fuzz_impl(n_processes: int, pytest_args: tuple[str, ...]) -> None:
             "Did you mean to pass it before the -- ?"
         )
 
-    from hypofuzz.collection import collect_tests
+    from hypothesis.extra.hypofuzz.collection import collect_tests
 
     # With our arguments validated, it's time to actually do the work.
     print("collecting tests... ", end="", flush=True)
