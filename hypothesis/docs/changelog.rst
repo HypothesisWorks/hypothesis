@@ -18,6 +18,52 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.170.40:
+
+---------------------
+6.170.40 - 2026-12-10
+---------------------
+
+``import hypothesis`` now also makes all of Hypothesis's public submodules available without needing to explicitly import them, including ``hypothesis.stateful`` and ``hypothesis.provisional`` (:issue:`4917`).
+
+.. _v6.170.39:
+
+---------------------
+6.170.39 - 2026-12-10
+---------------------
+
+This patch fixes a bug where each :pypi:`pytest` invocation of a
+``@pytest.mark.parametrize``-ed test wrapped the test's settings object in
+one more layer, so the settings fallback chain grew with every parameter and
+attribute lookups on it eventually raised :exc:`RecursionError`
+(:issue:`5020`).
+
+Thanks to Vikash Gopalak for this fix!
+
+.. _v6.170.38:
+
+---------------------
+6.170.38 - 2026-12-10
+---------------------
+
+This patch refactors :ref:`observability <observability>` internals, in
+preparation for stabilizing observability (:issue:`4387`). There is no
+user-visible change.
+
+.. _v6.170.37:
+
+---------------------
+6.170.37 - 2026-12-10
+---------------------
+
+This release extends a recent shrinking improvement to values built by
+mapping string concatenation, single-field formatting, or ``str()`` itself
+over another strategy, such as ``st.text().map("id-{}".format)``,
+``st.sampled_from(...).map(lambda s: "id-" + s)``, or
+``st.integers().map(str)``.  When such a strategy is the wider branch of a
+union, values produced by a more specific branch can now be re-encoded and
+shrunk as if the mapped strategy had generated them.
+
 .. _v6.170.36:
 
 ---------------------

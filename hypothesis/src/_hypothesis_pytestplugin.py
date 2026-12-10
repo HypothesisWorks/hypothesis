@@ -298,10 +298,15 @@ else:
             # Disable the differing_executors health check due to false alarms:
             # see https://github.com/HypothesisWorks/hypothesis/issues/3733
             fn = getattr(item.obj, "__func__", item.obj)
+            # Wrap the test's own settings, not the result of wrapping them
+            # for a previous parametrized invocation, so the settings fallback
+            # chain does not grow with every parameter (see #5020).
+            unwrapped = getattr(fn, "_hypothesis_internal_unwrapped_settings", settings)
+            fn._hypothesis_internal_unwrapped_settings = unwrapped
             fn._hypothesis_internal_use_settings = Settings(
-                parent=settings,
+                parent=unwrapped,
                 suppress_health_check={HealthCheck.differing_executors}
-                | set(settings.suppress_health_check),
+                | set(unwrapped.suppress_health_check),
             )
 
             # Give every parametrized test invocation a unique database key
