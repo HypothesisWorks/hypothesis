@@ -52,7 +52,6 @@ from hypothesis.internal.conjecture.data import ConjectureData
 from hypothesis.internal.conjecture.junkdrawer import equal_values
 from hypothesis.internal.conjecture.utils import (
     calc_label_from_cls,
-    calc_label_from_hash,
     calc_label_from_name,
     combine_labels,
 )
@@ -628,17 +627,12 @@ class SearchStrategy(Generic[Ex]):
         return (ValueHole(value, strategy=self, candidates=candidates, cause=cause),)
 
 
-def _is_hashable(value: object) -> tuple[bool, int | None]:
-    # hashing can be expensive; return the hash value if we compute it, so that
-    # callers don't have to recompute.
-    try:
-        return (True, hash(value))
-    except TypeError:
-        return (False, None)
-
-
 def is_hashable(value: object) -> bool:
-    return _is_hashable(value)[0]
+    try:
+        hash(value)
+    except TypeError:
+        return False
+    return True
 
 
 class SampledFromStrategy(SearchStrategy[Ex]):
@@ -718,55 +712,19 @@ class SampledFromStrategy(SearchStrategy[Ex]):
         return self._cached_repr
 
     def calc_label(self) -> int:
-        # strategy.label is effectively an under-approximation of structural
-        # equality (i.e., some strategies may have the same label when they are not
-        # structurally identical). More importantly for calculating the
-        # SampledFromStrategy label, we might have hash(s1) != hash(s2) even
-        # when s1 and s2 are structurally identical. For instance:
-        #
-        #   s1 = st.sampled_from([st.none()])
-        #   s2 = st.sampled_from([st.none()])
-        #   assert hash(s1) != hash(s2)
-        #
-        # (see also test cases in test_labels.py).
-        #
-        # We therefore use the labels of any component strategies when calculating
-        # our label, and only use the hash if it is not a strategy.
-        #
-        # That's the ideal, anyway. In reality the logic is more complicated than
-        # necessary in order to be efficient in the presence of (very) large sequences:
-        # * add an unabashed special case for range, to avoid iteration over an
-        #   enormous range when we know it is entirely integers.
-        # * if there is at least one strategy in self.elements, use strategy label,
-        #   and the element hash otherwise.
-        # * if there are no strategies in self.elements, take the hash of the
-        #   entire sequence. This prevents worst-case performance of hashing each
-        #   element when a hash of the entire sequence would have sufficed.
-        #
-        # The worst case performance of this scheme is
-        # itertools.chain(range(2**100), [st.none()]), where it degrades to
-        # hashing every int in the range.
-        elements_is_hashable, hash_value = _is_hashable(self.elements)
-        if isinstance(self.elements, range) or (
-            elements_is_hashable
-            and not any(isinstance(e, SearchStrategy) for e in self.elements)
-        ):
-            return combine_labels(
-                self.class_label, calc_label_from_name(str(hash_value))
-            )
-
-        labels = [self.class_label]
-        for element in self.elements:
-            if not is_hashable(element):
-                continue
-
-            labels.append(
-                element.label
-                if isinstance(element, SearchStrategy)
-                else calc_label_from_hash(element)
-            )
-
-        return combine_labels(*labels)
+        # Like every other strategy, our label is determined by our class and
+        # the labels of any strategies we contain, and never by the values of
+        # other arguments. In particular we must not use hash(element): objects
+        # hash by identity unless they define otherwise, and containers hash
+        # their contents, so structurally identical strategies created during
+        # separate draws would get labels which depend on memory addresses -
+        # and therefore generate different examples from run to run.
+        if isinstance(self.elements, range):
+            return self.class_label
+        return combine_labels(
+            self.class_label,
+            *[e.label for e in self.elements if isinstance(e, SearchStrategy)],
+        )
 
     def calc_has_reusable_values(self, recur: RecurT) -> bool:
         # Because our custom .map/.filter implementations skip the normal

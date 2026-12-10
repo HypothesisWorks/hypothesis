@@ -580,7 +580,6 @@ class Rule:
     arguments: Any
     preconditions: Any
     bundles: tuple["Bundle", ...] = field(init=False)
-    _cached_hash: int | None = field(init=False, default=None)
     _cached_repr: str | None = field(init=False, default=None)
     arguments_strategies: dict[Any, Any] = field(init=False, default_factory=dict)
 
@@ -616,21 +615,6 @@ class Rule:
             ]
             self._cached_repr = f"{self.__class__.__name__}({', '.join(bits)})"
         return self._cached_repr
-
-    def __hash__(self):
-        # sampled_from uses hash in calc_label, and we want this to be fast when
-        # sampling stateful rules, so we cache here.
-        if self._cached_hash is None:
-            self._cached_hash = hash(
-                (
-                    self.targets,
-                    self.function,
-                    tuple(self.arguments.items()),
-                    self.preconditions,
-                    self.bundles,
-                )
-            )
-        return self._cached_hash
 
 
 self_strategy: Final[SearchStrategy[Any]] = st.runner()
@@ -819,14 +803,6 @@ class Bundle(SearchStrategy[Ex]):
         # modifying the underlying choice sequence.
         machine = data.draw(self_strategy)
         return not bool(machine.bundle(self.name))
-
-    def __hash__(self) -> int:
-        # Making this hashable means we hit the fast path of "everything is
-        # hashable" in st.sampled_from label calculation when sampling which rule
-        # to invoke next.
-
-        # Mix in "Bundle" for collision resistance
-        return hash(("Bundle", self.name))
 
 
 def consumes(bundle: Bundle[Ex]) -> SearchStrategy[Ex]:
