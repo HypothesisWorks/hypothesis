@@ -1,5 +1,7 @@
 import multiprocessing
 import os
+import sys
+import threading
 import time
 
 import pytest
@@ -10,6 +12,8 @@ from hypothesis.stateful import RuleBasedStateMachine, get_state_machine_test, r
 
 from hypothesis.extra.hypofuzz import coverage
 from hypothesis.extra.hypofuzz.database import (
+    DatabaseEvent,
+    DatabaseEventKey,
     FailureState,
     HypofuzzDatabase,
 )
@@ -128,3 +132,30 @@ def test_saves_flaky_failures():
     failures = target.database.failure_observations(state=FailureState.UNSHRUNK)
     failure = failures.fetch(target.database_key, (calls[0],))
     assert "only the first time" in failure.metadata.traceback
+
+
+def test_receives_inputs_from_the_listener_thread():
+    target = fuzz_target(nonempty_lists)
+    target.run_one()
+    provider = target.provider
+    sent, received = {(n,) for n in range(50_000)}, set()
+
+    def listener():
+        for choices in sent:
+            provider.on_event(
+                DatabaseEvent("save", b"", DatabaseEventKey.CORPUS, choices)
+            )
+
+    thread = threading.Thread(target=listener)
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        thread.start()
+        while thread.is_alive():
+            received.add(provider._test_case_choices()[0])
+    finally:
+        thread.join()
+        sys.setswitchinterval(interval)
+    while (queued := provider._test_case_choices())[1] is not None:
+        received.add(queued[0])
+    assert not sent - received

@@ -12,6 +12,7 @@ import dataclasses
 import math
 import time
 from base64 import b64encode
+from collections import deque
 from collections.abc import Generator, Set
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -226,6 +227,9 @@ class HypofuzzProvider(PrimitiveProvider):
         self._choices_queue: SortedList[QueueElement] = SortedList(
             key=lambda x: (x[0], _choices_size(x[1]))
         )
+        # on_event runs in the database listener's thread, and SortedList isn't
+        # thread-safe, so it hands choices over through here.
+        self._inbox: deque[tuple[QueuePriority, ChoicesT]] = deque()
         # we tracked the choice sequences that we initially loaded from the
         # database for replay, because we don't want to save observations for
         # these, even if they add new coverage (which they probably will, since
@@ -360,7 +364,7 @@ class HypofuzzProvider(PrimitiveProvider):
                     and Choices(event.value) in self.corpus.corpus
                 ):
                     return
-                self._enqueue(QueuePriority.COVERING, event.value)
+                self._inbox.append((QueuePriority.COVERING, event.value))
             # (should we also replay failures found by other workers? we may not
             # want to stop early, since we could still find a different failure.
             # but I guess the same logic would apply to the worker which found the
@@ -437,6 +441,9 @@ class HypofuzzProvider(PrimitiveProvider):
         # either _choices_queue, or a mutator.
 
         assert self.corpus is not None
+        while self._inbox:
+            self._enqueue(*self._inbox.popleft())
+
         while self._choices_queue:
             priority, choices, extra_queue_data = self._choices_queue.pop(0)
 
