@@ -700,6 +700,8 @@ class FuzzWorker:
                 worker_state["nodeids"][target.nodeid] = {
                     "behavior_rates": None,
                 }
+            else:
+                time.sleep(0.1)
 
             # give the hub up-to-date estimator states
             current_lifetime = time.perf_counter() - self.worker_start
@@ -741,7 +743,8 @@ class FuzzWorkerHub:
                 shared_state["worker_state"]["nodeids"] = manager.dict()
                 shared_state["worker_state"]["current_lifetime"] = 0.0
                 shared_state["worker_state"]["expected_lifetime"] = 0.0
-                shared_state["worker_state"]["valid_nodeids"] = manager.list()
+                # every test is valid until the worker first reports otherwise.
+                shared_state["worker_state"]["valid_nodeids"] = list(self.nodeids)
 
                 process = Process(
                     target=_start_worker,
@@ -764,21 +767,27 @@ class FuzzWorkerHub:
             # like "a process has no more nodes" (due to e.g. finding a
             # failure). So we rebalance either once every n seconds, or whenever
             # some worker needs a rebalancing.
-            # Exit once no worker has anything left to do.
+            # Exit once no live worker has anything left to do.
+            crashed = False
             try:
                 time.sleep(self._rebalance_interval)
                 while any(
-                    state["worker_state"]["valid_nodeids"]
-                    for state in self.shared_states
+                    process.is_alive() and state["worker_state"]["valid_nodeids"]
+                    for process, state in zip(
+                        self.processes, self.shared_states, strict=True
+                    )
                 ):
                     self._rebalance()
                     time.sleep(self._rebalance_interval)
+                crashed = not all(process.is_alive() for process in self.processes)
             finally:
                 # Tell workers to exit, and wait for them to stop touching the
                 # shared state before we leave this `with Manager()` block.
                 # Otherwise they crash with BrokenPipeError / FileNotFoundError
                 # when the Manager tears down its IPC sockets (issue #246).
                 self._shutdown_workers()
+            if crashed:
+                sys.exit("Exiting because a worker crashed")
 
     def _shutdown_workers(self) -> None:
         for state in self.shared_states:

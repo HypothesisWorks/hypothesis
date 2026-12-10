@@ -1,6 +1,9 @@
+import multiprocessing
 import os
+import time
 
 import pytest
+from tests.hypofuzz.common import setup_test_code
 from hypothesis import given, settings, strategies as st
 from hypothesis.database import InMemoryExampleDatabase
 from hypothesis.stateful import RuleBasedStateMachine, get_state_machine_test, rule
@@ -9,7 +12,7 @@ from hypothesis.extra.hypofuzz import coverage
 from hypothesis.extra.hypofuzz.database import (
     HypofuzzDatabase,
 )
-from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
+from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget, FuzzWorkerHub
 from hypothesis.extra.hypofuzz.provider import QueuePriority
 
 
@@ -54,3 +57,33 @@ def test_replays_sequences_with_forced_choices(test):
 def test_traces_packages_installed_outside_a_virtualenv():
     assert coverage.should_trace(str(coverage.stdlib_path / "site-packages" / "a.py"))
     assert not coverage.should_trace(os.__file__)
+
+
+def run_hub(tmp_path, body, *, seconds):
+    test_dir, _ = setup_test_code(tmp_path, f"@given(st.none())\ndef test(_): {body}")
+    deadline = time.monotonic() + seconds
+
+    class Hub(FuzzWorkerHub):
+        _rebalance_interval = 0.1
+
+        def _rebalance(self):
+            if time.monotonic() > deadline:
+                raise TimeoutError
+            super()._rebalance()
+
+    args = [str(test_dir), f"--rootdir={test_dir}"]
+    try:
+        Hub(nodeids=["test_a.py::test"], pytest_args=args, n_processes=1).start()
+    finally:
+        for process in multiprocessing.active_children():
+            process.kill()
+
+
+def test_hub_waits_for_slow_tests(tmp_path):
+    with pytest.raises(TimeoutError):
+        run_hub(tmp_path, "import time; time.sleep(1)", seconds=2)
+
+
+def test_hub_reports_crashed_workers(tmp_path):
+    with pytest.raises(SystemExit, match="a worker crashed"):
+        run_hub(tmp_path, "import os; os._exit(1)", seconds=30)
