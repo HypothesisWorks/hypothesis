@@ -502,6 +502,8 @@ class UniqueSampledListStrategy(UniqueListStrategy):
             if isinstance(split, Impossible):
                 return split
             targets = split
+        if (issue := self._unique_keys_issue(value, targets)) is not None:
+            return issue
         # do_draw indexes into the pool of not-yet-drawn elements, so each
         # index is relative to what remains, not to the original elements.
         assert isinstance(self.element_strategy, SampledFromStrategy)
