@@ -89,7 +89,10 @@ jobs:
           - check-coverage
           - check-conjecture-coverage
           - check-snapshots
-          - check-hypofuzz
+          # one for each way that HypoFuzz collects coverage
+          - check-py311-hypofuzz
+          - check-py313-hypofuzz
+          - check-py315-hypofuzz
           - check-release-smoke
           - check-py311-cover
           - check-py311-nocover
@@ -354,7 +357,7 @@ jobs:
 
   check-required:
     if: always()
-    needs: [basic, req, cross, coverage-report]
+    needs: [basic, req, cross, coverage-report, frontend]
     runs-on: ubuntu-latest
     steps:
     - name: Check required jobs

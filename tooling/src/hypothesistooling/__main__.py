@@ -918,6 +918,7 @@ for key, version in PYTHONS.items():
         "rest",
         "nocover",
         "niche",
+        "hypofuzz",
         "custom",
     ):
         TASKS[f"check-{name}-{subtask}"] = python_tests(
@@ -971,7 +972,6 @@ standard_tox_task("numpy-nightly", py="3.12")
 standard_tox_task("coverage")
 standard_tox_task("conjecture-coverage")
 standard_tox_task("snapshots")
-standard_tox_task("hypofuzz")
 
 
 @python_tests
