@@ -3,7 +3,7 @@ import os
 import time
 
 import pytest
-from tests.hypofuzz.common import setup_test_code
+from tests.hypofuzz.common import collect, setup_test_code
 from hypothesis import given, settings, strategies as st
 from hypothesis.database import InMemoryExampleDatabase
 from hypothesis.stateful import RuleBasedStateMachine, get_state_machine_test, rule
@@ -12,7 +12,7 @@ from hypothesis.extra.hypofuzz import coverage
 from hypothesis.extra.hypofuzz.database import (
     HypofuzzDatabase,
 )
-from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget, FuzzWorkerHub
+from hypothesis.extra.hypofuzz.hypofuzz import FailedFatally, FuzzTarget, FuzzWorker, FuzzWorkerHub
 from hypothesis.extra.hypofuzz.provider import QueuePriority
 
 
@@ -87,3 +87,27 @@ def test_hub_waits_for_slow_tests(tmp_path):
 def test_hub_reports_crashed_workers(tmp_path):
     with pytest.raises(SystemExit, match="a worker crashed"):
         run_hub(tmp_path, "import os; os._exit(1)", seconds=30)
+
+
+def test_broken_fixture_does_not_break_other_tests():
+    code = """
+    @pytest.fixture
+    def broken_teardown():
+        yield
+        raise ValueError
+
+    @pytest.fixture
+    def broken(broken_teardown):
+        raise ValueError
+
+    @given(st.none())
+    def test_a(broken, _): ...
+
+    @given(st.none())
+    def test_b(_): ...
+    """
+    a, b = collect(code).fuzz_targets
+    worker = FuzzWorker(pytest_args=[], shared_state={})
+    with pytest.raises(FailedFatally):
+        worker._switch_to_target(a)
+    worker._switch_to_target(b)

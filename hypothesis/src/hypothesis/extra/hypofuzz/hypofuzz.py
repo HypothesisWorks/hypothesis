@@ -303,8 +303,10 @@ class FuzzTarget:
         # in order by passing None.
         self.pytest_item.session._setupstate.teardown_exact(None)
 
-        if isinstance(self.pytest_item, TestCaseFunction):
-            assert self._pytest_item_instance is not None
+        if (
+            isinstance(self.pytest_item, TestCaseFunction)
+            and self._pytest_item_instance is not None
+        ):
             self._pytest_item_instance.tearDown()
             assert isinstance(self.pytest_item.parent, Class)
             self.pytest_item.parent.obj.tearDownClass()
@@ -584,9 +586,16 @@ class FuzzWorker:
             # first, clean up any fixtures from the old target.
             self._current_target._exit_fixtures()
             self._current_target.save_report()
+            self._current_target = None
 
         # then, set up any fixtures for the new target.
-        target._enter_fixtures()
+        try:
+            target._enter_fixtures()
+        except FailedFatally:
+            # pytest won't set up another test until this one is torn down.
+            with contextlib.suppress(Exception):
+                target._exit_fixtures()
+            raise
         self._current_target = target
 
     def start(self) -> None:
