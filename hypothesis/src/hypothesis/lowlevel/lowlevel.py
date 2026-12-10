@@ -127,18 +127,17 @@ class many:
         _observe: bool = True,
     ) -> None:
         check_valid_sizes(min_size, max_size)
-        if max_size is None:
-            max_size = math.inf
+        size_limit: int | float = math.inf if max_size is None else max_size
         if average_size is None:
             average_size = min(
-                max(min_size * 2, min_size + 5), 0.5 * (min_size + max_size)
+                max(min_size * 2, min_size + 5), 0.5 * (min_size + size_limit)
             )
-        elif not min_size <= average_size <= max_size:
+        elif not min_size <= average_size <= size_limit:
             raise InvalidArgument(
                 f"average_size={average_size!r} must be between "
                 f"min_size={min_size!r} and max_size={max_size!r}"
             )
-        elif min_size != max_size and average_size in (min_size, max_size):
+        elif min_size != size_limit and average_size in (min_size, size_limit):
             raise InvalidArgument(
                 f"average_size={average_size!r} must not be equal to "
                 f"min_size={min_size!r} or max_size={max_size!r}"
@@ -150,9 +149,9 @@ class many:
 
         self._data = _data
         self._min_size = min_size
-        self._max_size = max_size
+        self._max_size = size_limit
         self._p_continue = _calc_p_continue(
-            average_size - min_size, max_size - min_size
+            average_size - min_size, size_limit - min_size
         )
         self._observe = _observe
         self._count = 0
