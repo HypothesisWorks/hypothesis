@@ -1,6 +1,9 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import license from 'rollup-plugin-license'
 import svgr from 'vite-plugin-svgr'
+
+const outDir = '../src/hypothesis/extra/hypofuzz/frontend/dist'
 
 export default defineConfig(({ mode }) => {
   let alias = {
@@ -15,7 +18,13 @@ export default defineConfig(({ mode }) => {
       babel: {
         plugins: ['babel-plugin-react-compiler'],
       },
-    }), svgr()],
+    }), svgr(),
+    // we distribute the bundled dependencies, so include their license notices
+    license({
+      thirdParty: {
+        output: `${outDir}/THIRD_PARTY_LICENSES.txt`,
+      },
+    })],
     resolve: {
       alias: alias,
     },
@@ -28,7 +37,7 @@ export default defineConfig(({ mode }) => {
       }
     },
     build: {
-      outDir: '../src/hypothesis/extra/hypofuzz/frontend/dist',
+      outDir: outDir,
       emptyOutDir: true,
       rollupOptions: {
         output: {

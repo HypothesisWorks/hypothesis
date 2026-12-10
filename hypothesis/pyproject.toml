@@ -153,6 +153,9 @@ include = [
     { path = "src/_hypothesis_pytestplugin.py", format = ["sdist", "wheel"] },
     { path = "src/hypothesis/vendor/tlds-alpha-by-domain.txt", format = ["sdist", "wheel"] },
     { path = "rust/Cargo.lock", format = "sdist" },
+    # The HypoFuzz dashboard, built from frontend/ by `./build.sh build-frontend`.
+    # It's not checked in, so the sdist would otherwise omit it.
+    { path = "src/hypothesis/extra/hypofuzz/frontend/dist/**/*", format = ["sdist", "wheel"] },
 ]
 # maturin doesn't seem to exclude __pycache__ in dists by default
 exclude = [
