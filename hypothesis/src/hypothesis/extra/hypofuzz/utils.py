@@ -10,20 +10,30 @@
 
 import heapq
 import math
+import os
 import threading
 from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from enum import Enum
+from functools import cache
 from typing import Any, Generic, TypeVar
 from uuid import uuid4
 
 T = TypeVar("T")
 
-process_uuid = uuid4().hex
-
 FUZZJSON_INF = "hypofuzz-inf-a928fa52"
 FUZZJSON_NINF = "hypofuzz-ninf-a928fa52"
 FUZZJSON_NAN = "hypofuzz-nan-a928fa52"
+
+
+@cache
+def _uuid_for(pid: int) -> str:
+    return uuid4().hex
+
+
+def process_uuid() -> str:
+    # Not a constant, because forked workers would all inherit the same one.
+    return _uuid_for(os.getpid())
 
 
 def convert_to_fuzzjson(value: Any) -> Any:

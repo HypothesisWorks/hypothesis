@@ -109,3 +109,16 @@ def test_worker_writes_worker_identity(tmp_path):
 
         process.kill()
         process.join()
+
+
+def test_each_worker_has_its_own_uuid(tmp_path):
+    test_dir, db_dir = setup_test_code(tmp_path, test_code)
+    db = HypofuzzDatabase(DirectoryBasedExampleDatabase(db_dir))
+    with multiprocessing.Manager() as manager:
+        workers = [start_worker(manager, pytest_args=[str(test_dir)]) for _ in range(2)]
+        try:
+            wait_for(lambda: len(list(db.worker_uuids.fetch())) == 2, interval=0.01)
+        finally:
+            for process, _shared_state in workers:
+                process.kill()
+                process.join()

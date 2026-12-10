@@ -403,7 +403,7 @@ class HypofuzzProvider(PrimitiveProvider):
             nodeid=self.nodeid,
             elapsed_time=self.elapsed_time,
             timestamp=time.time(),
-            worker_uuid=process_uuid,
+            worker_uuid=process_uuid(),
             status_counts=StatusCounts(self.status_counts),
             behaviors=len(self.corpus.behavior_counts),
             fingerprints=len(self.corpus.fingerprints),

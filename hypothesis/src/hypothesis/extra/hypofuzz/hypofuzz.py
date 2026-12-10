@@ -626,7 +626,7 @@ class FuzzWorker:
         self.worker_identity = worker_identity(
             in_directory=Path(inspect.getfile(dir_target.wrapped_test)).parent
         )
-        self.db.worker_uuids.save(process_uuid.encode("ascii"))
+        self.db.worker_uuids.save(process_uuid().encode("ascii"))
         self.db.worker_identities.save(self.worker_identity)
 
         # `shutdown` is set by the hub when it's about to tear down the Manager;
@@ -897,7 +897,7 @@ def worker_identity(*, in_directory: Path | None = None) -> WorkerIdentity:
         python_version = python_version[:3]
 
     return WorkerIdentity(
-        uuid=process_uuid,
+        uuid=process_uuid(),
         operating_system=platform.system(),
         python_version=".".join(map(str, python_version)),
         hypothesis_version=hypothesis.__version__,
