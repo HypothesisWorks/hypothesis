@@ -195,7 +195,11 @@ def string_template(fn: object) -> "Template | None":
         and isinstance(getattr(fn, "__self__", None), str)
     ):
         return _to_template(_format_segments(str(fn.__self__)))
-    if not isinstance(fn, types.FunctionType):
+    # PyPy's builtins are FunctionTypes too, but with a different kind of code
+    # object - which has no source to analyse, and cannot be weakly referenced.
+    if not (
+        isinstance(fn, types.FunctionType) and isinstance(fn.__code__, types.CodeType)
+    ):
         return None
     try:
         parsed = _PARSED[fn.__code__]
