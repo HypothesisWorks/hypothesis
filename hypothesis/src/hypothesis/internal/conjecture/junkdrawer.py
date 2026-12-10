@@ -32,6 +32,7 @@ from typing import (
 )
 
 from hypothesis.errors import HypothesisWarning
+from hypothesis.internal.compat import PYPY
 from hypothesis.internal.floats import float_to_int
 
 T = TypeVar("T")
@@ -487,7 +488,7 @@ def gc_cumulative_time() -> float:
     # runs, by the thread which initiated the gc.
 
     if not _gc_initialized:
-        if hasattr(gc, "callbacks"):
+        if hasattr(gc, "callbacks") and not PYPY:
             # CPython
             def gc_callback(
                 phase: Literal["start", "stop"], info: dict[str, int]
@@ -511,8 +512,7 @@ def gc_cumulative_time() -> float:
                     return
 
             gc.callbacks.insert(0, gc_callback)
-        elif hasattr(gc, "hooks"):  # pragma: no cover  # pypy only
-            # PyPy
+        elif PYPY:  # pragma: no cover
             def hook(stats: Any) -> None:
                 global _gc_cumulative_time
                 try:

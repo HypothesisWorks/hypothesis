@@ -16,6 +16,7 @@ import pytest
 
 from hypothesis import given, settings, strategies as st
 from hypothesis.errors import DeadlineExceeded, FlakyFailure, InvalidArgument
+from hypothesis.internal.compat import PYPY
 
 from tests.common.utils import assert_failing_output, fails_with
 
@@ -153,7 +154,7 @@ def test_should_only_fail_a_deadline_if_the_test_is_slow(slow_strategy, slow_tes
         test()
 
 
-@pytest.mark.skipif(not hasattr(gc, "callbacks"), reason="CPython specific gc delay")
+@pytest.mark.skipif(PYPY, reason="pypy doesn't call gc.callbacks")
 def test_should_not_fail_deadline_due_to_gc():
     @settings(max_examples=1, deadline=50)
     @given(st.integers())
