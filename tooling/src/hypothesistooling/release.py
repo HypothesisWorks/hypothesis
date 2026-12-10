@@ -262,12 +262,7 @@ def update_pyproject_toml():
         flags=re.DOTALL,
     )
 
-    # Skip self-references like "hypothesis[zoneinfo]"; the extras they
-    # refer to are already included.
-    all_extras = sorted(
-        {dep for dep in sum(extras.values(), []) if not dep.startswith("hypothesis[")}
-    )
-    all_extras = json.dumps(all_extras).replace("\n", "\\n")
+    all_extras = json.dumps([f"hypothesis[{','.join(sorted(extras))}]"])
     content = re.sub(
         r"^all = \[.*\]$",
         f"all = {all_extras}",
