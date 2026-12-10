@@ -9,6 +9,7 @@
 # obtain one at https://mozilla.org/MPL/2.0/.
 
 from fractions import Fraction
+from functools import partial
 
 import pytest
 
@@ -168,6 +169,38 @@ def test_unhashable_calc_label():
     c1 = Unhashable()
     c2 = Unhashable()
 
-    with pytest.raises(TypeError):
-        assert cu.calc_label_from_hash(c1) == cu.calc_label_from_hash(c2)
     assert cu.calc_label_from_callable(c1) == cu.calc_label_from_callable(c2)
+
+
+def _add(x, y):
+    return x + y
+
+
+class _HasMethod:
+    def method(self):
+        raise NotImplementedError
+
+
+@pytest.mark.parametrize(
+    "f",
+    [
+        lambda: lambda x, y=object(): x,
+        lambda: partial(_add, object()),
+        lambda: _HasMethod().method,
+        lambda: partial(_HasMethod().method),
+        lambda: _HasMethod,
+        lambda: len,
+        lambda: "{}".format,
+        lambda: [].append,
+    ],
+)
+def test_calc_label_from_callable_does_not_depend_on_identity(f):
+    assert cu.calc_label_from_callable(f()) == cu.calc_label_from_callable(f())
+
+
+def test_calc_label_from_callable_distinguishes_functions():
+    fs = [_add, lambda x: x, _HasMethod().method, _HasMethod, len, abs, "{}".format]
+    assert len({cu.calc_label_from_callable(f) for f in fs}) == len(fs)
+    assert cu.calc_label_from_callable(partial(_add, 1)) == (
+        cu.calc_label_from_callable(_add)
+    )

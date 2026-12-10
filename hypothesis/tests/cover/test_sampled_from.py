@@ -9,6 +9,7 @@
 # obtain one at https://mozilla.org/MPL/2.0/.
 
 import collections
+import dataclasses
 import enum
 import operator
 
@@ -323,3 +324,36 @@ class TestErrorNoteBehavior3819:
                 and n.endswith("Was one_of intended?")
             ]
             assert len(matching_messages) == (1 if should_exp_msg else 0)
+
+
+class _Node:
+    def method(self):
+        raise NotImplementedError
+
+
+@dataclasses.dataclass(slots=True, frozen=True)
+class _Option:
+    name: str
+    strategy: st.SearchStrategy
+
+
+@pytest.mark.parametrize(
+    "elements",
+    [
+        lambda: [st.none(), st.integers()],
+        lambda: [("a", st.none()), ("b", st.integers())],
+        lambda: [_Option("a", st.none()), _Option("b", st.integers())],
+        lambda: [_Node(), _Node()],
+        lambda: [lambda: None, _Node().method, [], {}],
+    ],
+)
+def test_label_does_not_depend_on_element_identity(elements):
+    s1 = st.sampled_from(elements())
+    s2 = st.sampled_from(elements())
+    assert s1.label == s2.label
+
+
+def test_label_depends_on_element_strategies():
+    s1 = st.sampled_from([st.none(), st.integers()])
+    s2 = st.sampled_from([st.none(), st.booleans()])
+    assert s1.label != s2.label

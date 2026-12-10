@@ -15,8 +15,8 @@ import math
 import sys
 from collections import OrderedDict, abc
 from collections.abc import Callable, Sequence
-from functools import lru_cache
-from types import FunctionType
+from functools import lru_cache, partial
+from types import CodeType, FunctionType, MethodType
 from typing import TYPE_CHECKING, TypeVar
 
 from hypothesis.errors import InvalidArgument
@@ -38,25 +38,22 @@ def calc_label_from_name(name: str) -> int:
 
 
 def calc_label_from_callable(f: Callable) -> int:
-    if isinstance(f, FunctionType):
-        return calc_label_from_hash(_function_key(f, ignore_name=True))
-    elif isinstance(f, type):
-        return calc_label_from_cls(f)
-    else:
-        # probably an instance defining __call__
-        try:
-            return calc_label_from_hash(f)
-        except Exception:
-            # not hashable
-            return calc_label_from_cls(type(f))
+    # Labels must be equal for structurally identical strategies, so we never
+    # use hash(f), which by default depends on the identity of f.
+    while isinstance(f, (MethodType, partial)):
+        f = f.__func__ if isinstance(f, MethodType) else f.func
+    # On PyPy, builtins are functions too but have no bytecode to inspect.
+    if isinstance(f, FunctionType) and isinstance(f.__code__, CodeType):
+        # Passing the code object ignores default argument values, like we do
+        # closed-over values, because their repr might include their address.
+        return calc_label_from_name(repr(_function_key(f.__code__, ignore_name=True)))
+    # Classes and builtins are labelled by name, and other callables by type.
+    name = getattr(f, "__qualname__", None)
+    return calc_label_from_name(name if isinstance(name, str) else type(f).__qualname__)
 
 
 def calc_label_from_cls(cls: type) -> int:
     return calc_label_from_name(cls.__qualname__)
-
-
-def calc_label_from_hash(obj: object) -> int:
-    return calc_label_from_name(str(hash(obj)))
 
 
 def combine_labels(*labels: int) -> int:
