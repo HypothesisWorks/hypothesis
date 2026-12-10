@@ -289,6 +289,7 @@ class FuzzTarget:
             #   tearDown
             # tearDownClass
 
+            assert isinstance(self.pytest_item.parent, Class)
             self.pytest_item.parent.obj.setUpClass()
             self._pytest_item_instance.setUp()
 
@@ -305,6 +306,7 @@ class FuzzTarget:
         if isinstance(self.pytest_item, TestCaseFunction):
             assert self._pytest_item_instance is not None
             self._pytest_item_instance.tearDown()
+            assert isinstance(self.pytest_item.parent, Class)
             self.pytest_item.parent.obj.tearDownClass()
 
         self._pytest_item_instance = None
@@ -878,7 +880,6 @@ def worker_identity(*, in_directory: Path | None = None) -> WorkerIdentity:
         operating_system=platform.system(),
         python_version=".".join(map(str, python_version)),
         hypothesis_version=hypothesis.__version__,
-        hypofuzz_version=hypothesis.__version__,
         pid=os.getpid(),
         hostname=socket.gethostname(),  # In K8s, this is typically the pod name
         pod_name=os.getenv("HOSTNAME"),

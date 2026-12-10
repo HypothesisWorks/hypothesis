@@ -31,7 +31,6 @@ def workers(*, uuid):
         operating_system=st.sampled_from(["darwin", "emscripten", "linux", "win"]),
         python_version=st.just("3.12.10"),
         hypothesis_version=st.just("6.101.2"),
-        hypofuzz_version=st.just("24.04.02"),
         pid=st.integers(min_value=0),
         hostname=st.text(st.characters(codec="ascii")),
         pod_name=st.just(None),

@@ -101,7 +101,6 @@ export interface WorkerIdentity {
   operating_system: string
   python_version: string
   hypothesis_version: string
-  hypofuzz_version: string
   pid: number
   hostname: string
   pod_name: string | null

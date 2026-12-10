@@ -33,7 +33,6 @@ class WorkerIdentity:
     operating_system: str
     python_version: str
     hypothesis_version: str
-    hypofuzz_version: str
     pid: int
     hostname: str
     pod_name: str | None
@@ -46,7 +45,10 @@ class WorkerIdentity:
     @staticmethod
     def from_json(data: bytes) -> Optional["WorkerIdentity"]:
         try:
-            return WorkerIdentity(**json.loads(data))
+            fields = json.loads(data)
+            # written by standalone releases of HypoFuzz
+            fields.pop("hypofuzz_version", None)
+            return WorkerIdentity(**fields)
         except Exception:
             return None
 
