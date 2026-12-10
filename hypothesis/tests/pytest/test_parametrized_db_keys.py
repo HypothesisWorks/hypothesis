@@ -56,3 +56,22 @@ class TestNoDifferingExecutorsHealthCheck:
     @given(x=st.text())
     def test_method_fixture(self, x, fixt):
         pass
+
+
+MANY_PARAMETERS_TESTCASE = """
+from hypothesis import given, settings, strategies as st
+import pytest
+
+
+@pytest.mark.parametrize("n", range(1100))
+@settings(derandomize=True)
+@given(st.none())
+def test_many_parameters(n, x):
+    pass
+"""
+
+
+def test_can_parametrize_over_many_values(testdir):
+    # Regression test for https://github.com/HypothesisWorks/hypothesis/issues/5020
+    script = testdir.makepyfile(MANY_PARAMETERS_TESTCASE)
+    testdir.runpytest(script).assert_outcomes(passed=1100)
