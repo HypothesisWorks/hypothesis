@@ -44,7 +44,7 @@ from hypothesis import database, errors, strategies
 # isort: on
 
 if TYPE_CHECKING:
-    from hypothesis import extra, provisional, stateful
+    from hypothesis import provisional, stateful
 
 __all__ = [
     "HealthCheck",
@@ -58,7 +58,6 @@ __all__ = [
     "errors",
     "event",
     "example",
-    "extra",
     "find",
     "given",
     "infer",
@@ -75,10 +74,10 @@ __all__ = [
     "target",
 ]
 
-_LAZY_SUBMODULES = ["extra", "provisional", "stateful"]
+_LAZY_SUBMODULES = ["provisional", "stateful"]
 
 
-if not TYPE_CHECKING:
+if not TYPE_CHECKING:  # pragma: no branch
     # hidden from type checkers, which would otherwise accept any attribute
     def __getattr__(name: str) -> ModuleType:
         if name in _LAZY_SUBMODULES:
