@@ -18,6 +18,103 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.170.36:
+
+---------------------
+6.170.36 - 2026-12-09
+---------------------
+
+This patch further reduces Hypothesis' overhead for each test case, mostly by
+saving and restoring the global random state once per test rather than once
+per test case. For simple properties and strategies, generating test cases
+takes up to a quarter less time; most tests will see a smaller improvement.
+
+.. _v6.170.35:
+
+---------------------
+6.170.35 - 2026-12-08
+---------------------
+
+This patch fixes an ``IndexError`` in the shrinker's alternative-reduction pass
+when a re-randomised attempt has fewer or differently aligned spans than the
+initial shrink target (:issue:`4977`), which could occur during target
+optimisation with ``ParetoOptimiser``.
+
+Thanks to Asım Mirza Çiftler for this bug fix!
+
+.. _v6.170.34:
+
+---------------------
+6.170.34 - 2026-12-08
+---------------------
+
+This patch improves type annotations for :func:`~hypothesis.strategies.sampled_from`
+so that passing an :class:`~python:enum.Enum` subclass infers
+``SearchStrategy[MyEnum]`` instead of ``SearchStrategy[Any]``.
+
+.. _v6.170.33:
+
+---------------------
+6.170.33 - 2026-12-07
+---------------------
+
+This patch makes some minor internal type annotation improvements, with no
+user-visible change.
+
+.. _v6.170.32:
+
+---------------------
+6.170.32 - 2026-12-06
+---------------------
+
+:func:`~hypothesis.strategies.from_regex` no longer raises ``AttributeError``
+for a bytes pattern containing a negated single character, such as
+``rb"[^a]"``, compiled with ``re.IGNORECASE``.
+
+For case-insensitive string patterns, a negated single character such as
+``(?i)[^k]`` now also avoids every other character the regex engine treats as
+the same letter, such as the Kelvin sign ``K``, instead of generating and
+then rejecting it.
+
+.. _v6.170.31:
+
+---------------------
+6.170.31 - 2026-12-06
+---------------------
+
+This patch improves import-detection in :ref:`the Ghostwriter <ghostwriter>`
+(:issue:`4943`). Ghostwritten tests now import the :func:`functools.partial`
+filters that :pypi:`annotated-types` bounds give, including those of a
+:func:`~hypothesis.strategies.floats` strategy whose bounds absorb the filter,
+and write the metadata of an :obj:`~typing.Annotated` parameter with its module.
+
+Thanks to Zac Kienzle for this fix!
+
+.. _v6.170.30:
+
+---------------------
+6.170.30 - 2026-12-06
+---------------------
+
+This patch fixes the type annotations of
+:func:`~hypothesis.strategies.datetimes`, which since :v:`6.158.0` rejected
+naive bounds combined with a ``timezones`` strategy that can generate both
+``None`` and :class:`~python:datetime.tzinfo` objects.
+
+.. _v6.170.29:
+
+---------------------
+6.170.29 - 2026-12-05
+---------------------
+
+This patch improves the type annotations of
+:func:`~hypothesis.strategies.ip_addresses`, so that type checkers infer a
+strategy for :class:`~python:ipaddress.IPv4Address` from ``v=4`` or an
+:class:`~python:ipaddress.IPv4Network`, and for
+:class:`~python:ipaddress.IPv6Address` from ``v=6`` or an
+:class:`~python:ipaddress.IPv6Network`, rather than for either type of
+address.
+
 .. _v6.170.28:
 
 ---------------------

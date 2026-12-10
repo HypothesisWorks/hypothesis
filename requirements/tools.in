@@ -38,4 +38,6 @@ build
 zizmor
 sortedcontainers-stubs # for typing
 attrs # for typing
+annotated-types # for typing
+pandas-stubs # for typing
 -r test.in

@@ -203,6 +203,9 @@ class FlakyFailure(ExceptionGroup, Flaky):
                 group[i] = err
         return ExceptionGroup.__new__(cls, msg, group)  # type: ignore[type-var]
 
+    def __init__(self, msg: str, group: Iterable[BaseException]) -> None:
+        super().__init__(msg, group)  # type: ignore[arg-type]
+
     # defining `derive` is required for `split` to return an instance of FlakyFailure
     # instead of ExceptionGroup. See https://github.com/python/cpython/issues/119287
     # and https://docs.python.org/3/library/exceptions.html#BaseExceptionGroup.derive

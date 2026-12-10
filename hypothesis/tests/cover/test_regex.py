@@ -189,6 +189,25 @@ def test_not_literal_with_ignorecase(pattern):
     )
 
 
+@pytest.mark.parametrize(
+    "pattern, alphabet",
+    [
+        (re.compile(b"[^a]", re.IGNORECASE), None),
+        (re.compile("[^k]", re.IGNORECASE), "kK\u212a0"),
+        (re.compile("[^\u0130]", re.IGNORECASE), "iI\u0130\u0131\u03070"),
+        (re.compile("[^\u0130]", re.IGNORECASE | re.ASCII), "iI\u0130\u0131"),
+        (re.compile("[^\u03c3]", re.IGNORECASE), "\u03a3\u03c3\u03c20"),
+    ],
+)
+def test_negated_literal_with_ignorecase_excludes_every_case_variant(pattern, alphabet):
+    # base_regex_strategy, because from_regex would filter out wrong characters
+    if alphabet is not None:
+        alphabet = st.characters(categories=(), include_characters=alphabet)
+    assert_all_examples(
+        base_regex_strategy(pattern, alphabet=alphabet), pattern.fullmatch
+    )
+
+
 def test_any_doesnt_generate_newline():
     assert_all_examples(st.from_regex("\\A.\\Z"), lambda s: s != "\n")
 

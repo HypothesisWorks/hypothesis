@@ -11,14 +11,16 @@
 import dataclasses
 import datetime as dt
 import time
+from random import Random
 
 import pytest
 
 from hypothesis import HealthCheck, assume, example, given, settings, strategies as st
 from hypothesis.control import BuildContext
+from hypothesis.database import InMemoryExampleDatabase
 from hypothesis.errors import CannotInvert
 from hypothesis.internal.compat import PYPY
-from hypothesis.internal.conjecture.data import ChoiceNode, ConjectureData
+from hypothesis.internal.conjecture.data import ChoiceNode, ConjectureData, Status
 from hypothesis.internal.conjecture.datatree import compute_max_children
 from hypothesis.internal.conjecture.engine import ConjectureRunner
 from hypothesis.internal.conjecture.shrinker import (
@@ -1235,3 +1237,121 @@ def test_sort_key_lt_matches_sort_key(a, data):
     b = data.draw(st.lists(nodes() | shared, max_size=4))
     assert sort_key_lt(a, b) == (sort_key(a) < sort_key(b))
     assert not sort_key_lt(a, list(a))
+
+
+def test_try_lower_node_as_alternative_handles_shorter_attempt_spans():
+    # Regression test for https://github.com/HypothesisWorks/hypothesis/issues/4977:
+    # When ParetoOptimiser shrinks a target, try_lower_node_as_alternative
+    # iterates over span indices computed on the initial shrink target and
+    # indexes them into a re-randomised attempt whose span list may be shorter.
+    extra_spans = True
+
+    def test_function(data: ConjectureData):
+        nonlocal extra_spans
+        if extra_spans:
+            for _ in range(10):
+                data.start_span(label=SOME_LABEL)
+                data.stop_span()
+            extra_spans = False
+        data.start_span(label=SOME_LABEL + 1)
+        branch = data.draw_integer(0, 2)
+        if branch == 2:
+            data.draw_integer(0, 100)
+            data.draw_integer(0, 100)
+            data.target_observations["t"] = 2.0
+        elif branch == 1:
+            data.draw_integer(0, 100)
+            data.target_observations["t"] = 1.0
+        else:
+            data.draw(st.text())
+            data.target_observations["t"] = 0.0
+        data.stop_span()
+
+    runner = ConjectureRunner(
+        test_function,
+        settings=settings(
+            max_examples=50,
+            database=InMemoryExampleDatabase(),
+            suppress_health_check=list(HealthCheck),
+        ),
+        database_key=b"test_4977",
+        random=Random(0),
+    )
+    runner.cached_test_function([2, 50, 50])
+    runner.pareto_optimise()
+    assert len(runner.pareto_front) >= 1
+
+
+def test_try_lower_node_as_alternative_skips_misaligned_attempt_spans():
+    # If the re-randomised attempt opens fewer spans before i and more after i,
+    # an index j from initial.spans_starting_at[i] may still be in bounds on
+    # random_attempt.spans while referring to a span starting after i.
+    extra_spans = True
+
+    def test_function(data: ConjectureData):
+        nonlocal extra_spans
+        if extra_spans:
+            for _ in range(4):
+                data.start_span(label=SOME_LABEL)
+                data.stop_span()
+            extra_spans = False
+        data.start_span(label=SOME_LABEL + 1)
+        branch = data.draw_integer(0, 2)
+        if branch == 2:
+            data.draw_integer(0, 100)
+            data.draw_integer(0, 100)
+        elif branch == 1:
+            data.draw_integer(0, 100)
+            for _ in range(6):
+                data.start_span(label=SOME_LABEL + 2)
+                data.stop_span()
+        else:
+            data.draw(st.text())
+            for _ in range(6):
+                data.start_span(label=SOME_LABEL + 2)
+                data.stop_span()
+        data.stop_span()
+
+    runner = ConjectureRunner(
+        test_function,
+        settings=settings(max_examples=50, database=None),
+        random=Random(0),
+    )
+    initial = runner.cached_test_function([2, 50, 50])
+    shrinker = runner.new_shrinker(
+        initial, predicate=lambda d: d.status >= Status.VALID and d.choices[0] == 2
+    )
+    shrinker.reduce_each_alternative()
+    assert shrinker.choices[0] == 2
+
+
+def test_try_lower_node_as_alternative_returns_when_random_attempt_shrinks():
+    # When random_attempt itself improves self.shrink_target via
+    # incorporate_test_data, try_lower_node_as_alternative should return True
+    # immediately without indexing into random_attempt.spans using stale spans.
+    def test_function(data: ConjectureData):
+        branch = data.draw_integer(0, 1)
+        if branch == 1:
+            data.draw_integer(0, 100)
+            data.draw_integer(0, 100)
+            data.mark_interesting(interesting_origin())
+        else:
+            val = data.draw_integer(0, 10)
+            if val != 5:
+                data.mark_interesting(interesting_origin())
+
+    runner = ConjectureRunner(
+        test_function,
+        settings=settings(max_examples=50, database=None),
+        random=Random(0),
+    )
+    # Replacing branch 1 -> 0 with the existing suffix keeps val=5 (not
+    # interesting), so consider_new_nodes fails and the random_attempt loop
+    # runs. A random draw with val != 5 is shorter and immediately improves
+    # self.shrink_target inside incorporate_test_data.
+    initial = runner.cached_test_function([1, 5, 50])
+    shrinker = runner.new_shrinker(
+        initial, predicate=lambda d: d.status == Status.INTERESTING
+    )
+    assert shrinker.try_lower_node_as_alternative(0, 0)
+    assert shrinker.choices[0] == 0
