@@ -597,3 +597,13 @@ def test_pure_functions_with_callable_instance():
         assert f(1) == f(1)
 
     test()
+
+
+def test_callable_instance_with_static_call():
+    class Callback:
+        @staticmethod
+        def __call__(x: int) -> int:
+            return x
+
+    strategy = st.functions(like=Callback(), returns=st.integers())
+    strategy.validate()
