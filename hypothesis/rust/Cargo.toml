@@ -1,6 +1,6 @@
 [package]
 name = "hypothesis-native"
-version = "6.170.37"
+version = "6.170.38"
 edition = "2021"
 rust-version = "1.91"
 publish = false
