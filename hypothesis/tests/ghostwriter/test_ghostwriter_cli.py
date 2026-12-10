@@ -266,3 +266,11 @@ def test_write_command_reports_syntax_highlighting_errors(monkeypatch):
     assert result.exit_code == 0
     assert "# Error while syntax-highlighting code" in result.output
     assert "def test_fuzz_sorted" in result.output
+
+
+def test_fuzz_explains_missing_dependencies():
+    result = CliRunner().invoke(
+        cli.fuzz_without_dependencies, ["-n", "2", "--", "tests/"]
+    )
+    assert result.exit_code == 2
+    assert "pip install --upgrade 'hypothesis[fuzz]'" in result.output
