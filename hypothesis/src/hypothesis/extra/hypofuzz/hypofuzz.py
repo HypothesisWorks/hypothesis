@@ -40,6 +40,7 @@ import hypothesis
 from hypothesis import HealthCheck, Verbosity, settings
 from hypothesis.core import (
     StateForActualGivenExecution,
+    failure_exceptions_to_catch,
     process_arguments_to_given,
     skip_exceptions_to_reraise,
 )
@@ -58,6 +59,8 @@ from hypothesis.extra.hypofuzz.database import (
     FatalFailure,
     HypofuzzDatabase,
     Observation,
+    ObservationMetadata,
+    ObservationStatus,
     Phase,
     WorkerIdentity,
     convert_db_key,
@@ -74,6 +77,7 @@ from hypothesis.internal.escalation import InterestingOrigin, current_pytest_ite
 from hypothesis.internal.observability import (
     InfoObservation,
     TestCaseObservation,
+    _imported_at,
     with_observability_callback,
 )
 from hypothesis.internal.reflection import (
@@ -100,6 +104,13 @@ class HypofuzzStateForActualGivenExecution(StateForActualGivenExecution):
 class FailedFatally(Exception):
     """
     Control-flow exception for FuzzTarget.failed_fatally
+    """
+
+
+class SkippedDuringSetup(Exception):
+    """
+    Control-flow exception for a test which was skipped while setting up its
+    fixtures, before we could run it. Sets FuzzTarget.skipped_dynamically.
     """
 
 
@@ -166,6 +177,9 @@ class FuzzTarget:
         # or just by using pytest's class-based testing, this stores the class
         # instance so it can be properly set up and torn down.
         self._pytest_item_instance = None
+        # whether we have called unittest's setUpClass and setUp, respectively
+        self._ran_set_up_class = False
+        self._ran_set_up = False
 
     def _fail_fatally(self, exception: BaseException) -> NoReturn:
         self.failed_fatally = True
@@ -176,6 +190,40 @@ class FuzzTarget:
         failure = FatalFailure(nodeid=self.nodeid, traceback=tb)
         self.database.fatal_failures.save(self.database_key, failure)
         raise FailedFatally
+
+    def _skip_during_setup(self, exception: BaseException) -> NoReturn:
+        self.skipped_dynamically = True
+        # We save a skip from inside a test as a failure, which the dashboard
+        # shows as "skipped dynamically". Here the test never ran, so there
+        # is no observation, and we describe the skip with one of our own.
+        origin = InterestingOrigin.from_exception(exception)
+        observation = Observation(
+            type="test_case",
+            status=ObservationStatus.FAILED,
+            status_reason=str(origin),
+            representation="",
+            arguments={},
+            how_generated="skipped while setting up fixtures",
+            features={},
+            timing={},
+            metadata=ObservationMetadata(
+                traceback="".join(traceback.format_exception(exception)),
+                reproduction_decorator=None,
+                predicates={},
+                backend={},
+                sys_argv=sys.argv,
+                os_getpid=os.getpid(),
+                imported_at=_imported_at,
+                data_status=Status.INTERESTING,
+            ),
+            property=self.nodeid,
+            run_start=time.time(),
+            stability=None,
+        )
+        self.database.failures(state=FailureState.SHRUNK).save(
+            self.database_key, (), observation
+        )
+        raise SkippedDuringSetup
 
     def _new_state(
         self, *, extra_kwargs: dict[str, Any] | None = None
@@ -220,6 +268,18 @@ class FuzzTarget:
         )
 
     def _enter_fixtures(self) -> None:
+        # Fixtures and unittest's setUp methods are user code. Like pytest, a
+        # skip there skips the test, and anything else is an error in the test.
+        try:
+            self._set_up()
+        except (FailedFatally, SkippedDuringSetup):
+            raise
+        except skip_exceptions_to_reraise() as e:
+            self._skip_during_setup(e)
+        except failure_exceptions_to_catch() as e:
+            self._fail_fatally(e)
+
+    def _set_up(self) -> None:
         if self.pytest_item is None:
             self.state = self._new_state()
             return
@@ -236,10 +296,7 @@ class FuzzTarget:
             # guarantees are made by listchain in this context.
             if not isinstance(parent, Item):
                 continue
-            try:
-                self.pytest_item.session._setupstate.setup(parent)
-            except Exception as e:
-                self._fail_fatally(e)
+            self.pytest_item.session._setupstate.setup(parent)
 
         request: FixtureRequest = self.pytest_item._request
         extra_kwargs = {}
@@ -291,7 +348,9 @@ class FuzzTarget:
 
             assert isinstance(self.pytest_item.parent, Class)
             self.pytest_item.parent.obj.setUpClass()
+            self._ran_set_up_class = True
             self._pytest_item_instance.setUp()
+            self._ran_set_up = True
 
         self.state = self._new_state(extra_kwargs=extra_kwargs)
 
@@ -299,19 +358,23 @@ class FuzzTarget:
         if self.pytest_item is None:
             return
 
-        # we're only working with a single item, so we can just teardown everything
-        # in order by passing None.
-        self.pytest_item.session._setupstate.teardown_exact(None)
-
-        if (
-            isinstance(self.pytest_item, TestCaseFunction)
-            and self._pytest_item_instance is not None
-        ):
-            self._pytest_item_instance.tearDown()
-            assert isinstance(self.pytest_item.parent, Class)
-            self.pytest_item.parent.obj.tearDownClass()
-
-        self._pytest_item_instance = None
+        # Like unittest, only tear down what was set up.
+        instance, self._pytest_item_instance = self._pytest_item_instance, None
+        ran_set_up, self._ran_set_up = self._ran_set_up, False
+        ran_set_up_class, self._ran_set_up_class = self._ran_set_up_class, False
+        try:
+            # we're only working with a single item, so we can just teardown
+            # everything in order by passing None.
+            self.pytest_item.session._setupstate.teardown_exact(None)
+        finally:
+            try:
+                if ran_set_up:
+                    assert instance is not None
+                    instance.tearDown()
+            finally:
+                if ran_set_up_class:
+                    assert isinstance(self.pytest_item.parent, Class)
+                    self.pytest_item.parent.obj.tearDownClass()
 
     def new_conjecture_data(self, *, choices: ChoicesT | None = None) -> ConjectureData:
         if choices is not None:
@@ -587,16 +650,21 @@ class FuzzWorker:
 
         if self._current_target is not None:
             # first, clean up any fixtures from the old target.
-            self._current_target._exit_fixtures()
-            self._current_target.save_report()
-            self._current_target = None
+            previous, self._current_target = self._current_target, None
+            previous.save_report()
+            try:
+                previous._exit_fixtures()
+            except failure_exceptions_to_catch() as e:
+                # an error in teardown is an error in that test, not this one.
+                with contextlib.suppress(FailedFatally):
+                    previous._fail_fatally(e)
 
         # then, set up any fixtures for the new target.
         try:
             target._enter_fixtures()
-        except FailedFatally:
+        except (FailedFatally, SkippedDuringSetup):
             # pytest won't set up another test until this one is torn down.
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(*failure_exceptions_to_catch()):
                 target._exit_fixtures()
             raise
         self._current_target = target
@@ -676,6 +744,8 @@ class FuzzWorker:
                         target.run_one()
                 except FailedFatally:
                     assert target.failed_fatally
+                except SkippedDuringSetup:
+                    assert target.skipped_dynamically
                 except skip_exceptions_to_reraise() as e:
                     # Hypothesis re-raises testing framework skip exceptions like
                     # pytest.skip. Because hypofuzz *is* the testing framework here,

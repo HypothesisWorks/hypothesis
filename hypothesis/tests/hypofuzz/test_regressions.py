@@ -8,6 +8,7 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import inspect
 import multiprocessing
 import os
 import sys
@@ -18,7 +19,10 @@ import pytest
 
 import hypothesis
 from hypothesis import given, settings, strategies as st
-from hypothesis.database import InMemoryExampleDatabase
+from hypothesis.database import (
+    DirectoryBasedExampleDatabase,
+    InMemoryExampleDatabase,
+)
 from hypothesis.extra.hypofuzz import coverage
 from hypothesis.extra.hypofuzz.database import (
     DatabaseEvent,
@@ -31,11 +35,18 @@ from hypothesis.extra.hypofuzz.hypofuzz import (
     FuzzTarget,
     FuzzWorker,
     FuzzWorkerHub,
+    SkippedDuringSetup,
 )
 from hypothesis.extra.hypofuzz.provider import QueuePriority, _should_save_timed_report
 from hypothesis.stateful import RuleBasedStateMachine, get_state_machine_test, rule
 
-from tests.hypofuzz.common import collect, setup_test_code
+from tests.hypofuzz.common import (
+    collect,
+    fuzz,
+    setup_test_code,
+    wait_for,
+    wait_for_test_key,
+)
 
 
 def fuzz_target(test):
@@ -220,3 +231,143 @@ def test_branch_cache_does_not_outlive_code():
         key = id(code)
         del code
         assert key not in coverage._BRANCHES_BY_OFFSET
+
+
+def switch_to_first_of(code):
+    """Collect test_a and test_b, and set up the fixtures for test_a."""
+    a, b = collect(code).fuzz_targets
+    assert (a.test_fn.__name__, b.test_fn.__name__) == ("test_a", "test_b")
+    worker = FuzzWorker(pytest_args=[], shared_state={})
+    return worker, a, b
+
+
+SETUP_PROBLEMS = {
+    "fixture": """
+    @pytest.fixture
+    def broken():
+        {problem}
+
+    @given(st.none())
+    def test_a(broken, _): ...
+
+    @given(st.none())
+    def test_b(_): ...
+    """,
+    "setUp": """
+    import unittest
+
+    class TestA(unittest.TestCase):
+        def setUp(self):
+            {problem}
+
+        @given(st.none())
+        def test_a(self, _): ...
+
+    @given(st.none())
+    def test_b(_): ...
+    """,
+    "setUpClass": """
+    import unittest
+
+    class TestA(unittest.TestCase):
+        @classmethod
+        def setUpClass(cls):
+            {problem}
+
+        @given(st.none())
+        def test_a(self, _): ...
+
+    @given(st.none())
+    def test_b(_): ...
+    """,
+}
+
+
+@pytest.mark.parametrize("where", SETUP_PROBLEMS)
+@pytest.mark.parametrize(
+    "problem", ["pytest.fail('went wrong')", "raise ValueError('went wrong')"]
+)
+def test_failure_during_setup_is_fatal_for_that_test_only(where, problem):
+    worker, a, b = switch_to_first_of(SETUP_PROBLEMS[where].format(problem=problem))
+    with pytest.raises(FailedFatally):
+        worker._switch_to_target(a)
+    assert a.failed_fatally
+    assert "went wrong" in a.database.fatal_failures.fetch(a.database_key).traceback
+
+    worker._switch_to_target(b)
+    b.run_one()
+
+
+@pytest.mark.parametrize("where", SETUP_PROBLEMS)
+@pytest.mark.parametrize(
+    "problem", ["pytest.skip('not today')", "raise unittest.SkipTest('not today')"]
+)
+def test_skip_during_setup_skips_that_test_only(where, problem):
+    code = "import unittest\n" + inspect.cleandoc(SETUP_PROBLEMS[where])
+    worker, a, b = switch_to_first_of(code.format(problem=problem))
+    with pytest.raises(SkippedDuringSetup):
+        worker._switch_to_target(a)
+    assert a.skipped_dynamically
+    assert not a.failed_fatally
+    # saved like a skip from inside the test, which the dashboard knows to
+    # show as skipped rather than as a failure.
+    failures = a.database.failure_observations(state=FailureState.SHRUNK)
+    skip = failures.fetch(a.database_key, ())
+    assert "Skip" in skip.status_reason
+    assert "not today" in skip.metadata.traceback
+
+    worker._switch_to_target(b)
+    b.run_one()
+
+
+def test_failure_during_teardown_is_fatal_for_that_test_only():
+    code = """
+    @pytest.fixture
+    def broken():
+        yield
+        pytest.fail("went wrong")
+
+    @given(st.none())
+    def test_a(broken, _): ...
+
+    @given(st.none())
+    def test_b(_): ...
+    """
+    worker, a, b = switch_to_first_of(code)
+    worker._switch_to_target(a)
+    a.run_one()
+    worker._switch_to_target(b)
+    assert a.failed_fatally
+    assert "went wrong" in a.database.fatal_failures.fetch(a.database_key).traceback
+    b.run_one()
+
+
+@pytest.mark.parametrize("problem", ["pytest.fail('went wrong')", "pytest.skip()"])
+def test_worker_survives_a_problem_during_setup(tmp_path, problem):
+    code = f"""
+    @pytest.fixture
+    def broken():
+        {problem}
+
+    @given(st.none())
+    def test_a(broken, _): ...
+
+    @given(st.integers())
+    def test_b(n): ...
+    """
+    test_dir, db_dir = setup_test_code(tmp_path, code)
+    db = HypofuzzDatabase(DirectoryBasedExampleDatabase(db_dir))
+    with fuzz(test_dir):
+        # test_a never runs, so it never registers a key.
+        key = wait_for_test_key(db)
+
+        def inputs():
+            reports = db.reports.fetch(key)
+            return max((sum(r.status_counts.values()) for r in reports), default=0)
+
+        # The worker chooses between the tests at random, a hundred inputs at a
+        # time, so by now it has almost certainly tried test_a...
+        wait_for(lambda: inputs() >= 1000, timeout=60, interval=0.1)
+        # ...and is still going.
+        so_far = inputs()
+        wait_for(lambda: inputs() > so_far, timeout=30, interval=0.1)
