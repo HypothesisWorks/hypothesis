@@ -16,6 +16,10 @@ Given ``strategy.map(f)`` where ``f`` wraps its argument in constant text -
 analysing the source of ``f``. Everything here is best-effort and
 unverified: callers must check ``equal_values(f(preimage), value)`` before
 trusting a candidate preimage.
+
+Constants are looked up afresh for each analysis, so a template reflects
+the closure and global variables of ``f`` as they are now - which may not
+be as they were when some earlier value was produced.
 """
 
 import ast
@@ -26,6 +30,7 @@ import types
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal, TypeAlias
+from weakref import WeakKeyDictionary
 
 from hypothesis.internal.lambda_sources import lambda_description
 
@@ -179,7 +184,7 @@ def _to_template(segments: "list[str | _Hole] | None") -> "Template | None":
 def string_template(fn: object) -> "Template | None":
     """The single-hole constant-text template fn builds, or None if fn
     cannot be analysed or is not of that shape."""
-    if fn in (str, repr):
+    if fn is str or fn is repr:
         # str and repr are the trivial template: parse the whole value back
         return Template(prefix="", suffix="", conv="str")
     # the bound-method pattern .map("id-{}".format) has no source to analyse;
@@ -191,6 +196,37 @@ def string_template(fn: object) -> "Template | None":
     ):
         return _to_template(_format_segments(str(fn.__self__)))
     if not isinstance(fn, types.FunctionType):
+        return None
+    try:
+        parsed = _PARSED[fn.__code__]
+    except KeyError:
+        parsed = _PARSED[fn.__code__] = _parse(fn)
+    if parsed is None:
+        return None
+    argname, body = parsed
+
+    cells = {}
+    if fn.__closure__:
+        for name, cell in zip(fn.__code__.co_freevars, fn.__closure__, strict=True):
+            try:
+                cells[name] = cell.cell_contents
+            except ValueError:  # pragma: no cover  # empty cell
+                pass
+    return _to_template(_segments(body, _Ctx(argname, cells, fn.__globals__)))
+
+
+# Finding and parsing source code is slow, and depends only on the code
+# object - unlike the constants, which we resolve afresh on each call.
+_PARSED: "WeakKeyDictionary[types.CodeType, tuple[str, ast.expr] | None]" = (
+    WeakKeyDictionary()
+)
+
+
+def _parse(fn: types.FunctionType) -> "tuple[str, ast.expr] | None":
+    """The argument name and returned expression of a single-argument,
+    single-expression function, or None if fn is not of that shape."""
+    if hasattr(fn, "__wrapped__"):
+        # inspect.getsource would show us the function this one wraps
         return None
     if fn.__name__ == "<lambda>":
         source = lambda_description(fn)
@@ -213,6 +249,9 @@ def string_template(fn: object) -> "Template | None":
     if isinstance(tree, ast.Lambda):
         body: ast.expr | None = tree.body
     elif isinstance(tree, ast.FunctionDef):
+        if tree.decorator_list:
+            # the decorator may have replaced the function we can see
+            return None
         stmts = tree.body
         if stmts and isinstance(stmts[0], ast.Expr):  # docstring
             stmts = stmts[1:]
@@ -227,13 +266,4 @@ def string_template(fn: object) -> "Template | None":
     params = arguments.posonlyargs + arguments.args
     if len(params) != 1 or arguments.vararg or arguments.kwonlyargs or arguments.kwarg:
         return None
-
-    cells = {}
-    if fn.__closure__:
-        for name, cell in zip(fn.__code__.co_freevars, fn.__closure__, strict=True):
-            try:
-                cells[name] = cell.cell_contents
-            except ValueError:  # pragma: no cover  # empty cell
-                pass
-    ctx = _Ctx(params[0].arg, cells, fn.__globals__)
-    return _to_template(_segments(body, ctx))
+    return params[0].arg, body

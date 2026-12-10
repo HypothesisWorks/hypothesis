@@ -1152,7 +1152,15 @@ class BuildsStrategy(SearchStrategy[Ex]):
 
     def _invert(self, value: Any) -> InvertResultT:
         if not self.args and not self.kwargs:
-            return ()
+            # do_draw just calls the target, so we can check by doing the
+            # same - though a mismatch proves nothing, as the target need
+            # not return the same value each time.
+            try:
+                if equal_values(self.target(), value):
+                    return ()
+            except Exception:
+                pass
+            return self._hole(value, f"{self!r} did not produce {value!r}")
         if isinstance(self.target, type) and dataclasses.is_dataclass(self.target):
             # builds(MyDataclass, ...) is inspectable: positional args map to
             # fields in declaration order, kwargs map to fields by name.
@@ -2012,18 +2020,24 @@ class PermutationStrategy(SearchStrategy):
         # element equals the target value at this position.
         current = list(self.values)
         choices: list[ChoiceT | ValueHole] = []
-        for i, target in enumerate(value[:-1]):
-            for j in range(i, len(current)):
-                if equal_values(current[j], target):
-                    choices.append(j)
-                    current[i], current[j] = current[j], current[i]
-                    break
-            else:
+        try:
+            for i, target in enumerate(value[:-1]):
+                for j in range(i, len(current)):
+                    if equal_values(current[j], target):
+                        choices.append(j)
+                        current[i], current[j] = current[j], current[i]
+                        break
+                else:
+                    return Impossible(
+                        f"{value!r} is not a permutation of {self.values!r}"
+                    )
+            # The last position is fixed by the previous swaps - check that
+            # the input really was a permutation.
+            if current and not equal_values(current[-1], value[-1]):
                 return Impossible(f"{value!r} is not a permutation of {self.values!r}")
-        # The last position is fixed by the previous swaps - check that the
-        # input really was a permutation.
-        if current and not equal_values(current[-1], value[-1]):
-            return Impossible(f"{value!r} is not a permutation of {self.values!r}")
+        except Exception:
+            # comparing user values errored, which proves nothing
+            return self._hole(value, f"could not compare elements of {self!r}")
         return tuple(choices)
 
 

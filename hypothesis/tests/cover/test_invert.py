@@ -11,6 +11,7 @@
 import contextlib
 import dataclasses
 import datetime as dt
+import functools
 import math
 import zoneinfo
 from collections import OrderedDict
@@ -200,6 +201,13 @@ def test_datetimes(data):
 
 _NY = zoneinfo.ZoneInfo("America/New_York")
 _UTC = zoneinfo.ZoneInfo("UTC")
+
+
+class _RaisesOnEq:
+    def __eq__(self, other):
+        raise RuntimeError("broken __eq__")
+
+    __hash__ = object.__hash__
 
 
 class _RaisingTzinfo(dt.tzinfo):
@@ -596,8 +604,25 @@ def test_out_of_image_is_impossible(strategy, value):
             ),
             dt.datetime(2020, 6, 1, tzinfo=_RaisingTzinfo()),
         ),
+        # likewise when we only consult it to rule out imaginary datetimes
+        (
+            st.datetimes(allow_imaginary=False),
+            dt.datetime(2020, 6, 1, tzinfo=_RaisingTzinfo()),
+        ),
         # a raising uniqueness key proves nothing about the value
         (st.lists(st.integers(), unique_by=lambda x: x.key), [1, 2]),
+        # nor does a raising comparison
+        (st.permutations([_RaisesOnEq(), _RaisesOnEq()]), [_RaisesOnEq()] * 2),
+        # the target need not return the same value each time
+        (st.builds(list), [1]),
+        (st.builds(lambda: 1 / 0), 1),
+        # a dict's items are its only preimage for a list unique by key, as in
+        # dictionaries(), but not for other strategies under a dict-like pack
+        (
+            st.fixed_dictionaries({"a": st.integers()}).map(OrderedDict),
+            OrderedDict(a=1),
+        ),
+        (st.tuples(st.tuples(st.integers(), st.integers())).map(dict), {1: 2}),
     ],
 )
 def test_unclassifiable_values_give_holes(strategy, value):
@@ -1360,9 +1385,6 @@ def test_closure_constants_resolve():
         # concatenation has exactly one preimage, and the inner strategy
         # proves it impossible
         (st.text(max_size=2).map(lambda s: "pre-" + s), "pre-toolong"),
-        # nothing verifies: repr of the raw string adds quotes, and
-        # literal_eval cannot parse the value
-        (st.integers().map(repr), "not an int"),
         # a string-template pack of a non-dict is not analysed for dict packs
         (st.dictionaries(st.text(), st.integers()), [("a", 1)]),
     ],
@@ -1388,6 +1410,10 @@ def test_string_packs_which_are_provably_impossible(strategy, value):
         (st.integers().map("v{}".format), "vnot-an-int"),
         (st.integers().map(str), "not an int"),
         (st.integers().map(repr), "'abc'"),
+        # nothing verifies - repr of the raw string adds quotes, and
+        # literal_eval cannot parse the value - but most reprs are like that
+        (st.integers().map(repr), "not an int"),
+        (st.fractions().map(repr), "Fraction(1, 2)"),
     ],
 )
 def test_unanalysable_string_packs_give_a_hole(strategy, value):
@@ -1428,6 +1454,25 @@ def _documented_pack(s):
     return "doc-" + s
 
 
+@functools.wraps(_documented_pack)
+def _wrapping_pack(s):
+    return "other-" + s
+
+
+def _upper_result(f):
+    return lambda s: f(s).upper()
+
+
+@_upper_result
+def _decorated_pack(s):
+    return "p" + s
+
+
+class _PackWhichRaisesOnEq(_RaisesOnEq):
+    def __call__(self, s):
+        return "p" + s
+
+
 def test_def_pack_with_docstring_inverts():
     assert_roundtrip(st.text().map(_documented_pack), "doc-x")
 
@@ -1445,10 +1490,24 @@ def test_def_pack_with_docstring_inverts():
         _bare_return_pack,  # returns nothing
         lambda a, b: "ab",  # wrong arity
         _multi_statement_pack,
+        _wrapping_pack,  # getsource would show us the wrapped function
+        _decorated_pack.__closure__[0].cell_contents,  # source has a decorator
+        _PackWhichRaisesOnEq(),
     ],
 )
 def test_unanalysable_pack_shapes_have_no_template(fn):
     assert string_template(fn) is None
+
+
+def test_template_constants_are_resolved_afresh():
+    prefix = "a-"
+
+    def pack(s):
+        return prefix + s
+
+    assert string_template(pack).prefix == "a-"
+    prefix = "b-"
+    assert string_template(pack).prefix == "b-"
 
 
 def test_a_raising_pack_fails_verification():

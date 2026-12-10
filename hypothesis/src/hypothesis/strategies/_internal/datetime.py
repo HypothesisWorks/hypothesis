@@ -664,7 +664,12 @@ class DatetimeStrategy(SearchStrategy):
             return Impossible(
                 f"{value!r} outside [{self.min_value!r}, {self.max_value!r}]"
             )
-        if not self.allow_imaginary and datetime_does_not_exist(value):
+        try:
+            imaginary = not self.allow_imaginary and datetime_does_not_exist(value)
+        except Exception:
+            # a broken tzinfo tells us nothing either way
+            return self._hole(value, f"could not locate {value!r} relative to {self!r}")
+        if imaginary:
             return Impossible(
                 f"{value!r} is an imaginary datetime, but allow_imaginary=False"
             )

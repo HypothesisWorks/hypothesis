@@ -1274,7 +1274,15 @@ class MappedStrategy(SearchStrategy[MappedTo], Generic[MappedFrom, MappedTo]):
         if isinstance(self.pack, type) and issubclass(self.pack, abc.Mapping):
             if not isinstance(value, self.pack):
                 return Impossible(f"{value!r} is not an instance of {self.pack!r}")
-            return self.mapped_strategy._invert(list(value.items()))
+            inner = self.mapped_strategy._invert(list(value.items()))
+            if (
+                isinstance(inner, Impossible)
+                and getattr(self.mapped_strategy, "tuple_suffixes", None) is None
+            ):
+                # Only for a list which is unique by key, as in dictionaries(),
+                # are the items the pack's sole preimage (up to order).
+                return self._hole(value, f"cannot invert {self!r} (value={value!r})")
+            return inner
         # A string-building pack may be undone by analysing its source;
         # a pack we cannot analyse tells us nothing either way.
         template = string_template(self.pack) if isinstance(value, str) else None
@@ -1285,26 +1293,24 @@ class MappedStrategy(SearchStrategy[MappedTo], Generic[MappedFrom, MappedTo]):
             return Impossible(f"{value!r} does not match the template of {self!r}")
         # Preimages are unverified guesses, so check each by calling pack
         # before handing it to the inner strategy.
-        verified = False
         partials: list[tuple[ChoiceT | ValueHole, ...]] = []
+        impossible = None
         for preimage in template.parses(segment):
             if not self._packs_to(preimage, value):
                 continue
-            verified = True
             inner = self.mapped_strategy._invert(preimage)
             if isinstance(inner, Impossible):
-                continue
-            if not any(isinstance(c, ValueHole) for c in inner):
+                impossible = inner
+            elif not any(isinstance(c, ValueHole) for c in inner):
                 # a complete encoding of a verified preimage: the whole map inverts
                 return inner
-            partials.append(inner)
-        if not verified:
-            return Impossible(f"no verified preimage of {value!r} under {self!r}")
-        if not partials and template.conv == "direct":
-            # concatenation has exactly one preimage, and it was Impossible
-            return Impossible(
-                f"{segment!r} cannot be produced by {self.mapped_strategy!r}"
-            )
+            else:
+                partials.append(inner)
+        if impossible is not None and template.conv == "direct":
+            # Concatenating strings has exactly one preimage, and it was
+            # Impossible.  Our other candidates are only guesses - other
+            # objects may render to the same text - so prove nothing.
+            return impossible.with_note(f"as the preimage of {value!r} under {self!r}")
         return self._hole(
             value,
             f"cannot invert {self!r} (value={value!r})",
