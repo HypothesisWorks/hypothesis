@@ -512,7 +512,8 @@ def gc_cumulative_time() -> float:
                     return
 
             gc.callbacks.insert(0, gc_callback)
-        elif PYPY:  # pragma: no cover
+        elif hasattr(gc, "hooks"):  # pragma: no cover  # pypy only
+            # PyPy
             def hook(stats: Any) -> None:
                 global _gc_cumulative_time
                 try:
