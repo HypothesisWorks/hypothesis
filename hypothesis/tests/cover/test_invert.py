@@ -481,6 +481,7 @@ def test_roundtrip_explicit(strategy, value):
         (st.lists(st.integers(), max_size=2), [1, 2, 3]),
         (st.lists(st.integers(), unique=True), [1, 1]),
         (st.lists(st.sampled_from([1, 2, 3]), unique=True), [1, 4]),
+        (st.lists(st.sampled_from([1, -1, 2]), unique_by=abs), [1, -1]),
         # duplicate keys, unrepresentable in a dict but not in the list form
         (
             st.lists(st.tuples(st.integers(), st.text()), unique_by=lambda t: t[0]),
@@ -611,6 +612,7 @@ def test_out_of_image_is_impossible(strategy, value):
         ),
         # a raising uniqueness key proves nothing about the value
         (st.lists(st.integers(), unique_by=lambda x: x.key), [1, 2]),
+        (st.lists(st.sampled_from([1, 2]), unique_by=lambda x: x.key), [1, 2]),
         # nor does a raising comparison
         (st.permutations([_RaisesOnEq(), _RaisesOnEq()]), [_RaisesOnEq()] * 2),
         # the target need not return the same value each time
