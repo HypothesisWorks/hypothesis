@@ -97,10 +97,11 @@ from hypothesis.internal.conjecture.providers import (
     PrimitiveProvider,
 )
 from hypothesis.internal.conjecture.shrinker import sort_key
-from hypothesis.internal.entropy import deterministic_PRNG
+from hypothesis.internal.entropy import PRNGSession, deterministic_PRNG
 from hypothesis.internal.escalation import (
     InterestingOrigin,
     _last_frame_location,
+    abort_exceptions_to_reraise,
     current_pytest_item,
     format_exception,
     get_trimmed_traceback,
@@ -645,6 +646,10 @@ def execute_explicit_examples(state, wrapped_test, arguments, kwargs, original_s
                                 f"Expected a{'n' * vowel} {name} from @example({bits})"
                                 f"{reason}, but no exception was raised."
                             )
+            except abort_exceptions_to_reraise():
+                # The user quit the debugger or called pytest.exit(); stop now
+                # rather than reporting this as a failing explicit example.
+                raise
             except UnsatisfiedAssumption:
                 # Odd though it seems, we deliberately support explicit examples that
                 # are then rejected by a call to `assume()`.  As well as iterative
@@ -962,6 +967,7 @@ class StateForActualGivenExecution:
         self._start_timestamp = time.time()
         self._string_repr = ""
         self._proxied_tests: dict[bool, Callable] = {}
+        self._prng_session: PRNGSession | None = None
         self._timing_features: dict[str, float] = {}
 
         self._runner: ConjectureRunner | None = None
@@ -1171,9 +1177,15 @@ class StateForActualGivenExecution:
 
         # self.test_runner can include the execute_example method, or setup/teardown
         # _example, so it's important to get the PRNG and build context in place first.
+        if self._prng_session is not None:
+            # The session saved the PRNG states, and will restore them at the end
+            self._prng_session.reseed()
+            prng_context: contextlib.AbstractContextManager = contextlib.nullcontext()
+        else:
+            prng_context = deterministic_PRNG()
         with (
             local_settings(self.settings),
-            deterministic_PRNG(),
+            prng_context,
             BuildContext(
                 data, is_final=is_final, wrapped_test=self.wrapped_test
             ) as context,
@@ -1287,6 +1299,7 @@ class StateForActualGivenExecution:
         except (
             FailedHealthCheck,
             *skip_exceptions_to_reraise(),
+            *abort_exceptions_to_reraise(),
         ):
             # These are fatal errors or control exceptions that should stop the
             # engine, so we re-raise them.
@@ -1458,7 +1471,12 @@ class StateForActualGivenExecution:
         self._runner = runner
         # Use the Conjecture engine to run the test function many times
         # on different inputs.
-        runner.run()
+        with PRNGSession() as session:
+            self._prng_session = session
+            try:
+                runner.run()
+            finally:
+                self._prng_session = None
         note_statistics(runner.statistics)
         if observability_enabled():
             self._deliver_information_message(
@@ -1575,6 +1593,10 @@ class StateForActualGivenExecution:
                             expected_traceback,
                         ),
                     )
+            except abort_exceptions_to_reraise():
+                # e.g. the user quit pdb while we were replaying the minimal
+                # failing example; don't report that as a (flaky) failure.
+                raise
             except StopTest as e:
                 # Link the expected exception from the first run. Not sure
                 # how to access the current exception, if it failed

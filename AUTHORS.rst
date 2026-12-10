@@ -24,9 +24,12 @@ their individual contributions.
 * `Andrea Pierré <https://www.github.com/kir0ul>`_
 * `Andrea Reina <https://www.github.com/andreareina>`_
 * `Andrew Sansom <https://www.github.com/qthequartermasterman>`_
+* `Angel Rodriguez <https://github.com/arod19>`_
 * `Anne Archibald <https://www.github.com/td-anne>`_
+* `Anubhav Lal <https://github.com/anubhavlal07>`_
 * `Arjoonn Sharma <https://github.com/thesage21>`_
 * `Arjun Aravind <https://github.com/Arjun-Aravind>`_
+* `Asım Mirza Çiftler <https://github.com/Asimmirzac>`_
 * `Ben Anhalt <https://github.com/benanhalt>`_
 * `Ben Peterson <https://github.com/killthrush>`_ (killthrush@hotmail.com)
 * `Benjamin Lee <https://github.com/Benjamin-Lee>`_ (benjamindlee@me.com)
@@ -75,6 +78,7 @@ their individual contributions.
 * `follower <https://www.github.com/follower>`_
 * `Francesc Elies <https://www.github.com/FrancescElies>`_
 * `Gabe Joseph <https://github.com/gjoseph92>`_
+* `Gabriele N. Tornetta <https://github.com/p403n1x87>`_
 * `Gary Donovan <https://www.github.com/garyd203>`_
 * `Genevieve Mendoza <https://www.github.com/genevieve-me>`_
 * `George Macon <https://www.github.com/gmacon>`_
@@ -111,6 +115,7 @@ their individual contributions.
 * `Joshua Boone <https://www.github.com/patchedwork>`_ (joshuaboone4190@gmail.com)
 * `Joshua Munn <https://www.github.com/jams2>`_ (public@elysee-munn.family)
 * `jmhsi <https://www.github.com/jmhsi>`_
+* `Justin Guida <https://github.com/jguida941>`_ (justinguidascell@gmail.com)
 * `Justus Magin <https://github.com/keewis>`_
 * `jwg4 <https://www.github.com/jwg4>`_
 * `Kai Chen <https://www.github.com/kx-chen>`_ (kaichen120@gmail.com)
@@ -140,6 +145,7 @@ their individual contributions.
 * `Mathieu Paturel <https://github.com/math2001>`_ (mathieu.paturel@gmail.com)
 * `Matt Bachmann <https://www.github.com/bachmann1234>`_ (bachmann.matt@gmail.com)
 * `Matthew Barber <https://www.github.com/honno>`_ (quitesimplymatt@gmail.com)
+* `Matthew DeSouza <https://github.com/MatthewDeSouza>`_
 * `Max Nordlund <https://www.github.com/maxnordlund>`_ (max.nordlund@gmail.com)
 * `Maxim Kulkin <https://www.github.com/maximkulkin>`_ (maxim.kulkin@gmail.com)
 * `Mel Seto <https://github.com/mel-seto>`_
@@ -211,5 +217,6 @@ their individual contributions.
 * `Wilfred Hughes <https://www.github.com/wilfred>`_
 * `Yiyang Zhan <https://www.github.com/zhanpon>`_
 * `Zac Hatfield-Dodds <https://www.github.com/Zac-HD>`_ (zac.hatfield.dodds@gmail.com)
+* `Zac Kienzle <https://www.github.com/ZacKienzle2>`_
 * `Zebulun Arendsee <https://www.github.com/arendsee>`_ (zbwrnz@gmail.com)
 * `zhangli091011 <https://github.com/zhangli091011>`_

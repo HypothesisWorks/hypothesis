@@ -835,9 +835,15 @@ class Shrinker:
             if random_attempt.status < Status.VALID:
                 continue
             self.incorporate_test_data(random_attempt)
+            if initial is not self.shrink_target:
+                return True
             for j in spans:
+                if j >= len(random_attempt.spans):
+                    break
                 initial_span = initial.spans[j]
                 attempt_span = random_attempt.spans[j]
+                if attempt_span.start != i:
+                    continue
                 contents = random_attempt.nodes[attempt_span.start : attempt_span.end]
                 self.consider_new_nodes(
                     nodes[:i] + contents + nodes[initial_span.end :]
@@ -1543,18 +1549,20 @@ class Shrinker:
         # from trivial to nontrivial, because the shrink ordering is dominated by
         # the complexity of the earlier node1. What matters is minimizing node1.
         shrink_towards = node1.constraints["shrink_towards"]
+        direction = 1 if node1.value > shrink_towards else -1
 
         def consider(n):
+            if n > abs(node1.value - shrink_towards):
+                return False
             return self.consider_new_nodes(
                 self.nodes[: node1.index]
-                + (node1.copy(with_value=node1.value - n),)
+                + (node1.copy(with_value=node1.value - direction * n),)
                 + self.nodes[node1.index + 1 : node2.index]
-                + (node2.copy(with_value=node2.value - n),)
+                + (node2.copy(with_value=node2.value - direction * n),)
                 + self.nodes[node2.index + 1 :]
             )
 
-        find_integer(lambda n: consider(shrink_towards - n))
-        find_integer(lambda n: consider(n - shrink_towards))
+        find_integer(consider)
 
     def lower_duplicated_characters(self, chooser):
         """
@@ -1787,7 +1795,7 @@ class Shrinker:
         if self.shrink_target is not prev:
             return
 
-        if isinstance(attempt, ConjectureResult):
+        if isinstance(attempt, ConjectureResult) and i < len(attempt.spans):
             new_span = attempt.spans[i]
             new_replacement = attempt.nodes[new_span.start : new_span.end]
             self.consider_new_nodes(prefix + new_replacement + suffix)

@@ -18,6 +18,241 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.170.36:
+
+---------------------
+6.170.36 - 2026-12-09
+---------------------
+
+This patch further reduces Hypothesis' overhead for each test case, mostly by
+saving and restoring the global random state once per test rather than once
+per test case. For simple properties and strategies, generating test cases
+takes up to a quarter less time; most tests will see a smaller improvement.
+
+.. _v6.170.35:
+
+---------------------
+6.170.35 - 2026-12-08
+---------------------
+
+This patch fixes an ``IndexError`` in the shrinker's alternative-reduction pass
+when a re-randomised attempt has fewer or differently aligned spans than the
+initial shrink target (:issue:`4977`), which could occur during target
+optimisation with ``ParetoOptimiser``.
+
+Thanks to Asım Mirza Çiftler for this bug fix!
+
+.. _v6.170.34:
+
+---------------------
+6.170.34 - 2026-12-08
+---------------------
+
+This patch improves type annotations for :func:`~hypothesis.strategies.sampled_from`
+so that passing an :class:`~python:enum.Enum` subclass infers
+``SearchStrategy[MyEnum]`` instead of ``SearchStrategy[Any]``.
+
+.. _v6.170.33:
+
+---------------------
+6.170.33 - 2026-12-07
+---------------------
+
+This patch makes some minor internal type annotation improvements, with no
+user-visible change.
+
+.. _v6.170.32:
+
+---------------------
+6.170.32 - 2026-12-06
+---------------------
+
+:func:`~hypothesis.strategies.from_regex` no longer raises ``AttributeError``
+for a bytes pattern containing a negated single character, such as
+``rb"[^a]"``, compiled with ``re.IGNORECASE``.
+
+For case-insensitive string patterns, a negated single character such as
+``(?i)[^k]`` now also avoids every other character the regex engine treats as
+the same letter, such as the Kelvin sign ``K``, instead of generating and
+then rejecting it.
+
+.. _v6.170.31:
+
+---------------------
+6.170.31 - 2026-12-06
+---------------------
+
+This patch improves import-detection in :ref:`the Ghostwriter <ghostwriter>`
+(:issue:`4943`). Ghostwritten tests now import the :func:`functools.partial`
+filters that :pypi:`annotated-types` bounds give, including those of a
+:func:`~hypothesis.strategies.floats` strategy whose bounds absorb the filter,
+and write the metadata of an :obj:`~typing.Annotated` parameter with its module.
+
+Thanks to Zac Kienzle for this fix!
+
+.. _v6.170.30:
+
+---------------------
+6.170.30 - 2026-12-06
+---------------------
+
+This patch fixes the type annotations of
+:func:`~hypothesis.strategies.datetimes`, which since :v:`6.158.0` rejected
+naive bounds combined with a ``timezones`` strategy that can generate both
+``None`` and :class:`~python:datetime.tzinfo` objects.
+
+.. _v6.170.29:
+
+---------------------
+6.170.29 - 2026-12-05
+---------------------
+
+This patch improves the type annotations of
+:func:`~hypothesis.strategies.ip_addresses`, so that type checkers infer a
+strategy for :class:`~python:ipaddress.IPv4Address` from ``v=4`` or an
+:class:`~python:ipaddress.IPv4Network`, and for
+:class:`~python:ipaddress.IPv6Address` from ``v=6`` or an
+:class:`~python:ipaddress.IPv6Network`, rather than for either type of
+address.
+
+.. _v6.170.28:
+
+---------------------
+6.170.28 - 2026-12-04
+---------------------
+
+This patch fixes a bug where, in a nixpkgs ``python3.withPackages``
+environment, Hypothesis treated the standard library as local code. It
+collected constants from every imported standard library module, and
+included standard library lines in explanations of failing tests
+(:issue:`5004`).
+
+Thanks to Matthew DeSouza for this fix!
+
+.. _v6.170.27:
+
+---------------------
+6.170.27 - 2026-11-30
+---------------------
+
+This patch fixes a bug where settings applied to a |RuleBasedStateMachine| subclass with the |@settings| decorator were silently discarded once more than 128 state machine classes had been created.
+
+.. _v6.170.26:
+
+---------------------
+6.170.26 - 2026-11-30
+---------------------
+
+This patch fixes a shrinking pass that simultaneously reduces nearby integers
+with a fixed relative difference, which previously failed when shrinking
+towards a non-zero target (such as year values in
+:func:`~hypothesis.strategies.dates`).
+
+.. _v6.170.25:
+
+---------------------
+6.170.25 - 2026-11-30
+---------------------
+
+This patch fixes |st.shared| ignoring a ``key`` which is falsy, such as ``0``,
+``False`` or ``""``.  Strategies with the same falsy key now share a value,
+like strategies with any other key (:issue:`4992`).
+
+Thanks to Justin Guida for this fix!
+
+.. _v6.170.24:
+
+---------------------
+6.170.24 - 2026-11-29
+---------------------
+
+Quitting the debugger (``q`` in :mod:`pdb`, which raises :class:`bdb.BdbQuit`,
+or :func:`pytest.exit`, which pytest's own debugger wrapper uses) inside a
+test decorated with :func:`@given <hypothesis.given>` now stops the run
+immediately, in the same way as :class:`KeyboardInterrupt`.
+
+Previously these exceptions were treated as ordinary test failures, so
+Hypothesis would go on to shrink the "failure", hitting any ``breakpoint()``
+in the test again on every shrink attempt and making it very hard to get out
+of the debugger.
+
+.. _v6.170.23:
+
+---------------------
+6.170.23 - 2026-11-28
+---------------------
+
+This patch reduces the overhead of running each test case, by up to 10% for
+|@given| tests with several arguments, by managing the global :mod:`random`
+state more cheaply.
+
+.. _v6.170.22:
+
+---------------------
+6.170.22 - 2026-11-27
+---------------------
+
+This patch speeds up startup for concurrent processes which do not yet have a :ref:`constants cache <v6.131.1>`, such as :pypi:`pytest-xdist` workers in CI.  Each process now scans local modules in a different order, so that they mostly share work instead of repeating it (:issue:`4978`).
+
+.. _v6.170.21:
+
+---------------------
+6.170.21 - 2026-11-27
+---------------------
+
+This patch updates our vendored `list of top-level domains <https://www.iana.org/domains/root/db>`__,
+which is used by the provisional :func:`~hypothesis.provisional.domains` strategy.
+
+.. _v6.170.20:
+
+---------------------
+6.170.20 - 2026-11-27
+---------------------
+
+This patch makes collecting constants from local modules faster when many
+test modules are imported, by recognising test files from their path before
+resolving it on disk (:issue:`4978`).
+
+.. _v6.170.19:
+
+---------------------
+6.170.19 - 2026-11-27
+---------------------
+
+This patch makes finding timezone transitions for
+:func:`~hypothesis.strategies.datetimes` about 30% faster, by calling
+``tz.fromutc()`` directly instead of converting through UTC first.
+
+.. _v6.170.18:
+
+---------------------
+6.170.18 - 2026-11-27
+---------------------
+
+This patch makes the ``Random`` instances generated by |st.randoms| more closely match the error behavior of the real :class:`random.Random` for invalid arguments.
+
+.. _v6.170.17:
+
+---------------------
+6.170.17 - 2026-11-20
+---------------------
+
+This patch fixes a performance regression on Python 3.12 and 3.13, where the ``sys.monitoring`` line events for |Phase.explain| were left enabled even after the test had completed (:issue:`4964`).
+
+Thanks to Anubhav Lal for this fix!
+
+.. _v6.170.16:
+
+---------------------
+6.170.16 - 2026-11-19
+---------------------
+
+This patch speeds up shrinking by comparing a candidate against the current
+shrink target lazily, instead of computing the sort key of every choice on
+each attempt.
+
+It also avoids a deprecation warning on import under Python 3.16.
+
 .. _v6.170.15:
 
 ---------------------

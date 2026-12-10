@@ -15,7 +15,8 @@ from random import Random
 import pytest
 
 from hypothesis import HealthCheck, given, settings, strategies as st
-from hypothesis.errors import CannotInvert, InvalidArgument
+from hypothesis.errors import InvalidArgument
+from hypothesis.internal.conjecture.choice import Impossible
 from hypothesis.internal.conjecture.data import ConjectureData, Status, StopTest
 from hypothesis.lowlevel import many, weighted_booleans
 from hypothesis.lowlevel.lowlevel import _ONE_FROM_MANY_LABEL
@@ -57,15 +58,13 @@ def test_weighted_booleans_inverts_permitted_values(p):
     strategy = weighted_booleans(p=p)
     for value in [False, True]:
         if (value and p == 0) or (not value and p == 1):
-            with pytest.raises(CannotInvert):
-                strategy._invert(value)
+            assert isinstance(strategy._invert(value), Impossible)
         else:
             assert strategy._invert(value) == (value,)
 
 
 def test_weighted_booleans_inverts_only_bools():
-    with pytest.raises(CannotInvert):
-        weighted_booleans(p=0.5)._invert(1)
+    assert isinstance(weighted_booleans(p=0.5)._invert(1), Impossible)
 
 
 @given(st.data())

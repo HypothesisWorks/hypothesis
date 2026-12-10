@@ -491,9 +491,9 @@ def update_python_versions():
 
 
 DJANGO_VERSIONS = {
-    "5.2": "5.2.19",
-    "6.0": "6.0.10",
-    "6.1": "6.1.3",
+    "5.2": "5.2.20",
+    "6.0": "6.0.11",
+    "6.1": "6.1.4",
 }
 
 
@@ -864,7 +864,7 @@ ci_version_python = (
 
 # automatically updated by update_pyodide_versions()
 PYODIDE_VERSION = "314.0.8"
-PYODIDE_BUILD_VERSION = "0.39.3"
+PYODIDE_BUILD_VERSION = "0.39.4"
 PYODIDE_PYTHON_VERSION = "3.14.2"
 
 

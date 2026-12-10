@@ -32,6 +32,8 @@ from .revealed_types import (
     NUMPY_REVEALED_TYPES,
     PYTHON_VERSIONS,
     REVEALED_TYPES,
+    SAMPLED_FROM_ENUM_PREAMBLE,
+    SAMPLED_FROM_ENUM_REVEALED_TYPES,
 )
 
 
@@ -216,6 +218,17 @@ def test_filter_typeguard_revealed_types(tmp_path, val, expect):
     assert get_pyright_analysed_type(f) == f"SearchStrategy[{expect}]"
 
 
+@pytest.mark.parametrize(
+    "val,expect",
+    [(x.value, x.pyright) for x in SAMPLED_FROM_ENUM_REVEALED_TYPES],
+)
+def test_sampled_from_enum_revealed_types(tmp_path, val, expect):
+    f = tmp_path / "check.py"
+    f.write_text(SAMPLED_FROM_ENUM_PREAMBLE + f"reveal_type({val})\n", encoding="utf-8")
+    _write_config(tmp_path, {"reportWildcardImportFromLibrary ": "none"})
+    assert get_pyright_analysed_type(f) == f"SearchStrategy[{expect}]"
+
+
 @pytest.mark.parametrize("val,expect", ASSUME_REVEALED_TYPES)
 def test_assume_revealed_types(tmp_path, val, expect):
     """Check that Pyright infers the correct return type for assume()."""
@@ -298,6 +311,23 @@ def test_django_from_field(tmp_path):
         tmp_path, {"typeCheckingMode": "strict", "reportMissingTypeStubs": "none"}
     )
     assert get_pyright_analysed_type(f) == "SearchStrategy[Any]"
+
+
+def test_datetimes_naive_bounds_with_optional_timezones(tmp_path: Path):
+    f = tmp_path / "test.py"
+    f.write_text(
+        textwrap.dedent("""
+            import datetime as dt
+            from hypothesis.strategies import datetimes, none, timezones
+
+            reveal_type(
+                datetimes(dt.datetime(2000, 1, 1), timezones=none() | timezones())
+            )
+            """),
+        encoding="utf-8",
+    )
+    _write_config(tmp_path, {"typeCheckingMode": "strict"})
+    assert get_pyright_analysed_type(f) == "SearchStrategy[datetime]"
 
 
 def test_pyright_tuples_pos_args_only(tmp_path: Path):

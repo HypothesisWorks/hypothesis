@@ -140,9 +140,14 @@ class Tracer:
         if self._tried_and_failed_to_trace:
             return  # pragma: no cover  # only true after the race in __enter__ above
 
-        sys.monitoring.free_tool_id(MONITORING_TOOL_ID)
+        # work around free_tool_id not clearing events and callbacks on 3.12 and 3.13.
+        # These set_events and register_callback lines can be removed when we drop support
+        # for 3.13. See https://github.com/python/cpython/issues/111963.
+        sys.monitoring.set_events(MONITORING_TOOL_ID, 0)
         for event in MONITORING_EVENTS:
             sys.monitoring.register_callback(MONITORING_TOOL_ID, event, None)
+
+        sys.monitoring.free_tool_id(MONITORING_TOOL_ID)
 
 
 UNHELPFUL_LOCATIONS = (
@@ -262,12 +267,15 @@ class ModuleLocation(IntEnum):
     @classmethod
     @lru_cache(1024)
     def from_path(cls, path: str) -> "ModuleLocation":
-        resolved = Path(path).resolve()
+        # Check the unresolved path too, since e.g. the stdlib and site-packages
+        # of a nixpkgs python3.withPackages environment are directories of
+        # symlinks to elsewhere in the nix store.
+        paths = {Path(path), Path(path).resolve()}
         # site-packages may be a subdir of stdlib or platlib, so it's important to
         # check is_relative_to for this before the stdlib.
-        if any(resolved.is_relative_to(p) for p in SITE_PACKAGES_DIRS):
+        if any(p.is_relative_to(d) for p in paths for d in SITE_PACKAGES_DIRS):
             return cls.SITE_PACKAGES
-        if any(resolved.is_relative_to(p) for p in STDLIB_DIRS):
+        if any(p.is_relative_to(d) for p in paths for d in STDLIB_DIRS):
             return cls.STDLIB
         return cls.LOCAL
 

@@ -67,7 +67,10 @@ from hypothesis.internal.conjecture.providers import (
     PrimitiveProvider,
 )
 from hypothesis.internal.conjecture.shrinker import Shrinker, ShrinkPredicateT, sort_key
-from hypothesis.internal.escalation import InterestingOrigin
+from hypothesis.internal.escalation import (
+    InterestingOrigin,
+    abort_exceptions_to_reraise,
+)
 from hypothesis.internal.healthcheck import fail_health_check
 from hypothesis.internal.observability import Observation, with_observability_callback
 from hypothesis.reporting import base_report, report, verbose_report
@@ -415,6 +418,7 @@ class ConjectureRunner:
             elapsed = time.perf_counter() - start_time
             # A phase can be entered more than once (the explain phase runs once
             # per shrinking target), so accumulate into any existing bucket.
+            # pyrefly: ignore [no-matching-overload]
             stats = self.statistics.setdefault(
                 phase + "-phase",  # type: ignore
                 {"duration-seconds": 0.0, "test-cases": []},
@@ -598,6 +602,11 @@ class ConjectureRunner:
         try:
             self.__stoppable_test_function(data)
         except KeyboardInterrupt:
+            interrupted = True
+            raise
+        except abort_exceptions_to_reraise():
+            # e.g. quitting the debugger, or pytest.exit().  Like a
+            # KeyboardInterrupt, don't save or treat this as a test failure.
             interrupted = True
             raise
         except BackendCannotProceed as exc:
@@ -1416,7 +1425,7 @@ class ConjectureRunner:
                     break
 
                 group = self.random.choice(groups)
-                (start1, end1), (start2, end2) = self.random.sample(sorted(group), 2)
+                (start1, end1), (start2, end2) = self.random.sample(group, 2)
                 if start1 > start2:
                     (start1, end1), (start2, end2) = (start2, end2), (start1, end1)
 

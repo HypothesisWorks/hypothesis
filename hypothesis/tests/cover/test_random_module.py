@@ -28,7 +28,12 @@ from hypothesis.internal import entropy
 from hypothesis.internal.compat import GRAALPY, PYPY
 from hypothesis.internal.entropy import deterministic_PRNG
 
-from tests.common.utils import skipif_threading, xfail_if_gil_disabled
+from tests.common.utils import (
+    Why,
+    skipif_threading,
+    xfail_if_gil_disabled,
+    xfail_on_crosshair,
+)
 
 
 def gc_collect():
@@ -96,8 +101,14 @@ def test_registering_a_Random_is_idempotent():
     assert len(entropy.RANDOMS_TO_MANAGE) == n_registered
 
 
-def test_manages_registered_Random_instance():
-    r = random.Random()
+class RandomSubclass(random.Random):
+    pass
+
+
+# Subclasses are seeded with r.seed() rather than restored to a cached state.
+@pytest.mark.parametrize("cls", [random.Random, RandomSubclass])
+def test_manages_registered_Random_instance(cls):
+    r = cls()
     register_random(r)
     state = r.getstate()
     result = []
@@ -159,6 +170,37 @@ def test_given_does_not_pollute_state():
 
         assert state_a == state_b
         assert state_a2 != state_b2
+
+
+@skipif_threading  # modifying global random state
+def test_each_example_starts_from_the_same_global_random_state():
+    expected = random.Random(0).random()
+    state = random.getstate()
+
+    @given(st.integers())
+    def inner(x):
+        assert random.random() == expected
+
+    inner()
+    assert random.getstate() == state
+
+
+@skipif_threading  # modifying global random state
+@xfail_on_crosshair(Why.nested_given)
+def test_nested_given_does_not_disturb_outer_random_state():
+    @given(st.integers())
+    def inner(x):
+        random.random()
+
+    @given(st.integers())
+    @settings(max_examples=5)
+    def outer(x):
+        random.random()
+        state = random.getstate()
+        inner()
+        assert random.getstate() == state
+
+    outer()
 
 
 @skipif_threading  # modifying global random state

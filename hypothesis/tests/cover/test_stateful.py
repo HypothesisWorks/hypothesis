@@ -474,6 +474,19 @@ def test_can_explicitly_pass_settings():
         )
 
 
+def test_settings_survive_creating_many_machine_classes():
+    @Settings(stateful_step_count=5)
+    class Keep(RuleBasedStateMachine):
+        @rule()
+        def noop(self):
+            pass
+
+    for _ in range(200):
+        type("Other", (Keep,), {}).TestCase
+
+    assert Keep.TestCase.settings.stateful_step_count == 5
+
+
 def test_settings_argument_is_validated():
     with pytest.raises(InvalidArgument):
         run_state_machine_as_test(FailsEventually, settings=object())
