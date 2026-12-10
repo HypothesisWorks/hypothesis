@@ -10,6 +10,7 @@ from hypothesis.stateful import RuleBasedStateMachine, get_state_machine_test, r
 
 from hypothesis.extra.hypofuzz import coverage
 from hypothesis.extra.hypofuzz.database import (
+    FailureState,
     HypofuzzDatabase,
 )
 from hypothesis.extra.hypofuzz.hypofuzz import FailedFatally, FuzzTarget, FuzzWorker, FuzzWorkerHub
@@ -111,3 +112,19 @@ def test_broken_fixture_does_not_break_other_tests():
     with pytest.raises(FailedFatally):
         worker._switch_to_target(a)
     worker._switch_to_target(b)
+
+
+def test_saves_flaky_failures():
+    calls = []
+
+    @given(st.integers())
+    def test(n):
+        calls.append(n)
+        assert len(calls) > 1, "only the first time"
+
+    target = fuzz_target(test)
+    target.run_one()
+
+    failures = target.database.failure_observations(state=FailureState.UNSHRUNK)
+    failure = failures.fetch(target.database_key, (calls[0],))
+    assert "only the first time" in failure.metadata.traceback

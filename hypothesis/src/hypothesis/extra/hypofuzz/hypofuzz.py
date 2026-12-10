@@ -377,6 +377,9 @@ class FuzzTarget:
             # so we get the shrunk observation to save
             self._execute_once(data, observability_callback=on_observation)
             self.save_report()
+            if data.status is not Status.INTERESTING:
+                # The test is flaky. Keep the unshrunk failure, which has a traceback.
+                return
 
             # move this failure from the unshrunk to the shrunk key.
             assert observation is not None
