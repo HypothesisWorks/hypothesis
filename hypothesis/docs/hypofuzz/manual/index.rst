@@ -7,7 +7,6 @@ The user manual contains reference material on how to use HypoFuzz.
     :maxdepth: 2
 
     operating
-    cli
     collection
     database
     behavior

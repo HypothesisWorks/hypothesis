@@ -74,6 +74,7 @@ redirects = {
     "explanation/example-count": "explanation/test-case-count",
     "support": "community",
     "healthchecks": "reference/api#hypothesis.HealthCheck",
+    "hypofuzz/manual/cli": "reference/integrations#hypothesis-fuzz",
     # these pages were removed without replacement
     "manifesto": "index",
     "examples": "index",

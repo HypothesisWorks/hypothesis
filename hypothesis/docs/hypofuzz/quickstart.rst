@@ -20,7 +20,7 @@ HypoFuzz is part of Hypothesis. Its additional dependencies are installed by the
 Running HypoFuzz
 ----------------
 
-The main entrypoint to HypoFuzz is ``hypothesis fuzz``, a sub-command of the :ref:`Hypothesis CLI <hypothesis-cli>`.
+The main entrypoint to HypoFuzz is ``hypothesis fuzz``, a sub-command of the :ref:`Hypothesis CLI <hypothesis-cli-fuzz>`.
 
 Running ``hypothesis fuzz`` does two things:
 
@@ -33,4 +33,4 @@ HypoFuzz uses :pypi:`pytest` to collect Hypothesis tests. ``hypothesis fuzz`` sh
 
 .. seealso::
 
-    See the :doc:`command-line interface </hypofuzz/manual/cli>` docs for a full command reference, and the :doc:`operating guide </hypofuzz/manual/operating>` for advice on configuring HypoFuzz.
+    See the :ref:`command-line interface <hypothesis-cli-fuzz>` docs for a full command reference, and the :doc:`operating guide </hypofuzz/manual/operating>` for advice on configuring HypoFuzz.

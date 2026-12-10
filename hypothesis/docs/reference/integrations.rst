@@ -277,6 +277,30 @@ hypothesis[cli]
 
 .. automodule:: hypothesis.extra.cli
 
+.. _hypothesis-cli-fuzz:
+
+``hypothesis fuzz``
+~~~~~~~~~~~~~~~~~~~
+
+.. note::
+
+  This command requires the ``hypothesis[fuzz]`` :doc:`extra </extras>`, via ``pip install "hypothesis[fuzz]"``.
+
+The ``hypothesis fuzz`` command is the main entrypoint to :doc:`HypoFuzz </hypofuzz/index>`.
+
+.. literalinclude:: /hypofuzz/cli_output_fuzz.txt
+   :language: text
+
+For example:
+
+* ``hypothesis fuzz`` starts the dashboard and fuzz workers, using all available cores.
+* ``hypothesis fuzz -n 2`` starts the dashboard and fuzz workers, using 2 cores.
+* ``hypothesis fuzz --dashboard-only`` starts only the dashboard. The dashboard works even if no fuzz workers are running.
+* ``hypothesis fuzz --no-dashboard -n 4`` starts only the fuzz workers, using 4 cores.
+* ``hypothesis fuzz -- -k parse`` starts the dashboard and fuzz workers only for test names with the string ``parse`` in them.
+
+See :doc:`/hypofuzz/manual/collection` for how HypoFuzz chooses which tests to fuzz.
+
 .. _codemods:
 
 hypothesis[codemods]
