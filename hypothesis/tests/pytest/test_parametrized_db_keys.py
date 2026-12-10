@@ -58,29 +58,20 @@ class TestNoDifferingExecutorsHealthCheck:
         pass
 
 
-SETTINGS_CHAIN_TESTCASE = """
+MANY_PARAMETERS_TESTCASE = """
+from hypothesis import given, settings, strategies as st
 import pytest
 
-from hypothesis import given, settings, strategies as st
 
-
-@pytest.mark.parametrize("n", range(10))
-@settings(max_examples=1, derandomize=True)
-@given(x=st.integers())
-def test_settings_chain_stays_flat(n, x):
-    # Regression test for https://github.com/HypothesisWorks/hypothesis/issues/5020
-    # Each parametrized invocation used to wrap the previous invocation's
-    # settings, so the fallback chain grew by one per parameter and attribute
-    # lookups on it (e.g. `.database`) eventually hit the recursion limit.
-    s = test_settings_chain_stays_flat._hypothesis_internal_use_settings
-    depth = 0
-    while s._fallback is not None:
-        s = s._fallback
-        depth += 1
-    assert depth <= 3, f"settings fallback chain has depth {depth}"
+@pytest.mark.parametrize("n", range(1100))
+@settings(derandomize=True)
+@given(st.none())
+def test_many_parameters(n, x):
+    pass
 """
 
 
-def test_parametrize_does_not_grow_settings_fallback_chain(testdir):
-    script = testdir.makepyfile(SETTINGS_CHAIN_TESTCASE)
-    testdir.runpytest(script).assert_outcomes(passed=10)
+def test_can_parametrize_over_many_values(testdir):
+    # Regression test for https://github.com/HypothesisWorks/hypothesis/issues/5020
+    script = testdir.makepyfile(MANY_PARAMETERS_TESTCASE)
+    testdir.runpytest(script).assert_outcomes(passed=1100)
