@@ -302,7 +302,7 @@ def format(*, format_all=False):
                     if l[:2] == "#!":
                         shebang = l
                         continue
-                elif in_header and l.rstrip() == last_header_line:
+                if in_header and l.rstrip() == last_header_line:
                     in_header = False
                     lines = []
                 else:
@@ -1002,6 +1002,12 @@ def setup_pyodide():
     pyodide = os.path.join(os.path.dirname(python), "pyodide")
     subprocess.check_call([pyodide, "xbuildenv", "install", PYODIDE_VERSION])
     return pyodide
+
+
+@task()
+def build_frontend():
+    npm("ci")
+    npm("run", "build")
 
 
 @task()
