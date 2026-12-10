@@ -133,6 +133,7 @@ def dashboard(
         stderr=subprocess.PIPE,
         start_new_session=True,
         text=True,
+        encoding="utf-8",
         # line buffered
         bufsize=1,
     )
@@ -332,7 +333,7 @@ def write_test_code(path: Path, db_dir, code: str) -> None:
             settings.register_profile("testing", settings(database=DirectoryBasedExampleDatabase("{db_dir}")))
             settings.load_profile("testing")
             """) + "\n\n" + inspect.cleandoc(code)
-    path.write_text(code)
+    path.write_text(code, encoding="utf-8")
 
 
 def setup_test_code(tmp_path, code):
@@ -369,7 +370,7 @@ def collect(code: str) -> CollectionResult:
             from hypothesis.database import InMemoryExampleDatabase
             """) + "\n" + inspect.cleandoc(code)
     p = Path(tempfile.mkstemp(prefix="test_", suffix=".py")[1])
-    p.write_text(code)
+    p.write_text(code, encoding="utf-8")
     result = collect_tests([str(p)])
     p.unlink()
     return result

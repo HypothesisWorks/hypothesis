@@ -421,7 +421,7 @@ class FuzzTarget:
                 else nullcontext()
             ),
             # silence stdout from tests
-            open(os.devnull, "w") as null,
+            open(os.devnull, "w", encoding="utf-8") as null,
             redirect_stdout(null),
         ):
             try:
@@ -836,6 +836,7 @@ def _git_head(*, in_directory: Path | None = None) -> str | None:
             ["git", "rev-parse", "HEAD"],
             timeout=10,
             text=True,
+            encoding="utf-8",
             cwd=in_directory,
             # stdout is captured by default; hide stderr too
             stderr=subprocess.PIPE,
@@ -857,7 +858,10 @@ def worker_identity(*, in_directory: Path | None = None) -> WorkerIdentity:
     precision here, because the code under test is likely to be changing too.
     """
     container_id = None
-    with contextlib.suppress(Exception), open("/proc/self/cgroup") as f:
+    with (
+        contextlib.suppress(Exception),
+        open("/proc/self/cgroup", encoding="utf-8") as f,
+    ):
         for line in f:
             if "kubepods" in line:
                 container_id = line.split("/")[-1].strip()

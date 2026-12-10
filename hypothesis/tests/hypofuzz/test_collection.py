@@ -231,7 +231,7 @@ def test_evaluates_only_closest_skipif(tmp_path):
     code = f"""
     @pytest.mark.skipif(
         \"\"\"(
-            (f := open('{file_2}', 'w')) and
+            (f := open('{file_2}', 'w', encoding='utf-8')) and
             os.write(f.fileno(), b'0') and
             f.close()
         ) or True\"\"\",
@@ -239,7 +239,7 @@ def test_evaluates_only_closest_skipif(tmp_path):
     )
     @pytest.mark.skipif(
         \"\"\"(
-            (f := open('{file_1}', 'w')) and
+            (f := open('{file_1}', 'w', encoding='utf-8')) and
             os.write(f.fileno(), b'0') and
             f.close()
         ) or True\"\"\",

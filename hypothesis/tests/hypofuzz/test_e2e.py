@@ -68,6 +68,7 @@ def test_raises_without_debug_ranges(tmp_path):
         env=os.environ | {"PYTHONNODEBUGRANGES": "1"},
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=10,
         check=False,
     )
@@ -97,6 +98,7 @@ def test_can_detect_in_hypofuzz_run(tmp_path):
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=10,
         check=False,
     )

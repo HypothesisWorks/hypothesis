@@ -54,7 +54,7 @@ def test_patches(tmp_path):
         assert observation is not None
 
         namespace = {}
-        code = (test_dir / "test_a.py").read_text()
+        code = (test_dir / "test_a.py").read_text(encoding="utf-8")
         exec(code, namespace)
         test_function = namespace["test"]
         test_function.__code__ = test_function.__code__.replace(

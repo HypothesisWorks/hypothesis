@@ -14,8 +14,8 @@ from pathlib import Path
 
 def test_cli_output():
     expected = subprocess.check_output(
-        ["hypothesis", "fuzz", "--help"], text=True
+        ["hypothesis", "fuzz", "--help"], text=True, encoding="utf-8"
     ).strip()
     p = Path(__file__).parents[2] / "docs" / "hypofuzz" / "cli_output_fuzz.txt"
     header = "$ hypothesis fuzz --help\n"
-    assert p.read_text().strip() == header + expected
+    assert p.read_text(encoding="utf-8").strip() == header + expected
