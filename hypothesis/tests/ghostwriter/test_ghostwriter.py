@@ -249,7 +249,7 @@ def test_annotated_bounds_include_all_imports(
 ):
     # Regression test for issue #4881: bounds become `.filter(partial(le/ge, bound))`
     # and, when annotate=True, Annotated metadata; every name used must be imported.
-    at = pytest.importorskip("annotated_types")
+    pytest.importorskip("annotated_types")
     # Unique per parameter combination: a cached module of the same name
     # would otherwise shadow this one when tests run in the same process.
     module_name = f"ghostwriter_bounds_{typ.__name__}_{type(lower).__name__}_{annotate}"
