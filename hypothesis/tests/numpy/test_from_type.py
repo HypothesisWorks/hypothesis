@@ -16,7 +16,13 @@ import pytest
 
 from hypothesis import given, strategies as st
 from hypothesis.errors import SmallSearchSpaceWarning
-from hypothesis.extra.numpy import ArrayLike, NDArray, _NestedSequence, _SupportsArray
+from hypothesis.extra.numpy import (
+    ArrayLike,
+    NDArray,
+    _NestedSequence,
+    _SupportsArray,
+    arrays,
+)
 
 from .test_from_dtype import STANDARD_TYPES
 from tests.common.debug import assert_simple_property, find_any
@@ -114,10 +120,44 @@ def test_resolves_specified_NDArray_type(typ):
 
 
 @pytest.mark.skipif(NDArray is None, **needs_np_typing)
-def test_resolves_NDArray_with_dtype_union():
-    strat = st.from_type(NDArray[np.float64 | np.complex128])
+@pytest.mark.parametrize(
+    "union_dtype",
+    [
+        np.float64 | np.complex128,
+        typing.Union[np.float64, np.complex128],  # noqa: UP007
+    ],
+)
+def test_resolves_NDArray_with_dtype_union(union_dtype):
+    strat = st.from_type(NDArray[union_dtype])
     find_any(strat, lambda arr: arr.dtype == np.dtype("float64"))
     find_any(strat, lambda arr: arr.dtype == np.dtype("complex128"))
+
+    direct = arrays(union_dtype, (2, 2))
+    find_any(direct, lambda arr: arr.dtype == np.dtype("float64"))
+    find_any(direct, lambda arr: arr.dtype == np.dtype("complex128"))
+
+    generic_ndarray = st.from_type(np.ndarray[typing.Any, np.dtype[union_dtype]])
+    find_any(generic_ndarray, lambda arr: arr.dtype == np.dtype("float64"))
+    find_any(generic_ndarray, lambda arr: arr.dtype == np.dtype("complex128"))
+
+
+@pytest.mark.skipif(NDArray is None, **needs_np_typing)
+@pytest.mark.parametrize(
+    ("union_dtype", "expected_types"),
+    [
+        (np.str_ | np.int32, (np.str_, np.int32)),
+        (typing.Union[np.bytes_, np.int32], (np.bytes_, np.int32)),  # noqa: UP007
+        (np.object_ | np.int32, (np.object_, np.int32)),
+    ],
+)
+def test_resolves_NDArray_with_non_numeric_dtype_union(union_dtype, expected_types):
+    strat = st.from_type(NDArray[union_dtype])
+    assert_simple_property(
+        strat,
+        lambda arr: isinstance(arr, np.ndarray) and arr.dtype.type in expected_types,
+    )
+    for expected in expected_types:
+        find_any(strat, lambda arr, expected=expected: arr.dtype.type == expected)
 
 
 @pytest.mark.skipif(ArrayLike is None, **needs_np_typing)

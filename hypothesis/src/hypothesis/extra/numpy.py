@@ -10,7 +10,6 @@
 
 import importlib
 import math
-import types
 from collections.abc import Mapping, Sequence
 from typing import (
     TYPE_CHECKING,
@@ -58,6 +57,7 @@ from hypothesis.strategies._internal.strategies import (
     T,
     check_strategy,
 )
+from hypothesis.strategies._internal.types import is_a_union
 from hypothesis.strategies._internal.utils import defines_strategy
 from hypothesis.utils.deprecation import note_deprecation
 
@@ -558,8 +558,11 @@ def arrays(
     """
     # Our dtype argument might be a union, e.g. `np.float64 | np.complex64`; we handle
     # that by turning it into a strategy up-front.
-    if type(dtype) in (getattr(types, "UnionType", object()), Union):
-        dtype = st.one_of(*(from_dtype(np.dtype(d)) for d in dtype.__args__))  # type: ignore
+    if is_a_union(dtype):
+        args = get_args(dtype)
+        for d in args:
+            _reject_dtype_class(d)
+        dtype = st.sampled_from([np.dtype(d) for d in args])
 
     # We support passing strategies as arguments for convenience, or at least
     # for legacy reasons, but don't want to pay the perf cost of a composite
@@ -1339,7 +1342,7 @@ def integer_array_indices(
 
 def _unpack_dtype(dtype):
     dtype_args = getattr(dtype, "__args__", ())
-    if dtype_args and type(dtype) not in (getattr(types, "UnionType", object()), Union):
+    if dtype_args and not is_a_union(dtype):
         assert len(dtype_args) == 1
         if isinstance(dtype_args[0], TypeVar):
             # numpy.dtype[+ScalarType]
@@ -1363,7 +1366,7 @@ def _dtype_from_args(args):
 
     if dtype is Any:
         return scalar_dtypes()
-    elif type(dtype) in (getattr(types, "UnionType", object()), Union):
+    elif is_a_union(dtype):
         return dtype
     return np.dtype(dtype)
 
