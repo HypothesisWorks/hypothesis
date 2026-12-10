@@ -18,6 +18,16 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.170.38:
+
+---------------------
+6.170.38 - 2026-12-10
+---------------------
+
+This patch refactors :ref:`observability <observability>` internals, in
+preparation for stabilizing observability (:issue:`4387`). There is no
+user-visible change.
+
 .. _v6.170.37:
 
 ---------------------

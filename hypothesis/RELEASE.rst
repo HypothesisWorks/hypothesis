@@ -7,7 +7,3 @@ attribute lookups on it eventually raised :exc:`RecursionError`
 (:issue:`5020`).
 
 Thanks to Vikash Gopalak for this fix!
-
-This patch refactors :ref:`observability <observability>` internals, in
-preparation for stabilizing observability (:issue:`4387`). There is no
-user-visible change.
