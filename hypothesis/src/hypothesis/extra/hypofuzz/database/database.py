@@ -510,14 +510,14 @@ ALL_ENTRIES: list[type[DatabaseEntry]] = [
 
 
 class HypofuzzEncoder(json.JSONEncoder):
-    def default(self, obj: object) -> object:
-        if is_dataclass(obj) and not isinstance(obj, type):
-            return dataclasses.asdict(obj)
-        if isinstance(obj, SortedList):
-            return list(obj)
-        if isinstance(obj, Enum):
-            return obj.value
-        return super().default(obj)
+    def default(self, o: object) -> object:
+        if is_dataclass(o) and not isinstance(o, type):
+            return dataclasses.asdict(o)
+        if isinstance(o, SortedList):
+            return list(o)
+        if isinstance(o, Enum):
+            return o.value
+        return super().default(o)
 
 
 @dataclass(frozen=True, slots=False)

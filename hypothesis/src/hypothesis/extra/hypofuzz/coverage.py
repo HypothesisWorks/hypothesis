@@ -214,7 +214,7 @@ class CoverageCollector:
 
         return self
 
-    def __exit__(self, _type: Exception, _value: object, _traceback: object) -> None:
+    def __exit__(self, *args: object) -> None:
         if sys.version_info[:2] < (3, 12):
             sys.settrace(self.prev_trace)
             return
