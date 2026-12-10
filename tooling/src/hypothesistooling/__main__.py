@@ -683,6 +683,20 @@ def update_gha_pins():
         )
 
 
+FRONTEND = Path(HYPOTHESIS, "frontend")
+
+
+def npm(*args):
+    subprocess.check_call(["npm", *args], cwd=FRONTEND)
+
+
+def update_frontend_dependencies():
+    subprocess.check_call(
+        ["npx", "--yes", "npm-check-updates", "--upgrade"], cwd=FRONTEND
+    )
+    npm("install")
+
+
 def update_uv():
     subprocess.run(["uv", "self", "update"], check=True)
 
@@ -742,6 +756,7 @@ def upgrade_requirements():
     update_pyodide_versions()
     update_django_versions()
     update_gha_pins()
+    update_frontend_dependencies()
     # Reformat every file, not just changed ones: upgrading the formatters in
     # tools.txt can change how they format files we didn't otherwise touch, and
     # we want those changes in this PR rather than leaking into a later one.
@@ -987,6 +1002,14 @@ def setup_pyodide():
     pyodide = os.path.join(os.path.dirname(python), "pyodide")
     subprocess.check_call([pyodide, "xbuildenv", "install", PYODIDE_VERSION])
     return pyodide
+
+
+@task()
+def check_frontend():
+    npm("ci")
+    npm("run", "format:check")
+    npm("run", "test")
+    npm("run", "build")
 
 
 @task()
