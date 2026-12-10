@@ -25,6 +25,7 @@ import unittest
 import unittest.mock
 from collections.abc import KeysView, Sequence, Sized, ValuesView
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from textwrap import dedent
 from types import FunctionType, ModuleType
@@ -231,6 +232,57 @@ def test_fuzz_annotated_metadata_instance_includes_imports():
     source_code = ghostwriter.fuzz(annotated_with_instance)
     assert "test_ghostwriter.Bound(gt=0)" in source_code
     get_test_function(source_code)
+
+
+@pytest.mark.parametrize(
+    "typ, lower, upper",
+    [
+        (int, 1, 12),
+        (int, Fraction(1, 2), Fraction(9, 2)),
+        (float, 0.5, 9.5),
+        (Decimal, Decimal("0.5"), Decimal("9.5")),
+    ],
+)
+@pytest.mark.parametrize("annotate", [True, False])
+def test_annotated_bounds_include_all_imports(
+    tmp_path, monkeypatch, typ, lower, upper, annotate
+):
+    # Regression test for issue #4881: bounds become `.filter(partial(le/ge, bound))`
+    # and, when annotate=True, Annotated metadata; every name used must be imported.
+    at = pytest.importorskip("annotated_types")
+    # Unique per parameter combination: a cached module of the same name
+    # would otherwise shadow this one when tests run in the same process.
+    module_name = f"ghostwriter_bounds_{typ.__name__}_{type(lower).__name__}_{annotate}"
+    (tmp_path / f"{module_name}.py").write_text(
+        dedent(f"""\
+            from decimal import Decimal
+            from fractions import Fraction
+            from typing import Annotated
+            from annotated_types import Ge, Le
+
+            def first(x: Annotated[{typ.__name__}, Ge({lower!r}), Le({upper!r})]) -> {typ.__name__}:
+                return x
+
+            def second(x: Annotated[{typ.__name__}, Ge({lower!r}), Le({upper!r})]) -> {typ.__name__}:
+                return x
+            """),
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    module = __import__(module_name)
+    source_code = ghostwriter.equivalent(module.first, module.second, annotate=annotate)
+    assert "import functools" in source_code
+    assert "from operator import ge, le" in source_code
+    if annotate:
+        assert "annotated_types.Ge" in source_code
+        assert "annotated_types.Le" in source_code
+    if isinstance(lower, Fraction):
+        assert "from fractions import Fraction" in source_code
+    if isinstance(lower, Decimal):
+        assert "from decimal import Decimal" in source_code
+    # exec only: the generated property itself need not pass (e.g. float rounding
+    # in the issue's dice example), but it must be importable without NameError.
+    exec(source_code, {})
 
 
 def test_binary_op_with_numpy_arrays_includes_imports():
@@ -480,10 +532,24 @@ def test_unrepr_identity_elem():
             {("enum", "Enum"), ("decimal", "Decimal"), ("re", "compile")},
         ),
         # a functools.partial filter, as annotated-types bounds give, needs functools
-        # and the imports of the wrapped function and its arguments
+        # and the imports of the wrapped function and its arguments, including
+        # non-scalar argument types such as Fraction and Decimal bounds (#4881)
         (
             builds(Decimal).filter(functools.partial(operator.lt, 0)),
             {("decimal", "Decimal"), "functools", ("operator", "lt")},
+        ),
+        (
+            builds(Decimal).filter(functools.partial(operator.le, Fraction(1, 2))),
+            {
+                ("decimal", "Decimal"),
+                "functools",
+                ("operator", "le"),
+                ("fractions", "Fraction"),
+            },
+        ),
+        (
+            builds(Decimal).filter(functools.partial(operator.le, Decimal("0.5"))),
+            {("decimal", "Decimal"), "functools", ("operator", "le")},
         ),
         # including on a lazy strategy, whose repr keeps a filter that unwrapping
         # folds into the bounds of floats()

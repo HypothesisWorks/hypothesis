@@ -617,7 +617,17 @@ def _imports_for_object(obj):
                 return {(obj.__module__, obj.__name__)}
             with contextlib.suppress(Exception):
                 return set().union(*map(_imports_for_object, obj.__args__))
-        if (not callable(obj)) or obj.__name__ == "<lambda>":
+        if not callable(obj):
+            # Non-callable arguments whose repr names their class, e.g. the
+            # Fraction(1, 2) or Decimal('0.5') bounds of a partial() filter
+            # from an Annotated type (#4881), need that class imported.
+            # Builtin scalars (int, float, str, ...) are written literally.
+            cls = type(obj)
+            if cls.__module__ == "builtins":
+                return set()
+            name = _get_qualname(cls).split(".")[0]
+            return {(_get_module(cls), name)}
+        if obj.__name__ == "<lambda>":
             return set()
         name = _get_qualname(obj).split(".")[0]
         return {(_get_module(obj), name)}
