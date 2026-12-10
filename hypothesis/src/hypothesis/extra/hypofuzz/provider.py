@@ -127,7 +127,10 @@ class State:
     # stability=None
     rolling_observation_stability: bool
 
-    choice_index: int = 0
+    data: ConjectureData
+    # how many nodes were in data before this test case started
+    nodes_start: int
+
     branches: frozenset[Branch] | None = None
     observation: Observation | None = None
     extra_queue_data: Any | None = None
@@ -514,9 +517,12 @@ class HypofuzzProvider(PrimitiveProvider):
             or self.elapsed_time < 1
         )
         start = time.perf_counter()
+        data = self._cd or current_build_context().data
 
         self._state = State(
             choices=choices,
+            data=data,
+            nodes_start=len(data.nodes),
             priority=priority,
             start_time=start,
             extra_queue_data=extra_queue_data,
@@ -814,11 +820,14 @@ class HypofuzzProvider(PrimitiveProvider):
         self, choice_type: ChoiceTypeT, constraints: ChoiceConstraintsT
     ) -> ChoiceT:
         assert self._state is not None
-        if self._state.choice_index >= len(self._state.choices):
+        # Choice sequences include forced choices, which Hypothesis never asks
+        # us for, so our position is its count of choices rather than ours.
+        index = len(self._state.data.nodes) - self._state.nodes_start
+        if index >= len(self._state.choices):
             # past our prefix. draw a random choice
             return self._fresh_choice(choice_type, constraints)
 
-        choice = self._state.choices[self._state.choice_index]
+        choice = self._state.choices[index]
         popped_choice_type = {
             int: "integer",
             float: "float",
@@ -832,7 +841,6 @@ class HypofuzzProvider(PrimitiveProvider):
             # misalignment. draw a random choice
             choice = self._fresh_choice(choice_type, constraints)
 
-        self._state.choice_index += 1
         return choice
 
     def draw_boolean(
