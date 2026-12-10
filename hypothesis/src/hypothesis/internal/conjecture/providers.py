@@ -632,7 +632,7 @@ class PrimitiveProvider(abc.ABC):
 
         This is used to e.g. warm-start :pypi:`hypothesis-crosshair` with a corpus
         of high-code-coverage inputs discovered by
-        `HypoFuzz <https://hypofuzz.com/>`_.
+        :doc:`HypoFuzz </hypofuzz/index>`.
         """
         return None
 

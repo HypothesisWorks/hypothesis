@@ -1,7 +1,7 @@
 Command-line interface
 ======================
 
-The ``hypothesis fuzz`` command is the main entrypoint to HypoFuzz. Installing HypoFuzz automatically adds the ``fuzz`` sub-command to the existing :ref:`Hypothesis CLI <hypothesis:hypothesis-cli>`.
+The ``hypothesis fuzz`` command is the main entrypoint to HypoFuzz, and is a sub-command of the :ref:`Hypothesis CLI <hypothesis-cli>`.
 
 ``hypothesis fuzz``
 -------------------

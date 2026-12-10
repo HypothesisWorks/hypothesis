@@ -109,7 +109,7 @@ coverage.py
 HypoFuzz
 ~~~~~~~~
 
-`HypoFuzz <https://hypofuzz.com/>`_ is built on top of Hypothesis and has native support for it. See also the ``hypofuzz`` |alternative backend|.
+:doc:`HypoFuzz </hypofuzz/index>` is built on top of Hypothesis and has native support for it. See also the ``hypofuzz`` |alternative backend|.
 
 Optional packages
 -----------------

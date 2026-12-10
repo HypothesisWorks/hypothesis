@@ -3,7 +3,7 @@ HypoFuzz database
 
 The HypoFuzz database stores all the persistent information necessary for fuzzing, including the covering corpus of inputs, any failures found, and progress of behaviors discovered over time.
 
-The HypoFuzz database is a standard :ref:`Hypothesis database <hypothesis:database>`.
+The HypoFuzz database is a standard :ref:`Hypothesis database <database>`.
 
 Configure which database HypoFuzz uses
 --------------------------------------
@@ -11,7 +11,7 @@ Configure which database HypoFuzz uses
 HypoFuzz determines which database to use as follows:
 
 * Run a pytest test collection step.
-* Then, use the :obj:`.database <hypothesis:hypothesis.settings.database>` attribute of the current :obj:`settings profile <hypothesis:hypothesis.settings>`.
+* Then, use the :obj:`.database <hypothesis.settings.database>` attribute of the current :obj:`settings profile <hypothesis.settings>`.
 
 To configure which database HypoFuzz uses, register and load a Hypothesis settings profile with the desired database. So for instance, to tell HypoFuzz to use a redis database, place the following in any module loaded during pytest's test collection:
 
@@ -40,11 +40,11 @@ When HypoFuzz finds a failure, it writes it to the standard location in the Hypo
 Writing your own database
 -------------------------
 
-The HypoFuzz database is a standard :ref:`hypothesis database <hypothesis:database>`, which is a simple key-value store that maps bytestrings to lists of bytestrings. Writing your own database requires implementing only the ``.fetch(key: bytes)``, ``.save(key: bytes, value: bytes)``, and ``.delete(key: bytes, value: bytes)`` methods. See the Hypothesis :doc:`hypothesis:how-to/custom-database` how-to for more details.
+The HypoFuzz database is a standard :ref:`hypothesis database <database>`, which is a simple key-value store that maps bytestrings to lists of bytestrings. Writing your own database requires implementing only the ``.fetch(key: bytes)``, ``.save(key: bytes, value: bytes)``, and ``.delete(key: bytes, value: bytes)`` methods. See the Hypothesis :doc:`/how-to/custom-database` how-to for more details.
 
 .. note::
 
-    We've already sketched designs for Hypothesis databases backed by S3, DynamoDB, and other cloud storage solutions. If something in this space would be useful for you, please `get in touch <mailto:sales@hypofuzz.com?subject=HypoFuzz%20database%20support>`__ and we can bump it up our todo list!
+    We've already sketched designs for Hypothesis databases backed by S3, DynamoDB, and other cloud storage solutions. If something in this space would be useful for you, please `open an issue <https://github.com/HypothesisWorks/hypothesis/issues>`__ and we can bump it up our todo list!
 
 Once you've written your own database, you can tell HypoFuzz to use it like any other database:
 

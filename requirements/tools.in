@@ -26,6 +26,7 @@ sphinx-codeautolink
 sphinx-jsonschema
 furo
 sphinx-selective-exclude
+sphinxcontrib-bibtex
 tox
 tox-uv
 twine

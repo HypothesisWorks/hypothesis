@@ -74,7 +74,7 @@ LibFuzzer
 
 `LibFuzzer <https://llvm.org/docs/LibFuzzer.html>`__ targets functions, rather than
 whole binaries, and typically runs in-process.
-:hydocs:`Hypothesis' .fuzz_one_input <details.html#use-with-external-fuzzers>`
+:doc:`Hypothesis' .fuzz_one_input </how-to/external-fuzzers>`
 function is directly inspired by the ``LLVMFuzzOneInput`` entry point, though
 Hypothesis tests have much more sophisticated support for `structured fuzzing
 <https://github.com/google/fuzzing/blob/master/docs/structure-aware-fuzzing.md>`__.
@@ -121,7 +121,7 @@ The IR layer has also proven invaluable as a clean and universal interface
 to support other techniques such as targeted property-based testing
 :cite:`TargetedPBT` - we get to automate (:cite:`AutomatingTargetedPBT`)
 the setup for free, and support multi-dimensional optimisation into the
-bargain.  See :func:`hypothesis:hypothesis.target` for details.
+bargain.  See :func:`hypothesis.target` for details.
 
 
 'Fuzzer taming' with test-case reduction
@@ -183,7 +183,7 @@ recent tools have attempted to build on top of this to provide both `fuzzing
 user-facing API.
 
 Hypothesis supports symbolic execution via the :pypi:`hypothesis-crosshair`
-:ref:`alternative backend <hypothesis:alternative-backends>`, and we plan to incorporate
+:ref:`alternative backend <alternative-backends>`, and we plan to incorporate
 this into HypoFuzz with an ensemble-style approach.
 
 (C / C++) TrailofBits' DeepState, Google's ``fuzztest``
@@ -389,7 +389,7 @@ Reducing (:cite:`DeltaDebugging` or ``afl-tmin``) and normalising
 to assist in debugging, and supported - often called *shrinking* - by all good
 property-based testing tools.  HypoFuzz uses Hypothesis' world-class test case
 reduction to calculate the minimal example for each feature of interest - covered
-branch, high score from :func:`hypothesis:hypothesis.target`, etc. - and uses
+branch, high score from :func:`hypothesis.target`, etc. - and uses
 this as a basis for further fuzzing as well as reporting failing examples.
 
 We are unaware of previous work which uses this approach or evaluates it in
@@ -436,8 +436,8 @@ Virtual branches with IJON
 `IJON <https://github.com/RUB-SysSec/ijon>`__ :cite:`IJON` adds custom feedback to
 AFL.  The ``IJON_SET`` macro adds a 'virtual branch' based on the value passed, so
 that at least one input exhibiting whatever custom behaviour will be retained in
-the seed pool (HypoFuzz implements this with the :func:`hypothesis:hypothesis.event`
-function).  The ``IJON_MAX`` macro is equivalent to :func:`hypothesis:hypothesis.target`,
+the seed pool (HypoFuzz implements this with the :func:`hypothesis.event`
+function).  The ``IJON_MAX`` macro is equivalent to :func:`hypothesis.target`,
 similar to FuzzFactory above.
 
 IJON is particularly notable for winning 29 out of 32 *Super Mario Bros* levels,
@@ -574,7 +574,7 @@ HypoFuzz 'tactics' but not for runtime adaptation.
 It's less clear how to leverage this for HypoFuzz, since there aren't many other
 fuzzers targeting Hypothesis tests.  You could use :pypi:`python-afl`,
 :pypi:`pythonfuzz`, or `python-hfuzz <https://github.com/thebabush/python-hfuzz>`__
-on Hypothesis' :hydocs:`.fuzz_one_input <details.html#use-with-external-fuzzers>` hook
+on Hypothesis' :doc:`.fuzz_one_input </how-to/external-fuzzers>` hook
 if you were careful enough about the database location; we intend to evaluate this
 approach but don't expect an advantage from adding structure-naive fuzzers.
 
@@ -600,7 +600,7 @@ Inputs synthesised by symbolic or concolic approaches could provide the initial
 seed pool for a classic mutational fuzzer, and provide a way to 'get unstuck'
 on conditions which are hard to satisfy by chance.
 Hypothesis supports symbolic execution via the :pypi:`hypothesis-crosshair`
-:ref:`alternative backend <hypothesis:alternative-backends>`, and we plan to incorporate
+:ref:`alternative backend <alternative-backends>`, and we plan to incorporate
 this into HypoFuzz with an ensemble-style approach.
 
 

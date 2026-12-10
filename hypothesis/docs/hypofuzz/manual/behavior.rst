@@ -9,7 +9,7 @@ part of the control-flow graph, we treat inputs which produce a new event the sa
 as inputs which execute a new branch.
 
 You can take advantage of this by using :func:`hypothesis.event` to guide HypoFuzz towards
-interesting parts of your code. This might include categories of behavior, boundary conditions, etc; particularly those which are not already represented by a branch in your code. HypoFuzz will direct its fuzzing efforts towards these areas. (And as a bonus, you'll get :ref:`summary statistics <hypothesis:statistics>` about the events when running Hypothesis!)
+interesting parts of your code. This might include categories of behavior, boundary conditions, etc; particularly those which are not already represented by a branch in your code. HypoFuzz will direct its fuzzing efforts towards these areas. (And as a bonus, you'll get :ref:`summary statistics <statistics>` about the events when running Hypothesis!)
 
 For example, if you are testing a url parser, you might consider strings with multiple domains to be a particularly interesting case. You can give HypoFuzz a virtual branch in this case with :func:`hypothesis.event`:
 

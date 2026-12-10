@@ -21,8 +21,7 @@ a whole test suite at a time.
 HypoFuzz dashboard
 ------------------
 
-The HypoFuzz dashboard - `online demo here <../../example-dashboard/>`__ - shows
-the current state of the fuzzing campaign overall, with a sub-page for each test
+The HypoFuzz dashboard shows the current state of the fuzzing campaign overall, with a sub-page for each test
 to show more information.
 
 
@@ -59,8 +58,8 @@ We exploit Hypothesis' world-class test-case reduction logic ("shrinking") to
 maintain a seed pool of minimal covering examples for each branch - or other
 reason to retain a seed.
 
-Those other reasons include user-defined labels via :func:`hypothesis:hypothesis.event`,
-real-valued metrics with :func:`hypothesis:hypothesis.target`,
+Those other reasons include user-defined labels via :func:`hypothesis.event`,
+real-valued metrics with :func:`hypothesis.target`,
 and more to come.
 
 

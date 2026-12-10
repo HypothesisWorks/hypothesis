@@ -1,4 +1,4 @@
 API Reference
 =============
 
-.. autofunction:: hypofuzz.detection.in_hypofuzz_run
+.. autofunction:: hypothesis.extra.hypofuzz.in_hypofuzz_run

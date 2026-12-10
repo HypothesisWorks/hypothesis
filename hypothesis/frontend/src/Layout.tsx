@@ -105,7 +105,10 @@ export function Layout() {
           </SidebarLink>
 
           <div className="sidebar__separator"></div>
-          <a href="https://hypofuzz.com/docs/" className="sidebar__link__text">
+          <a
+            href="https://hypothesis.readthedocs.io/en/latest/hypofuzz/index.html"
+            className="sidebar__link__text"
+          >
             <div className={`sidebar__link`}>
               <span className="sidebar__link__icon">
                 <FontAwesomeIcon icon={faBookOpen} />

@@ -41,6 +41,8 @@ extensions = [
     "sphinx_codeautolink",
     "sphinx_selective_exclude.eager_only",
     "sphinx-jsonschema",
+    # for the HypoFuzz literature review
+    "sphinxcontrib.bibtex",
     # loading this extension overrides the default -b linkcheck behavior with
     # custom url ignore logic. see hypothesis_linkcheck.py for details.
     "hypothesis_linkcheck",
@@ -48,6 +50,8 @@ extensions = [
 ]
 
 templates_path = ["_templates"]
+
+bibtex_bibfiles = ["hypofuzz/literature.bib"]
 
 # config for hypothesis_redirects
 redirects = {
@@ -252,8 +256,7 @@ def setup(app):
 
 
 language = "en"
-# TODO: the HypoFuzz docs have been imported, but not yet integrated.
-exclude_patterns = ["_build", "prolog.rst", "hypofuzz"]
+exclude_patterns = ["_build", "prolog.rst"]
 pygments_style = "sphinx"
 todo_include_todos = False
 
