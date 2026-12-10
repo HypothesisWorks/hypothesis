@@ -544,3 +544,56 @@ def test_async_generator_functions_reject_other_annotations(annotation):
         check_can_generate_examples(
             functions(like=make_gen_like(annotation, is_async=True))
         )
+
+
+def test_functions_with_callable_instance():
+    class Callback:
+        def __call__(self, x: int) -> int:
+            raise AssertionError("Prototype should not be called")
+
+    @given(st.functions(like=Callback(), returns=st.just(67)))
+    def test(f):
+        assert f(1) == 67
+
+    test()
+
+
+def test_callable_instance_infers_return_type():
+    class Callback:
+        def __call__(self, x: int) -> str:
+            raise AssertionError("Prototype should not be called")
+
+    @given(st.functions(like=Callback()))
+    def test(f):
+        assert isinstance(f(1), str)
+
+    test()
+
+
+def test_callable_instance_preserves_signature():
+    import inspect
+
+    class Callback:
+        def __call__(self, x: int, *, flag: bool = False) -> int:
+            raise AssertionError("Prototype should not be called")
+
+    prototype = Callback()
+
+    @given(st.functions(like=prototype, returns=st.just(6767)))
+    def test(f):
+        assert inspect.signature(f) == inspect.signature(prototype)
+        assert f(1, flag=True) == 6767
+
+    test()
+
+
+def test_pure_functions_with_callable_instance():
+    class Callback:
+        def __call__(self, x: int) -> int:
+            raise AssertionError("Prototype should not be called")
+
+    @given(st.functions(like=Callback(), returns=st.integers(), pure=True))
+    def test(f):
+        assert f(1) == f(1)
+
+    test()
