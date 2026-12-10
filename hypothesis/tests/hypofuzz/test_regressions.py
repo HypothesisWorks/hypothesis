@@ -4,6 +4,7 @@ import sys
 import threading
 import time
 
+import hypothesis
 import pytest
 from tests.hypofuzz.common import collect, setup_test_code
 from hypothesis import given, settings, strategies as st
@@ -159,3 +160,29 @@ def test_receives_inputs_from_the_listener_thread():
     while (queued := provider._test_case_choices())[1] is not None:
         received.add(queued[0])
     assert not sent - received
+
+
+def test_buckets_labelled_targets():
+    @given(st.integers(1024, 2047))
+    def test(n):
+        hypothesis.target(n, label="size")
+
+    target = fuzz_target(test)
+    for _ in range(50):
+        target.run_one()
+    assert sum(isinstance(b, str) for b in target.provider.corpus.behavior_counts) == 1
+
+
+def test_retries_in_recursive_strategies_are_not_behaviors():
+    # Hypothesis's event for a retry includes the strategy's repr, and hence n.
+    def trees(n):
+        return st.recursive(st.just(n), st.lists, max_leaves=1)
+
+    @given(st.integers().flatmap(trees))
+    def test(tree):
+        pass
+
+    target = fuzz_target(test)
+    for _ in range(100):
+        target.run_one()
+    assert not any(isinstance(b, str) for b in target.provider.corpus.behavior_counts)

@@ -159,7 +159,9 @@ def bucket_features(features: dict[str, Any]) -> set[str]:
     for k, v in features.items():
         if k.startswith(("invalid because", "Retried draw from ")):
             continue
-        if k == "target":
+        if k.endswith(" and had to be retried"):  # from st.recursive
+            continue
+        if k == "target" or k.startswith("target:"):
             v = bucket_target_value(v)
         bucketed.add(f"event:{k if v == '' else f'{k}:{v}'}")
     return bucketed
