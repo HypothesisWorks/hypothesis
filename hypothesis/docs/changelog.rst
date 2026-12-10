@@ -18,6 +18,17 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.170.41:
+
+---------------------
+6.170.41 - 2026-12-10
+---------------------
+
+This patch fixes a bug where tests could generate different examples on each run
+under the :obj:`~hypothesis.settings.derandomize` setting, if they constructed
+strategies while running - for example calling :func:`~hypothesis.strategies.sampled_from`
+on objects created during the test (:issue:`4958`).
+
 .. _v6.170.40:
 
 ---------------------
