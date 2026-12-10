@@ -93,7 +93,11 @@ stdlib_path = Path(os.__file__).parent
 
 
 def is_stdlib_file(fname: str) -> bool:
-    return fname.startswith(str(stdlib_path))
+    # Outside of a virtualenv, site-packages is inside the stdlib's directory.
+    path = Path(fname)
+    return path.is_relative_to(stdlib_path) and not path.is_relative_to(
+        stdlib_path / "site-packages"
+    )
 
 
 def is_generated_file(fname: str) -> bool:

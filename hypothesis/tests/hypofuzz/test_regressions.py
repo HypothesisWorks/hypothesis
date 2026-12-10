@@ -1,8 +1,11 @@
+import os
+
 import pytest
 from hypothesis import given, settings, strategies as st
 from hypothesis.database import InMemoryExampleDatabase
 from hypothesis.stateful import RuleBasedStateMachine, get_state_machine_test, rule
 
+from hypothesis.extra.hypofuzz import coverage
 from hypothesis.extra.hypofuzz.database import (
     HypofuzzDatabase,
 )
@@ -46,3 +49,8 @@ def test_replays_sequences_with_forced_choices(test):
     for _ in range(20):
         choices = run(target)
         assert run(target, choices) == choices
+
+
+def test_traces_packages_installed_outside_a_virtualenv():
+    assert coverage.should_trace(str(coverage.stdlib_path / "site-packages" / "a.py"))
+    assert not coverage.should_trace(os.__file__)
