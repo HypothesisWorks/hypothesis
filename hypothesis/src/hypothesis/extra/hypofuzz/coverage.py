@@ -13,6 +13,9 @@
 import os
 import sys
 import types
+import weakref
+from collections import defaultdict
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -45,7 +48,10 @@ class Location(NamedTuple):
     column: int | None
 
 
-class Branch(NamedTuple):
+# Branch.make interns branches, so they can be hashed and compared by identity.
+# Hashing nested tuples would otherwise dominate the cost of tracing.
+@dataclass(frozen=True, eq=False, slots=True)
+class Branch:
     start: Location
     end: Location
 
@@ -58,11 +64,12 @@ class Branch(NamedTuple):
         try:
             return _BRANCH_CACHE[start_file, end_file][start_key][end_key]
         except KeyError:
-            branch = Branch(start, end)
-            _BRANCH_CACHE.setdefault((start_file, end_file), {}).setdefault(
-                start_key, {}
-            )[end_key] = branch
-            return branch
+            # setdefault, so that racing threads all get the same instance.
+            return (
+                _BRANCH_CACHE.setdefault((start_file, end_file), {})
+                .setdefault(start_key, {})
+                .setdefault(end_key, Branch(start, end))
+            )
 
     def __str__(self) -> str:
         location1 = f"{self.start[1]}:{self.start[2]}"
@@ -124,6 +131,57 @@ def should_trace(fname: str) -> bool:
     )
 
 
+# id(code): {source_offset: {dest_offset: branch}}. Code objects are slow to hash.
+_BRANCHES_BY_OFFSET: dict[int, dict[int, dict[int, Branch]]] = {}
+
+
+def _resolve_branch(
+    code: types.CodeType, source_offset: int, dest_offset: int
+) -> Branch | None:
+    """Find and cache the branch between two offsets, or None if we don't trace it."""
+    if not should_trace(code.co_filename):
+        return None
+
+    # I *think* that all bytecode offsets are multiples of 2 nowadays, though
+    # I'm not sure when this changed. 3.6 moved to 16bit (2 byte) "wordcode",
+    # https://docs.python.org/3/whatsnew/3.6.html (grep for wordcode), but
+    # this comment implies 3.10 instead, though that may be specific to
+    # co_positions:
+    # https://github.com/python/cpython/blob/281fc338fdf57ef119e213bf1b2c7722
+    # 61c359c1/Lib/inspect.py#L1555-L1560
+    #
+    # Either way, we're on 3.12+ if this function gets called.
+    assert source_offset % 2 == 0
+    assert dest_offset % 2 == 0
+    positions = list(code.co_positions())  # new in 3.11
+    s_start_line, _s_end_line, s_start_column, _s_end_column = positions[
+        source_offset // 2
+    ]
+    d_start_line, _d_end_line, d_start_column, _d_end_column = positions[
+        dest_offset // 2
+    ]
+    # if anything is None, skip this branch. This can happen for various reasons.
+    # Most notably with -X no_debug_ranges, in which case we will get *zero*
+    # position information.
+    if (
+        s_start_line is None
+        or d_start_line is None
+        or s_start_column is None
+        or d_start_column is None
+    ):
+        return None
+
+    source = Location(code.co_filename, s_start_line, s_start_column)
+    dest = Location(code.co_filename, d_start_line, d_start_column)
+    branch = Branch.make(source, dest)
+
+    if id(code) not in _BRANCHES_BY_OFFSET:
+        _BRANCHES_BY_OFFSET[id(code)] = defaultdict(dict)
+        weakref.finalize(code, _BRANCHES_BY_OFFSET.pop, id(code), None)
+    _BRANCHES_BY_OFFSET[id(code)][source_offset][dest_offset] = branch
+    return branch
+
+
 # use 3.12's sys.monitoring where possible, and sys.settrace otherwise.
 class CoverageCollector:
     """Collect coverage data as a context manager.
@@ -149,54 +207,25 @@ class CoverageCollector:
         self.last: Location | None = None
 
     def trace_pre_312(self, frame: Any, event: Any, arg: Any) -> Any:
+        fname = frame.f_code.co_filename
+        if not should_trace(fname):
+            return None  # turns off line events for this frame
         if event == "line":
-            fname = frame.f_code.co_filename
-            if should_trace(fname):
-                # we don't get column information pre-3.11 (see co_positions)
-                this = Location(fname, frame.f_lineno, None)
-                if self.last is not None:
-                    self.branches.add(Branch.make(self.last, this))
-                self.last = this
+            this = Location(fname, frame.f_lineno, None)
+            if self.last is not None:
+                self.branches.add(Branch.make(self.last, this))
+            self.last = this
         return self.trace_pre_312
 
     def trace_branch(
         self, code: types.CodeType, source_offset: int, dest_offset: int
     ) -> None:
-        if not should_trace(code.co_filename):
-            return sys.monitoring.DISABLE  # type: ignore
-
-        # I *think* that all bytecode offsets are multiples of 2 nowadays, though
-        # I'm not sure when this changed. 3.6 moved to 16bit (2 byte) "wordcode",
-        # https://docs.python.org/3/whatsnew/3.6.html (grep for wordcode), but
-        # this comment implies 3.10 instead, though that may be specific to
-        # co_positions:
-        # https://github.com/python/cpython/blob/281fc338fdf57ef119e213bf1b2c7722
-        # 61c359c1/Lib/inspect.py#L1555-L1560
-        #
-        # Either way, we're on 3.12+ if this function gets called.
-        assert source_offset % 2 == 0
-        assert dest_offset % 2 == 0
-        positions = list(code.co_positions())  # new in 3.11
-        s_start_line, _s_end_line, s_start_column, _s_end_column = positions[
-            source_offset // 2
-        ]
-        d_start_line, _d_end_line, d_start_column, _d_end_column = positions[
-            dest_offset // 2
-        ]
-        # if anything is None, skip this branch. This can happen for various reasons.
-        # Most notably with -X no_debug_ranges, in which case we will get *zero*
-        # position information.
-        if (
-            s_start_line is None
-            or d_start_line is None
-            or s_start_column is None
-            or d_start_column is None
-        ):
-            return sys.monitoring.DISABLE  # type: ignore
-
-        source = Location(code.co_filename, s_start_line, s_start_column)
-        dest = Location(code.co_filename, d_start_line, d_start_column)
-        self.branches.add(Branch.make(source, dest))
+        try:
+            self.branches.add(_BRANCHES_BY_OFFSET[id(code)][source_offset][dest_offset])
+        except KeyError:
+            if (branch := _resolve_branch(code, source_offset, dest_offset)) is None:
+                return sys.monitoring.DISABLE  # type: ignore
+            self.branches.add(branch)
 
     def __enter__(self) -> "CoverageCollector":
         self.last = None

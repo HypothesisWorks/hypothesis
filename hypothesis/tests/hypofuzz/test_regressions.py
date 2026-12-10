@@ -1,16 +1,24 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
 import multiprocessing
 import os
 import sys
 import threading
 import time
 
-import hypothesis
 import pytest
-from tests.hypofuzz.common import collect, setup_test_code
+
+import hypothesis
 from hypothesis import given, settings, strategies as st
 from hypothesis.database import InMemoryExampleDatabase
-from hypothesis.stateful import RuleBasedStateMachine, get_state_machine_test, rule
-
 from hypothesis.extra.hypofuzz import coverage
 from hypothesis.extra.hypofuzz.database import (
     DatabaseEvent,
@@ -18,8 +26,16 @@ from hypothesis.extra.hypofuzz.database import (
     FailureState,
     HypofuzzDatabase,
 )
-from hypothesis.extra.hypofuzz.hypofuzz import FailedFatally, FuzzTarget, FuzzWorker, FuzzWorkerHub
+from hypothesis.extra.hypofuzz.hypofuzz import (
+    FailedFatally,
+    FuzzTarget,
+    FuzzWorker,
+    FuzzWorkerHub,
+)
 from hypothesis.extra.hypofuzz.provider import QueuePriority, _should_save_timed_report
+from hypothesis.stateful import RuleBasedStateMachine, get_state_machine_test, rule
+
+from tests.hypofuzz.common import collect, setup_test_code
 
 
 def fuzz_target(test):
@@ -191,3 +207,16 @@ def test_retries_in_recursive_strategies_are_not_behaviors():
 def test_timed_reports_slow_down_over_five_minutes():
     assert _should_save_timed_report(20, last_saved_at=12)
     assert not _should_save_timed_report(359, last_saved_at=300)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="needs sys.monitoring")
+def test_branch_cache_does_not_outlive_code():
+    # Successive code objects here are likely to have the same id.
+    for i in range(20):
+        code = compile("if x: x = 2", f"/generated_{i}.py", "exec")
+        with coverage.CoverageCollector() as collector:
+            exec(code, {"x": 1})
+        assert code.co_filename in {b.start.filename for b in collector.branches}
+        key = id(code)
+        del code
+        assert key not in coverage._BRANCHES_BY_OFFSET
