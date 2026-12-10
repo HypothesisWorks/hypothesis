@@ -299,7 +299,7 @@ For example:
 * ``hypothesis fuzz --no-dashboard -n 4`` starts only the fuzz workers, using 4 cores.
 * ``hypothesis fuzz -- -k parse`` starts the dashboard and fuzz workers only for test names with the string ``parse`` in them.
 
-See :doc:`/hypofuzz/manual/collection` for how HypoFuzz chooses which tests to fuzz.
+See :doc:`/hypofuzz/collection` for how HypoFuzz chooses which tests to fuzz.
 
 .. _codemods:
 

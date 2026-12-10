@@ -75,6 +75,13 @@ redirects = {
     "support": "community",
     "healthchecks": "reference/api#hypothesis.HealthCheck",
     "hypofuzz/manual/cli": "reference/integrations#hypothesis-fuzz",
+    "hypofuzz/manual/index": "hypofuzz/index",
+    "hypofuzz/manual/operating": "hypofuzz/operating",
+    "hypofuzz/manual/collection": "hypofuzz/collection",
+    "hypofuzz/manual/database": "hypofuzz/database",
+    "hypofuzz/manual/behavior": "hypofuzz/behavior",
+    "hypofuzz/reference": "reference/api#hypothesis.extra.hypofuzz.in_hypofuzz_run",
+    "hypofuzz/compatibility": "compatibility#hypofuzz",
     # these pages were removed without replacement
     "manifesto": "index",
     "examples": "index",

@@ -30,7 +30,7 @@ The details of configuring this depends on your network topology. For instance, 
 
 .. note::
 
-    See :doc:`/hypofuzz/manual/database` for details on the HypoFuzz database, and how to write your own database class.
+    See :doc:`/hypofuzz/database` for details on the HypoFuzz database, and how to write your own database class.
 
 In the worst case (and if the server is using :class:`~hypothesis.database.DirectoryBasedExampleDatabase`), you can copy the ``.hypothesis`` directory on the server to your local copy of the codebase to reproduce failures.
 
@@ -47,4 +47,4 @@ Additionally, HypoFuzz's adaptive techniques make compute allocation more effici
 
 Unless you're testing interactively or using noticeably cheaper spot instances, we recommend running HypoFuzz at least "over lunch", and more typically "overnight" - restarting every 12 or 24 hours to pick up code changes.
 
-As for the database on a distributed system, we recommend using Redis with :class:`~hypothesis.extra.redis.RedisExampleDatabase`. Alternatively, you can easily write your own database class (see :doc:`/hypofuzz/manual/database`), and contributions of database class implementations to Hypothesis are most welcome as well!
+As for the database on a distributed system, we recommend using Redis with :class:`~hypothesis.extra.redis.RedisExampleDatabase`. Alternatively, you can easily write your own database class (see :doc:`/hypofuzz/database`), and contributions of database class implementations to Hypothesis are most welcome as well!

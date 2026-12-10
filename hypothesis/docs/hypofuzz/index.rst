@@ -5,15 +5,16 @@ HypoFuzz is the fuzzing backend and dashboard for your Hypothesis tests. It find
 
 HypoFuzz is part of Hypothesis, and its dependencies are installed by the ``fuzz`` extra: ``pip install "hypothesis[fuzz]"``.
 
-We recommend starting with the :doc:`quickstart <quickstart>`. For a full reference guide, check out the :doc:`user manual <manual/index>`.
+We recommend starting with the :doc:`quickstart <quickstart>`. See also the reference for the :ref:`hypothesis fuzz <hypothesis-cli-fuzz>` command, and our notes on :ref:`compatibility <hypofuzz-compatibility>`.
 
 .. toctree::
     :maxdepth: 1
 
     quickstart
-    manual/index
-    reference
+    operating
+    collection
+    database
+    behavior
     features
-    compatibility
     literature
     changelog

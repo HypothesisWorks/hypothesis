@@ -1,12 +1,19 @@
 Use Hypothesis with an external fuzzer
 ======================================
 
-Sometimes you might want to point a traditional fuzzer like `python-afl <https://github.com/jwilk/python-afl>`__ or Google's :pypi:`atheris` at your code, to get coverage-guided exploration of native C extensions.  The associated tooling is often much less mature than property-based testing libraries though, so you might want to use Hypothesis strategies to describe your input data, and our world-class shrinking and |observability| tools to wrangle the results.  That's exactly what this how-to guide is about!
+If you already have Hypothesis tests and want to fuzz them, or are targeting pure Python code, you don't need an external fuzzer at all. :doc:`HypoFuzz </hypofuzz/index>` is part of Hypothesis, and runs coverage-guided fuzzing across your whole test suite with no harness to write:
 
-.. note::
+.. code-block:: shell
 
-    If you already have Hypothesis tests and want to fuzz them, or are targeting pure Python code, we strongly recommend the purpose-built :doc:`HypoFuzz </hypofuzz/index>`.
-    This page is about writing traditional 'fuzz harnesses' with an external fuzzer, using parts of Hypothesis.
+    pip install "hypothesis[fuzz]"
+    hypothesis fuzz
+
+See the :doc:`HypoFuzz quickstart </hypofuzz/quickstart>` to get started.
+
+The rest of this guide is for the remaining cases, where you want to point a traditional fuzzer like `python-afl <https://github.com/jwilk/python-afl>`__ or Google's :pypi:`atheris` at your code - usually to get coverage-guided exploration of native C extensions.  The associated tooling is often much less mature than property-based testing libraries though, so you might want to use Hypothesis strategies to describe your input data, and our world-class shrinking and |observability| tools to wrangle the results.
+
+Writing a fuzz harness
+----------------------
 
 In order to support this workflow, Hypothesis exposes the |fuzz_one_input| method. |fuzz_one_input| takes a bytestring, parses it into a |test case|, and executes the corresponding test once. This means you can treat each of your Hypothesis tests as a traditional fuzz target, by pointing the fuzzer at |fuzz_one_input|.
 

@@ -40,29 +40,4 @@ When HypoFuzz finds a failure, it writes it to the standard location in the Hypo
 Writing your own database
 -------------------------
 
-The HypoFuzz database is a standard :ref:`hypothesis database <database>`, which is a simple key-value store that maps bytestrings to lists of bytestrings. Writing your own database requires implementing only the ``.fetch(key: bytes)``, ``.save(key: bytes, value: bytes)``, and ``.delete(key: bytes, value: bytes)`` methods. See the Hypothesis :doc:`/how-to/custom-database` how-to for more details.
-
-.. note::
-
-    We've already sketched designs for Hypothesis databases backed by S3, DynamoDB, and other cloud storage solutions. If something in this space would be useful for you, please `open an issue <https://github.com/HypothesisWorks/hypothesis/issues>`__ and we can bump it up our todo list!
-
-Once you've written your own database, you can tell HypoFuzz to use it like any other database:
-
-.. code-block:: python
-
-    from hypothesis import settings
-    from hypothesis.database import ExampleDatabase
-
-    class MyDatabase(ExampleDatabase):
-        def fetch(self, key: bytes):
-            pass
-
-        def save(self, key: bytes, value: bytes):
-            pass
-
-        def delete(self, key: bytes, value: bytes):
-            pass
-
-    db = MyDatabase()
-    settings.register_profile("custom_db", database=db)
-    settings.load_profile("custom_db")
+Because HypoFuzz uses a standard Hypothesis database, you can also write your own - for example, to store the corpus somewhere that all of your workers can reach. See :doc:`/how-to/custom-database`, then configure HypoFuzz to use it with a settings profile as above.

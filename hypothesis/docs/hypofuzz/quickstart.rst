@@ -29,8 +29,8 @@ Running ``hypothesis fuzz`` does two things:
 
 These behaviors can be isolated with the ``--dashboard-only`` and ``--no-dashboard`` commands, respectively. The number of cores used can be controlled with ``-n/--num-processes``.
 
-HypoFuzz uses :pypi:`pytest` to collect Hypothesis tests. ``hypothesis fuzz`` should therefore be run in a directory where pytest can discover your tests. To control how HypoFuzz collects tests, see :doc:`/hypofuzz/manual/collection`.
+HypoFuzz uses :pypi:`pytest` to collect Hypothesis tests. ``hypothesis fuzz`` should therefore be run in a directory where pytest can discover your tests. To control how HypoFuzz collects tests, see :doc:`/hypofuzz/collection`.
 
 .. seealso::
 
-    See the :ref:`command-line interface <hypothesis-cli-fuzz>` docs for a full command reference, and the :doc:`operating guide </hypofuzz/manual/operating>` for advice on configuring HypoFuzz.
+    See the :ref:`command-line interface <hypothesis-cli-fuzz>` docs for a full command reference, and the :doc:`operating guide </hypofuzz/operating>` for advice on configuring HypoFuzz.
