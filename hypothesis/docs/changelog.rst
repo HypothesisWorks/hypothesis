@@ -18,6 +18,20 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.170.39:
+
+---------------------
+6.170.39 - 2026-12-10
+---------------------
+
+This patch fixes a bug where each :pypi:`pytest` invocation of a
+``@pytest.mark.parametrize``-ed test wrapped the test's settings object in
+one more layer, so the settings fallback chain grew with every parameter and
+attribute lookups on it eventually raised :exc:`RecursionError`
+(:issue:`5020`).
+
+Thanks to Vikash Gopalak for this fix!
+
 .. _v6.170.38:
 
 ---------------------
