@@ -208,6 +208,29 @@ def test_negated_literal_with_ignorecase_excludes_every_case_variant(pattern, al
     )
 
 
+@pytest.mark.parametrize(
+    "pattern, alphabet",
+    [
+        # Same hole as the negated literal above, but for multi-character
+        # classes ([^...]): the intervals only exclude each listed member
+        # and its swapcase, so e.g. the Kelvin sign or long s slipped through.
+        (re.compile("[^a-z]", re.IGNORECASE), "iI\u0130\u0131\u03070"),
+        (re.compile("[^a-z]", re.IGNORECASE), "kK\u212a0"),
+        (re.compile("[^a-z]", re.IGNORECASE), "sS\u017f0"),
+        (re.compile("[^abc]", re.IGNORECASE), "aAbBcC\u212a0"),
+        (re.compile("[^a-z]", re.IGNORECASE | re.ASCII), "iI\u0130\u0131"),
+        (re.compile(b"[^a-z]", re.IGNORECASE), None),
+    ],
+)
+def test_negated_class_with_ignorecase_excludes_every_case_variant(pattern, alphabet):
+    # base_regex_strategy, because from_regex would filter out wrong characters
+    if alphabet is not None:
+        alphabet = st.characters(categories=(), include_characters=alphabet)
+    assert_all_examples(
+        base_regex_strategy(pattern, alphabet=alphabet), pattern.fullmatch
+    )
+
+
 def test_any_doesnt_generate_newline():
     assert_all_examples(st.from_regex("\\A.\\Z"), lambda s: s != "\n")
 

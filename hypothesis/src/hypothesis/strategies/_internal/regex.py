@@ -156,6 +156,21 @@ class CharactersBuilder:
         strategy = _intervals_to_strategy(intervals, description="This character class")
         if multi_chars:
             strategy |= st.sampled_from(sorted(multi_chars))
+        if self._negate and self._flags & re.IGNORECASE:
+            # Case-insensitive matching is not swapcase(): '\u0130' matches 'i',
+            # 'k' matches the Kelvin sign '\u212a', and 's' matches the long s
+            # '\u017f'.  The intervals above only exclude each listed member
+            # and its swapcase, so such characters would be generated even
+            # though they match the class.  Ask the regex engine instead,
+            # mirroring the NOT_LITERAL fix for single-char negation.
+            excluded = "".join(
+                sorted({c for c in self._whitelist_chars if len(c) == 1})
+            )
+            if excluded:
+                loc_flags = self._flags & (re.IGNORECASE | re.ASCII)
+                strategy = strategy.filter(
+                    re.compile(f"[^{re.escape(excluded)}]", loc_flags).fullmatch
+                )
         return strategy
 
     def add_category(self, category):
