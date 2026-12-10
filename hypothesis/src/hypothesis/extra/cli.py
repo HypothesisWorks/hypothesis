@@ -53,6 +53,14 @@ which you do not have installed.  Run:
 and try again.
 """
 
+FUZZ_MESSAGE = """
+`hypothesis fuzz` requires the `{}` package, which you do not have installed.  Run:
+
+    python -m pip install --upgrade 'hypothesis[fuzz]'
+
+and try again.
+"""
+
 try:
     import click
 except ImportError:
@@ -74,26 +82,71 @@ else:
     def main():
         pass
 
-    @click.command(
-        "fuzz",
-        context_settings={"ignore_unknown_options": True},
-        add_help_option=False,
+    @main.command()  # type: ignore  # Click adds the .command attribute
+    @click.option(
+        "-n",
+        "--numprocesses",
+        type=click.IntRange(1, None),
+        metavar="NUM",
+        help="default: all available cores",
     )
-    @click.argument("args", nargs=-1, type=click.UNPROCESSED)
-    def fuzz_without_dependencies(args):
-        """[hypofuzz] runs tests with an adaptive coverage-guided fuzzer."""
-        raise click.UsageError(
-            "`hypothesis fuzz` requires additional dependencies.  Run:\n\n"
-            "    python -m pip install --upgrade 'hypothesis[fuzz]'\n\n"
-            "and try again."
+    @click.option(
+        "--dashboard/--no-dashboard",
+        default=True,
+        help="serve / don't serve a live dashboard page",
+    )
+    @click.option(
+        "-d",
+        "--dashboard-only",
+        is_flag=True,
+        help="serve a live dashboard page without launching associated fuzzing processes",
+    )
+    @click.option(
+        "--host",
+        default="localhost",
+        metavar="HOST",
+        help="Optional host for the dashboard",
+    )
+    @click.option(
+        "--port",
+        type=click.IntRange(0, 65535),
+        default=9999,
+        metavar="PORT",
+        help="Optional port for the dashboard (if any). 0 to request an arbitrary open port",
+    )
+    @click.argument("pytest_args", nargs=-1, metavar="[-- PYTEST_ARGS]")
+    def fuzz(numprocesses, dashboard, dashboard_only, host, port, pytest_args):
+        """[hypofuzz] runs tests with an adaptive coverage-guided fuzzer.
+
+        Unrecognised arguments are passed through to `pytest` to select the tests
+        to run, with the additional constraint that only Hypothesis tests can be
+        fuzzed.
+
+        This process will run forever unless stopped with e.g. ctrl-C.
+        """
+        try:
+            from hypothesis.extra.hypofuzz.entrypoint import run_fuzzer
+        except ImportError as err:
+            raise click.UsageError(FUZZ_MESSAGE.format(err.name)) from err
+
+        # Check that none of our own options will be passed on to pytest instead.
+        misplaced = set(pytest_args) & {opt for p in fuzz.params for opt in p.opts}
+        if misplaced:
+            plural = "s" * (len(misplaced) > 1)
+            names = ", ".join(map(repr, sorted(misplaced)))
+            raise click.UsageError(
+                f"fuzzer option{plural} {names} would be passed to pytest instead. "
+                "Did you mean to pass it before the -- ?"
+            )
+
+        run_fuzzer(
+            numprocesses=numprocesses,
+            dashboard=dashboard,
+            dashboard_only=dashboard_only,
+            host=host,
+            port=port,
+            pytest_args=pytest_args,
         )
-
-    try:
-        from hypothesis.extra.hypofuzz.entrypoint import fuzz
-    except ImportError:
-        fuzz = fuzz_without_dependencies
-
-    main.add_command(fuzz)  # type: ignore  # Click adds the .add_command attribute
 
     def obj_name(s: str) -> object:
         """This "type" imports whatever object is named by a dotted string."""

@@ -15,6 +15,7 @@ import operator
 import re
 import subprocess
 import sys
+import types
 
 import pytest
 from click.testing import CliRunner
@@ -268,9 +269,43 @@ def test_write_command_reports_syntax_highlighting_errors(monkeypatch):
     assert "def test_fuzz_sorted" in result.output
 
 
-def test_fuzz_explains_missing_dependencies():
-    result = CliRunner().invoke(
-        cli.fuzz_without_dependencies, ["-n", "2", "--", "tests/"]
-    )
+FUZZ_ENTRYPOINT = "hypothesis.extra.hypofuzz.entrypoint"
+
+
+def test_fuzz_explains_missing_dependencies(monkeypatch):
+    # a None entry in sys.modules makes the import fail, as for a missing dependency
+    monkeypatch.setitem(sys.modules, FUZZ_ENTRYPOINT, None)
+    result = CliRunner().invoke(cli.main, ["fuzz", "-n", "2", "--", "tests/"])
     assert result.exit_code == 2
     assert "pip install --upgrade 'hypothesis[fuzz]'" in result.output
+
+
+def run_fuzz_command(monkeypatch, args):
+    calls = []
+    fake = types.SimpleNamespace(run_fuzzer=lambda **kwargs: calls.append(kwargs))
+    monkeypatch.setitem(sys.modules, FUZZ_ENTRYPOINT, fake)
+    return CliRunner().invoke(cli.main, ["fuzz", *args]), calls
+
+
+def test_fuzz_passes_options_to_the_fuzzer(monkeypatch):
+    result, calls = run_fuzz_command(
+        monkeypatch, ["-n", "2", "--no-dashboard", "--", "tests/", "-k", "parse"]
+    )
+    assert result.exit_code == 0, result.output
+    assert calls == [
+        {
+            "numprocesses": 2,
+            "dashboard": False,
+            "dashboard_only": False,
+            "host": "localhost",
+            "port": 9999,
+            "pytest_args": ("tests/", "-k", "parse"),
+        }
+    ]
+
+
+def test_fuzz_rejects_its_own_options_after_separator(monkeypatch):
+    result, calls = run_fuzz_command(monkeypatch, ["--", "tests/", "--port", "80"])
+    assert result.exit_code == 2
+    assert "fuzzer option '--port' would be passed to pytest instead" in result.output
+    assert not calls

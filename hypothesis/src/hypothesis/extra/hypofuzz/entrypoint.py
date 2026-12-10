@@ -8,7 +8,7 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
-"""CLI and Python API for the fuzzer."""
+"""Runs the fuzzer and dashboard, for the ``hypothesis fuzz`` command."""
 
 import os
 import sys
@@ -21,62 +21,21 @@ import psutil
 from hypothesis.extra.hypofuzz import detection
 
 
-@click.command()
-@click.option(
-    "-n",
-    "--numprocesses",
-    type=click.IntRange(1, None),
-    metavar="NUM",
-    # we match the -n auto behaviour of pytest-xdist by default
-    default=psutil.cpu_count(logical=False) or psutil.cpu_count() or 1,
-    help="default: all available cores",
-)
-@click.option(
-    "--dashboard/--no-dashboard",
-    default=True,
-    help="serve / don't serve a live dashboard page",
-)
-@click.option(
-    "-d",
-    "--dashboard-only",
-    is_flag=True,
-    help="serve a live dashboard page without launching associated fuzzing processes",
-)
-@click.option(
-    "--host",
-    type=str,
-    default="localhost",
-    metavar="HOST",
-    help="Optional host for the dashboard",
-)
-@click.option(
-    "--port",
-    type=click.IntRange(0, 65535),
-    default=9999,
-    metavar="PORT",
-    help="Optional port for the dashboard (if any). 0 to request an arbitrary open port",
-)
-@click.argument(
-    "pytest_args",
-    nargs=-1,
-    metavar="[-- PYTEST_ARGS]",
-)
-def fuzz(
-    numprocesses: int,
+def run_fuzzer(
+    *,
+    numprocesses: int | None,
     dashboard: bool,
     dashboard_only: bool,
-    host: str | None,
-    port: int | None,
+    host: str,
+    port: int,
     pytest_args: tuple[str, ...],
 ) -> NoReturn:
-    """[hypofuzz] runs tests with an adaptive coverage-guided fuzzer.
+    """Implements the ``hypothesis fuzz`` command, which is defined in
+    hypothesis.extra.cli so that it exists without our dependencies."""
+    if numprocesses is None:
+        # we match the -n auto behaviour of pytest-xdist by default
+        numprocesses = psutil.cpu_count(logical=False) or psutil.cpu_count() or 1
 
-    Unrecognised arguments are passed through to `pytest` to select the tests
-    to run, with the additional constraint that only Hypothesis tests can be
-    fuzzed.
-
-    This process will run forever unless stopped with e.g. ctrl-C.
-    """
     detection._in_hypofuzz_run = True
 
     dash_proc = None
@@ -138,17 +97,6 @@ def _fuzz_impl(n_processes: int, pytest_args: tuple[str, ...]) -> None:
             "code, which Hypothesis relies on to track branch coverage.\n\nThis can "
             "happen if you passed -X no_debug_ranges or set the PYTHONNODEBUGRANGES "
             "environment variable before running python."
-        )
-
-    # Before doing anything with our arguments, we'll check that none
-    # of HypoFuzz's arguments will be passed on to pytest instead.
-    misplaced: set = set(pytest_args) & set().union(*(p.opts for p in fuzz.params))
-    if misplaced:
-        plural = "s" * (len(misplaced) > 1)
-        names = ", ".join(map(repr, misplaced))
-        raise click.UsageError(
-            f"fuzzer option{plural} {names} would be passed to pytest instead. "
-            "Did you mean to pass it before the -- ?"
         )
 
     from hypothesis.extra.hypofuzz.collection import collect_tests
