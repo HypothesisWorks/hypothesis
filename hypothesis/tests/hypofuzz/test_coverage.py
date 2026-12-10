@@ -16,9 +16,11 @@ from hypothesis.extra.hypofuzz.coverage import CoverageCollector
 
 # ruff: noqa: PLW0120, E701
 
-# We use `...` rather than `pass` as a no-op statement in these tests, because
-# our autoformatter removes any redundant `pass`.
-#
+# Our autoformatter removes any redundant `pass`, which would change the branches
+# these tests check for. Where we need a statement which does nothing, we
+# evaluate this name instead.
+noop = None
+
 # The way to read the branch format for these tests is:
 #  ((source_line, source_column), (destination_line, destination_column))
 
@@ -66,9 +68,9 @@ class Collector:
 
 def test_branchless():
     def f():
-        ...
-        ...
-        ...
+        noop
+        noop
+        noop
 
     with Collector(f) as collector:
         f()
@@ -77,13 +79,13 @@ def test_branchless():
 
 def test_branchless_nested_function():
     def f():
-        ...
+        noop
 
         def g():
             return 1
 
         g()
-        ...
+        noop
 
     with Collector(f) as collector:
         f()
@@ -94,7 +96,7 @@ def test_branchless_unconditional_true():
     # I think the interpreter optimizes this branch out.
     def f():
         if True:
-            ...
+            pass
 
     with Collector(f) as collector:
         f()
@@ -104,7 +106,7 @@ def test_branchless_unconditional_true():
 def test_branchless_unconditional_false():
     def f():
         if False:
-            ...
+            pass
 
     with Collector(f) as collector:
         f()
@@ -114,8 +116,8 @@ def test_branchless_unconditional_false():
 def test_if():
     def f(x):
         if x == 1:
-            ...
-        ...
+            pass
+        noop
 
     # false
     with Collector(f) as collector:
@@ -131,8 +133,8 @@ def test_if():
 def test_if_oneline():
     # fmt: off
     def f(x):
-        if x == 1: ...
-        ...
+        if x == 1: pass
+        noop
     # fmt: on
 
     # false
@@ -189,7 +191,7 @@ def test_if_nested():
                 pass  # L5
         else:
             pass  # L7
-        ...
+        noop
 
     # false
     collector = Collector(f)
@@ -209,7 +211,7 @@ def test_while():
         n = 0
         while n < 5:
             n += 1
-        ...
+        noop
 
     collector = Collector(f)
     with collector:
@@ -233,8 +235,8 @@ def test_while():
 def test_while_initial_false():
     def f(x):
         while x == 1:
-            ...
-        ...
+            pass
+        noop
 
     collector = Collector(f)
     with collector:
@@ -255,8 +257,8 @@ def test_for_no_else_no_break():
     # stable, though.
     def f():
         for _ in range(10):
-            ...
-        ...
+            pass
+        noop
 
     with Collector(f) as collector:
         f()
@@ -269,7 +271,7 @@ def test_for_no_else_break():
     def f():
         for _ in range(10):
             break
-        ...
+        noop
 
     with Collector(f) as collector:
         f()
@@ -282,7 +284,7 @@ def test_for_else_no_break():
             pass  # L2
         else:
             pass  # L4
-        ...
+        noop
 
     with Collector(f) as collector:
         f()
@@ -294,8 +296,8 @@ def test_for_else_break():
         for _ in range(10):
             break
         else:
-            ...
-        ...
+            pass
+        noop
 
     with Collector(f) as collector:
         f()
@@ -310,7 +312,7 @@ def test_for_loop_break_does_not_branch():
         for i in range(10):
             if i == 5 and should_break:
                 break
-        ...
+        noop
 
     with Collector(f) as collector:
         f(should_break=False)

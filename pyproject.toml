@@ -89,7 +89,7 @@ ignore = [
 "hypothesis/src/hypothesis/core.py" = ["B030", "B904"]
 "hypothesis/src/hypothesis/internal/compat.py" = ["F401"]
 # these tests assert on the exact branches taken through their source code
-"hypothesis/tests/hypofuzz/test_coverage.py" = ["E701", "PIE790", "RET504", "RUF100"]
+"hypothesis/tests/hypofuzz/test_coverage.py" = ["B018", "E701", "RET504", "RUF100"]
 "hypothesis/tests/nocover/test_imports.py" = ["F403", "F405"]
 "hypothesis/tests/numpy/test_randomness.py" = ["NPY002"]
 "hypothesis/src/hypothesis/internal/conjecture/*" = ["B023"]
