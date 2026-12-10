@@ -71,6 +71,67 @@ _callbacks: dict[int | None, list[CallbackThreadT]] = {}
 _callbacks_all_threads: list[CallbackAllThreadsT] = []
 
 
+@dataclass(slots=True, frozen=True)
+class ObservabilityConfig:
+    """
+    Fine-grained configuration of |observability|.
+
+    Currently internal-only. This will become part of the public API when
+    observability is stabilized.
+
+    The boolean attributes here may generalize to enums in future - for
+    example, distinguishing line and branch coverage, or choice values from
+    choice nodes - with ``True`` and ``False`` remaining as shorthand for the
+    default-enabled and disabled values respectively.
+    """
+
+    #: Whether to include the ``coverage`` field in test case observations.
+    coverage: bool = True
+    #: Whether to include the ``metadata.choice_nodes`` and
+    #: ``metadata.choice_spans`` fields in test case observations.
+    choices: bool = False
+    #: Callbacks to deliver observations to.
+    callbacks: tuple[CallbackThreadT, ...] = ()
+
+    def __or__(self, other: "ObservabilityConfig | None") -> "ObservabilityConfig":
+        """
+        The union of two configs collects the union of what either config
+        collects, and delivers to the callbacks of both.
+        """
+        if other is None:
+            return self
+        if not isinstance(other, ObservabilityConfig):
+            return NotImplemented
+        # max() rather than `or`, so that this generalizes to ordered enums
+        # ("collect the most detail either config asks for").
+        return ObservabilityConfig(
+            coverage=max(self.coverage, other.coverage),
+            choices=max(self.choices, other.choices),
+            callbacks=self.callbacks
+            + tuple(f for f in other.callbacks if f not in self.callbacks),
+        )
+
+    __ror__ = __or__
+
+    @classmethod
+    def current(cls) -> "ObservabilityConfig | None":
+        """
+        The observability configuration in effect for newly-created test cases,
+        or ``None`` if observability is disabled.
+
+        For now, this is derived from the callback registry and the
+        ``OBSERVABILITY_COLLECT_COVERAGE`` and ``OBSERVABILITY_CHOICES``
+        globals. It will instead be derived from settings once observability
+        is stabilized.
+        """
+        if not observability_enabled():
+            return None
+        return cls(
+            coverage=OBSERVABILITY_COLLECT_COVERAGE,
+            choices=OBSERVABILITY_CHOICES,
+        )
+
+
 @dataclass(slots=True, frozen=False)
 class PredicateCounts:
     satisfied: int = 0
@@ -422,6 +483,8 @@ def make_testcase(
     # being modified.
     assert data.frozen
 
+    include_choices = bool(data.observability and data.observability.choices)
+
     if status_reason is not None:
         pass
     elif data.interesting_origin:
@@ -467,8 +530,8 @@ def make_testcase(
         "phase": phase,
         "interesting_origin": data.interesting_origin,
         "status_reason_location": status_reason_location,
-        "choice_nodes": data.nodes if OBSERVABILITY_CHOICES else None,
-        "choice_spans": data.spans if OBSERVABILITY_CHOICES else None,
+        "choice_nodes": data.nodes if include_choices else None,
+        "choice_spans": data.spans if include_choices else None,
         **_system_metadata(),
         # unpack last so it takes precedence for duplicate keys
         **(metadata or {}),
