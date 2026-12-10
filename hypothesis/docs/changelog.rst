@@ -18,6 +18,14 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.170.40:
+
+---------------------
+6.170.40 - 2026-12-10
+---------------------
+
+``import hypothesis`` now also makes all of Hypothesis's public submodules available without needing to explicitly import them, including ``hypothesis.stateful`` and ``hypothesis.provisional`` (:issue:`4917`).
+
 .. _v6.170.39:
 
 ---------------------
