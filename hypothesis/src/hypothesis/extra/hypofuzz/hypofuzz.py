@@ -268,7 +268,7 @@ class FuzzTarget:
                 extra_kwargs[name] = request.getfixturevalue(name)
 
         if isinstance(self.pytest_item.parent, Class):
-            self._pytest_item_instance = self.pytest_item.parent.newinstance()  # type: ignore
+            self._pytest_item_instance = self.pytest_item.parent.newinstance()
 
         if isinstance(self.pytest_item, TestCaseFunction):
             assert self._pytest_item_instance is not None
@@ -428,7 +428,7 @@ class FuzzTarget:
                 self.state._execute_once_for_engine(data)
             except StopTest:
                 pass
-            except skip_exceptions_to_reraise():  # type: ignore
+            except skip_exceptions_to_reraise():
                 raise
             except Exception as e:
                 # In case of a fatal error inside Hypothesis, because e.g. the
@@ -597,8 +597,10 @@ class FuzzWorker:
 
         # wait until after collect_tests to create the db, to pick up on any
         # setting profiles
-        settings().database.add_listener(self.on_event)
-        self.db = HypofuzzDatabase(settings().database)
+        db = settings().database
+        assert db is not None
+        db.add_listener(self.on_event)
+        self.db = HypofuzzDatabase(db)
 
         # we want to save one worker identity for the entire worker. We have to
         # pick a directory to start the search for the git repository from.
@@ -660,7 +662,7 @@ class FuzzWorker:
                         target.run_one()
                 except FailedFatally:
                     assert target.failed_fatally
-                except skip_exceptions_to_reraise() as e:  # type: ignore
+                except skip_exceptions_to_reraise() as e:
                     # Hypothesis re-raises testing framework skip exceptions like
                     # pytest.skip. Because hypofuzz *is* the testing framework here,
                     # we catch and handle this here.

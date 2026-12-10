@@ -172,7 +172,7 @@ class CoverageCollector:
         # Either way, we're on 3.12+ if this function gets called.
         assert source_offset % 2 == 0
         assert dest_offset % 2 == 0
-        positions = list(code.co_positions())  # type: ignore # new in 3.11
+        positions = list(code.co_positions())  # new in 3.11
         s_start_line, _s_end_line, s_start_column, _s_end_column = positions[
             source_offset // 2
         ]

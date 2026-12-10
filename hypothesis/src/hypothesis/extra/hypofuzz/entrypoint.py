@@ -124,7 +124,7 @@ def _debug_ranges_disabled() -> bool:
         or any(
             v is None
             # only checked on 3.12+
-            for v in _debug_ranges_disabled.__code__.co_positions()  # type: ignore
+            for v in _debug_ranges_disabled.__code__.co_positions()
         )
     )
 

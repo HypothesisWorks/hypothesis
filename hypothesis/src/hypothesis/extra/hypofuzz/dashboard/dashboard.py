@@ -403,7 +403,9 @@ def start_dashboard_process(
     COLLECTION_RESULT = collect_tests(pytest_args)
     if print_status:
         print("done")
-    db = HypofuzzDatabase(settings().database)
+    database = settings().database
+    assert database is not None
+    db = HypofuzzDatabase(database)
 
     start_patching_thread()
 

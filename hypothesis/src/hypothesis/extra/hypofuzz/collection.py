@@ -76,6 +76,7 @@ class _ItemsCollector:
         # which is nice because we don't want to create a thread for every fuzz
         # process to handle the background writes.
         db = settings().database
+        assert db is not None
         if not isinstance(db, BackgroundWriteDatabase):
             db = BackgroundWriteDatabase(db)
         hypofuzz_db = HypofuzzDatabase(db)
@@ -169,7 +170,7 @@ class _ItemsCollector:
                     ), "Not possible for RuleBasedStateMachine.TestCase to be parametrized"
                     runTest = item.obj
                     StateMachineClass = runTest._hypothesis_state_machine_class
-                    target = get_state_machine_test(  # type: ignore
+                    target = get_state_machine_test(
                         StateMachineClass,
                         # runTest is a function, not a bound method, under pyest7.
                         # I wonder if something about TestCase instantiation order
@@ -203,7 +204,7 @@ class _ItemsCollector:
                     # So pass on the function, not the bound method - FuzzTarget will
                     # take care of inserting the `self` arg instance from `item` when
                     # constructing StateForActualGivenExecution.
-                    target = target.__func__
+                    target = target.__func__  # type: ignore
 
                 fuzz = FuzzTarget.from_hypothesis_test(
                     target,
