@@ -19,7 +19,7 @@ from hypothesis.extra.hypofuzz.database import (
     HypofuzzDatabase,
 )
 from hypothesis.extra.hypofuzz.hypofuzz import FailedFatally, FuzzTarget, FuzzWorker, FuzzWorkerHub
-from hypothesis.extra.hypofuzz.provider import QueuePriority
+from hypothesis.extra.hypofuzz.provider import QueuePriority, _should_save_timed_report
 
 
 def fuzz_target(test):
@@ -186,3 +186,8 @@ def test_retries_in_recursive_strategies_are_not_behaviors():
     for _ in range(100):
         target.run_one()
     assert not any(isinstance(b, str) for b in target.provider.corpus.behavior_counts)
+
+
+def test_timed_reports_slow_down_over_five_minutes():
+    assert _should_save_timed_report(20, last_saved_at=12)
+    assert not _should_save_timed_report(359, last_saved_at=300)

@@ -94,7 +94,7 @@ def _choices_size(choices: tuple[ChoiceT | ChoiceTemplate, ...]) -> int:
 def _should_save_timed_report(elapsed_time: float, last_saved_at: float) -> bool:
     # linear interpolation from 1 report/s at the start to 1 report/60s after
     # 5 minutes have passed
-    increment = lerp(1, 60, min(last_saved_at / 60 * 5, 1))
+    increment = lerp(1, 60, min(last_saved_at / (60 * 5), 1))
     # A "timed report" is one that we expect to be discarded from the database
     # on the next saved report, but which serves as an incremental progress
     # marker for the dashboard.
