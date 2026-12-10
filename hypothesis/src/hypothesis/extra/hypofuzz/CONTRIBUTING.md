@@ -6,15 +6,21 @@ be challenging if you're not already familiar with [Hypothesis](https://github.c
 If you're looking to get started in the ecosystem, I recommend starting there.
 
 
-## Contributor License Agreement
+## Copyright and Licensing
 
-HypoFuzz is distributed under a custom license, which permits non-commercial use for free but
-requires commercial users to hold a separate written commercial license agreement.
-(Contact sales@hypofuzz.com or visit hypofuzz.com/pricing if you need one of those)
-We therefore require all contributors to agree to the CLA, and add their name to the authors list below.
+HypoFuzz is licensed under the terms of the
+[Mozilla Public License, version 2.0](https://mozilla.org/MPL/2.0/).
+By submitting a contribution you are agreeing to license your work under those terms.
+
+HypoFuzz was previously distributed under a custom non-commercial license, and
+contributions made during that time were accepted under the Contributor License
+Agreement below.  That agreement grants the HypoFuzz maintainers the right to
+sublicense those contributions, which is the basis on which they are now
+released under the MPL-2.0.  It is retained here as a historical record, and
+does not apply to new contributions.
 
 <details>
-  <summary>Full text of the Contributor License Agreement</summary>
+  <summary>Full text of the historical Contributor License Agreement</summary>
 
 In the following Agreement, "the HypoFuzz maintainers" means Zac Hatfield-Dodds, or such individuals and/or organizations as may be designated by Zac from time to time.
 
