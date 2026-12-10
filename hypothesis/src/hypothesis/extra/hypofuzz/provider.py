@@ -74,13 +74,13 @@ assert time.get_clock_info("perf_counter").monotonic, (
     "CPython. Please open an issue if you hit this assertion."
 )
 
-
-def fresh_choice(
-    choice_type: ChoiceTypeT, constraints: ChoiceConstraintsT, *, random: Random
-) -> ChoiceT:
-    cd = ConjectureData(random=random)
-    choice = getattr(cd.provider, f"draw_{choice_type}")(**constraints)
-    return cast(ChoiceT, choice)
+CHOICE_TYPES: dict[type, ChoiceTypeT] = {
+    int: "integer",
+    float: "float",
+    bool: "boolean",
+    bytes: "bytes",
+    str: "string",
+}
 
 
 # like choices_size, but handles ChoiceTemplate
@@ -131,6 +131,8 @@ class State:
     data: ConjectureData
     # how many nodes were in data before this test case started
     nodes_start: int
+    # draws the choices which don't come from `choices`
+    fresh_provider: PrimitiveProvider
 
     branches: frozenset[Branch] | None = None
     observation: Observation | None = None
@@ -532,6 +534,7 @@ class HypofuzzProvider(PrimitiveProvider):
             choices=choices,
             data=data,
             nodes_start=len(data.nodes),
+            fresh_provider=ConjectureData(random=self.random).provider,
             priority=priority,
             start_time=start,
             extra_queue_data=extra_queue_data,
@@ -823,7 +826,9 @@ class HypofuzzProvider(PrimitiveProvider):
     def _fresh_choice(
         self, choice_type: ChoiceTypeT, constraints: ChoiceConstraintsT
     ) -> ChoiceT:
-        return fresh_choice(choice_type, constraints, random=self.random)
+        assert self._state is not None
+        draw = getattr(self._state.fresh_provider, f"draw_{choice_type}")
+        return cast(ChoiceT, draw(**constraints))
 
     def _pop_choice(
         self, choice_type: ChoiceTypeT, constraints: ChoiceConstraintsT
@@ -837,14 +842,7 @@ class HypofuzzProvider(PrimitiveProvider):
             return self._fresh_choice(choice_type, constraints)
 
         choice = self._state.choices[index]
-        popped_choice_type = {
-            int: "integer",
-            float: "float",
-            bool: "boolean",
-            bytes: "bytes",
-            str: "string",
-        }[type(choice)]
-        if choice_type != popped_choice_type or not choice_permitted(
+        if choice_type != CHOICE_TYPES[type(choice)] or not choice_permitted(
             choice, constraints
         ):
             # misalignment. draw a random choice
