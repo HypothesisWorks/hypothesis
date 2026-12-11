@@ -42,7 +42,7 @@ jobs:
           lfs: true
           persist-credentials: false
       - name: Set up Python
-        uses: ./.github/actions/install-base
+        uses: $/.github/actions/install-base
         with:
           python-version: "3.14"
           task: website

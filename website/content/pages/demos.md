@@ -7,4 +7,4 @@ save_as: demo/index.html
 
 ### [HypoFuzz](/demo/hypofuzz/)
 
-[HypoFuzz](https://hypothesis.readthedocs.io/en/latest/hypofuzz/) is our coverage-guided fuzzer for Hypothesis tests, with a dashboard which shows what it finds. This demo runs both of them entirely in your browser: pick any GitHub repository or PyPI package with Hypothesis tests, and watch it fuzz them.
+Try [HypoFuzz](https://hypothesis.readthedocs.io/en/latest/hypofuzz/) on any GitHub repository or PyPI package with Hypothesis tests, with both frontend and backend updating live in webassembly inside your browser tab.
