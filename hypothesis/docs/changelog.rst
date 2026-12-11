@@ -18,6 +18,21 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.172.0:
+
+--------------------
+6.172.0 - 2026-12-11
+--------------------
+
+This release adds |lowlevel|, a new namespace for "low level" APIs. |lowlevel| is intended for power uses of Hypothesis, and trades off ergonomics and safety for power and control.
+
+To start, |lowlevel| contains the following new APIs:
+
+- |weighted_booleans|, a low-level strategy that generates ``True`` with probability ``p``.
+- |many|, a low-level utility for control over collection sizing.
+
+``hypothesis.lowlevel`` is quite stable in practice, but is subject to a weaker policy than :ref:`our standard deprecation policy <deprecation-policy>`: we may make breaking changes in a major version update with no deprecation period, or in a minor version update after a three-month deprecation period.
+
 .. _v6.171.0:
 
 --------------------
