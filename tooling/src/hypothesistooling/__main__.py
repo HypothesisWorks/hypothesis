@@ -812,18 +812,16 @@ def documentation():
 
 @task()
 def website():
-    subprocess.check_call([sys.executable, "-m", "pelican"], cwd=ROOT / "website")
-    # The site also hosts HypoFuzz running in the browser, which the page at
-    # /demo/hypofuzz/ shows in a frame.
+    # pelicanconf.py includes the HypoFuzz demo, as built here, in the site
     build_browser_dashboard()
-    shutil.copytree(
-        FRONTEND / "dist-browser",
-        ROOT / "website" / "output" / "demo" / "hypofuzz" / "app",
-    )
+    subprocess.check_call([sys.executable, "-m", "pelican"], cwd=ROOT / "website")
 
 
 @task()
 def live_website():
+    # Building the demo is slow, so reuse whatever we built last time.
+    if not (FRONTEND / "dist-browser" / "index.html").exists():
+        build_browser_dashboard()
     subprocess.call(
         [sys.executable, "-m", "pelican", "--autoreload", "--listen"],
         cwd=ROOT / "website",

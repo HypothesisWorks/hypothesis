@@ -15,7 +15,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome"
 import { useEffect, useRef, useState } from "react"
 import { Link, Outlet, useLocation } from "react-router-dom"
 import { getBackend, USE_PYODIDE, useBackendStatus } from "src/browser/backend"
-import { hostHref } from "src/browser/host"
+import { hostHref, hostWindow } from "src/browser/host"
 import { describeSource } from "src/browser/source"
 
 function SidebarLink({
@@ -95,6 +95,16 @@ export function Layout() {
   useEffect(() => {
     // close sidebar whenever route changes
     setSidebarOpen(false)
+  }, [location])
+
+  useEffect(() => {
+    // If we're in a frame, show our route in the url of the page around us,
+    // so that a link to that page comes back here.
+    const host = hostWindow()
+    if (host !== window) {
+      const { pathname, search } = host.location
+      host.history.replaceState(null, "", pathname + search + window.location.hash)
+    }
   }, [location])
 
   return (

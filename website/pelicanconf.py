@@ -8,6 +8,8 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+from pathlib import Path
+
 SITENAME = AUTHOR = "Hypothesis"
 SITESUBTITLE = "The property-based testing library for Python"
 # SITEURL = "https://hypothesis.works"
@@ -48,6 +50,19 @@ EXTRA_PATH_METADATA = {
     "../../brand/dragonfly-rainbow.svg": {"path": "dragonfly-rainbow.svg"},
     "../archive-redirect.html": {"path": "archives.html"},
 }
+
+# The page at /demo/hypofuzz/ shows the HypoFuzz dashboard, built to run in the
+# browser by `./build.sh build-browser-dashboard`, from app/ next to it.
+HYPOFUZZ_DEMO = (
+    Path(__file__).parent.parent / "hypothesis" / "frontend" / "dist-browser"
+)
+for _file in sorted(HYPOFUZZ_DEMO.rglob("*")):
+    if _file.is_file():
+        _name = _file.relative_to(HYPOFUZZ_DEMO).as_posix()
+        _static_path = f"../../hypothesis/frontend/dist-browser/{_name}"
+        STATIC_PATHS.append(_static_path)
+        EXTRA_PATH_METADATA[_static_path] = {"path": f"demo/hypofuzz/app/{_name}"}
+
 PROFILE_IMAGE_URL = "/dragonfly-rainbow.svg"
 
 MENUITEMS = (
