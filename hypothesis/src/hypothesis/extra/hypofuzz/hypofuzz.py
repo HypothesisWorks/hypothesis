@@ -21,8 +21,8 @@ import subprocess
 import sys
 import time
 import traceback
-from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import nullcontext, redirect_stdout
 from functools import cache
 from multiprocessing import Manager, Process
@@ -45,7 +45,7 @@ from hypothesis.core import (
     skip_exceptions_to_reraise,
 )
 from hypothesis.database import ListenerEventT
-from hypothesis.errors import StopTest
+from hypothesis.errors import BackendCannotProceed, StopTest
 from hypothesis.extra.hypofuzz import detection
 from hypothesis.extra.hypofuzz.bayes import behaviors_per_second, softmax
 from hypothesis.extra.hypofuzz.collection import collect_tests
@@ -65,7 +65,9 @@ from hypothesis.extra.hypofuzz.database import (
     WorkerIdentity,
     convert_db_key,
 )
-from hypothesis.extra.hypofuzz.provider import HypofuzzProvider
+from hypothesis.extra.hypofuzz.provider import HypofuzzProvider, QueuePriority
+from hypothesis.extra.hypofuzz.seeds import invert_example, seed_examples
+from hypothesis.extra.hypofuzz.solver import Solver, solver_available
 from hypothesis.extra.hypofuzz.utils import process_uuid
 from hypothesis.internal.conjecture.data import (
     ConjectureData,
@@ -87,6 +89,19 @@ from hypothesis.internal.reflection import (
 
 # 1 hour
 SHRINK_TIMEOUT = 60 * 60
+
+
+# How many mutated inputs must fail to find a new behavior before we consider a
+# target stuck, and ask the solver for help.
+SOLVER_STUCK_THRESHOLD = 1000
+# The duration of each solver session in seconds, and a limit on the fraction of
+# the time spent on a target which may go to the solver.
+SOLVER_SESSION_TIMEOUT = 5.0
+SOLVER_TIME_LIMIT = 0.25
+# How many corpus inputs to warm-start each solver session with. Off by default,
+# because replaying an input costs the solver around ten times as much as
+# exploring a new path, which leaves short sessions no time to explore.
+SOLVER_WARM_START = 0
 
 
 class HitShrinkTimeoutError(Exception):
@@ -178,6 +193,14 @@ class FuzzTarget:
         self._pytest_item_instance = None
         # whether we have called unittest's setUp
         self._ran_set_up = False
+
+        self.solver = Solver(self.random) if solver_available() else None
+        self._solve_after = SOLVER_STUCK_THRESHOLD
+        self._stuck_for = 0
+        self._seeds: Iterator[dict[str, Any]] | None = None
+        # how many seed examples we inverted exactly, found by solver search,
+        # only approximated, or skipped.
+        self.seed_counts: Counter[str] = Counter()
 
     def _fail_fatally(self, exception: BaseException) -> NoReturn:
         cause: BaseException | None = exception
@@ -379,12 +402,80 @@ class FuzzTarget:
         """
         self.provider._save_report(self.provider._report)
 
+    def _enqueue_next_seed(self) -> None:
+        """Convert the next seed example to a choice sequence, and enqueue it."""
+        if self._seeds is None:
+            self._seeds = seed_examples(self.wrapped_test)
+        try:
+            example = next(self._seeds, None)
+        except Exception:
+            # a user-provided seed corpus failed to load. Seeds are best-effort.
+            example = None
+        if example is None:
+            self._seeds = iter(())
+            return
+
+        strategies = self.wrapped_test.hypothesis._given_kwargs  # type: ignore
+        inverted = invert_example(
+            strategies, example, wrapped_test=self.wrapped_test, random=self.random
+        )
+        if inverted is None:
+            self.seed_counts["skipped"] += 1
+            return
+        choices, exact = inverted
+        kind = "inverted" if exact else "approximated"
+        if (
+            not exact
+            and self.solver is not None
+            and (found := self.solver.search(strategies, example)) is not None
+        ):
+            choices = found
+            kind = "searched"
+        self.seed_counts[kind] += 1
+        self.provider._enqueue(QueuePriority.SEED, choices)
+
+    def _maybe_ask_solver(self) -> None:
+        """If mutation has stopped finding new behaviors, ask the solver for
+        inputs which take new paths, warm-started from our corpus."""
+        corpus = self.provider.corpus
+        if self.solver is None or self.solver.exhausted or corpus is None:
+            return
+        # since_new_behavior resets whenever anything gets us moving again, in
+        # which case we also reset our backoff.
+        stuck_for = self.provider.since_new_behavior
+        if stuck_for < self._stuck_for:
+            self._solve_after = SOLVER_STUCK_THRESHOLD
+        self._stuck_for = stuck_for
+        if stuck_for < self._solve_after:
+            return
+        solver_time = self.solver.elapsed_time + SOLVER_SESSION_TIMEOUT
+        if solver_time > SOLVER_TIME_LIMIT * (solver_time + self.provider.elapsed_time):
+            return
+        # back off exponentially for as long as the solver doesn't help.
+        self._solve_after = stuck_for * 2
+
+        corpus_choices = [
+            tuple(n.value for n in nodes) for nodes in corpus.fingerprints.values()
+        ]
+        for choices in self.solver.explore(
+            partial(self._execute_once, observability_callback=None),
+            timeout=SOLVER_SESSION_TIMEOUT,
+            warm_start=tuple(
+                self.random.sample(
+                    corpus_choices, min(len(corpus_choices), SOLVER_WARM_START)
+                )
+            ),
+        ):
+            self.provider._enqueue(QueuePriority.SOLVER, choices)
+
     def run_one(self) -> None:
         """Run a single input through the fuzz target, or maybe more.
 
         The "more" part is in cases where we discover a new behavior, and shrink
         to the minimal covering example.
         """
+        self._enqueue_next_seed()
+        self._maybe_ask_solver()
         data = self.new_conjecture_data()
         self._execute_once(data)
 
@@ -476,7 +567,9 @@ class FuzzTarget:
                 self.state._execute_once_for_engine(data)
             except StopTest:
                 pass
-            except skip_exceptions_to_reraise():
+            except (BackendCannotProceed, *skip_exceptions_to_reraise()):
+                # BackendCannotProceed is for the engine driving a solver-based
+                # backend to handle, see hypothesis.extra.hypofuzz.solver.
                 raise
             except Exception as e:
                 # In case of a fatal error inside Hypothesis, because e.g. the

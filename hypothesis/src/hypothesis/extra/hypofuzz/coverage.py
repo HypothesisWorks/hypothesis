@@ -192,6 +192,10 @@ class CoverageCollector:
     # non-reserved tool id so we can co-exist with coverage tools.
     # out of an abundance of caution, we also avoid conflicting with hypothesis'
     # tool_id = 3, thought I don't expect this to be problematic.
+    #
+    # CrossHair also uses tool_id = 4, and keeps it after its first use, so we
+    # fall back to the (in practice unused) optimizer id after a solver session.
+    tool_ids: tuple[int, ...] = (4, 5)
     tool_id: int = 4
     tool_name: str = "hypofuzz"
 
@@ -234,9 +238,12 @@ class CoverageCollector:
             sys.settrace(self.trace_pre_312)
             return self
 
-        assert (
-            existing_tool := sys.monitoring.get_tool(self.tool_id)
-        ) is None, f"tool id {self.tool_id} already registered by tool {existing_tool}"
+        free = [i for i in self.tool_ids if sys.monitoring.get_tool(i) is None]
+        assert free, (
+            f"tool ids {self.tool_ids} already registered by tools "
+            f"{[sys.monitoring.get_tool(i) for i in self.tool_ids]}"
+        )
+        self.tool_id = free[0]
         sys.monitoring.use_tool_id(self.tool_id, self.tool_name)
         sys.monitoring.set_events(self.tool_id, sum(self.events.keys()))
         for event, callback_name in self.events.items():

@@ -12,7 +12,7 @@ import dataclasses
 import math
 import time
 from base64 import b64encode
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Generator, Set
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -118,6 +118,10 @@ class QueuePriority(IntEnum):
     # is a corpus element from another worker.
     COVERING_REPLAY = 4
     COVERING = 5
+    # an input inverted from an example value, see hypothesis.extra.hypofuzz.seeds
+    SEED = 6
+    # an input proposed by a solver-based backend, see hypothesis.extra.hypofuzz.solver
+    SOLVER = 7
 
 
 @dataclass
@@ -212,6 +216,9 @@ class HypofuzzProvider(PrimitiveProvider):
         self.elapsed_time_mutated: float = 0.0
         self.since_new_behavior: int = 0
         self.since_new_fingerprint: int = 0
+        # how many behaviors were first discovered by inputs from each source,
+        # where None is our mutators.
+        self.behaviors_by_origin: Counter[QueuePriority | None] = Counter()
 
         self.random = Random()
         self.phase: Phase | None = None
@@ -746,6 +753,9 @@ class HypofuzzProvider(PrimitiveProvider):
                 save_observation=Choices(choices) not in self._loaded_for_replay,
             )
             new_behavior = behaviors_before != len(self.corpus.behavior_counts)
+            self.behaviors_by_origin[self._state.extra_queue_data["origin"]] += (
+                len(self.corpus.behavior_counts) - behaviors_before
+            )
             new_fingerprint = fingerprints_before != len(self.corpus.fingerprints)
             if new_behavior:
                 self.since_new_behavior = 0
@@ -820,6 +830,7 @@ class HypofuzzProvider(PrimitiveProvider):
                     "observation": observation,
                     "behaviors": behaviors,
                     "reasons": queue_for_stability,
+                    "origin": self._state.priority,
                 },
             )
 
