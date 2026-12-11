@@ -11,7 +11,6 @@
 import json
 from typing import Any
 
-import black
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
@@ -40,13 +39,6 @@ class HypofuzzJSONResponse(JSONResponse):
         return data.encode("utf-8", errors="surrogatepass")
 
 
-def try_format(code: str) -> str:
-    try:
-        return black.format_str(code, mode=black.FileMode())
-    except Exception:
-        return code
-
-
 async def api_tests(request: Request) -> Response:
     from hypothesis.extra.hypofuzz.dashboard.dashboard import TESTS
 
@@ -73,10 +65,6 @@ def _patches() -> dict[str, dict[str, str | None]]:
         }
         for target in COLLECTION_RESULT.fuzz_targets
     }
-
-
-async def api_patches(request: Request) -> Response:
-    return HypofuzzJSONResponse(_patches())
 
 
 async def api_available_patches(request: Request) -> Response:

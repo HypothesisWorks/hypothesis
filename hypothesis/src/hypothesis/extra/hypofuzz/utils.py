@@ -11,12 +11,11 @@
 import heapq
 import math
 import os
-import threading
 from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from enum import Enum
 from functools import cache
-from typing import Any, Generic, TypeVar
+from typing import Any, TypeVar
 from uuid import uuid4
 
 T = TypeVar("T")
@@ -60,22 +59,6 @@ def convert_to_fuzzjson(value: Any) -> Any:
         return convert_to_fuzzjson(value.value)
     else:
         raise ValueError(f"unknown type {type(value)} ({value!r})")
-
-
-# hypothesis.utils.dynamicvariable, but without the with_value context manager.
-# Essentially just a reference to a value.
-class Value(Generic[T]):
-    def __init__(self, default: T) -> None:
-        self.default = default
-        self.data = threading.local()
-
-    @property
-    def value(self) -> T:
-        return getattr(self.data, "value", self.default)
-
-    @value.setter
-    def value(self, value: T) -> None:
-        self.data.value = value
 
 
 def lerp(a: float, b: float, t: float) -> float:

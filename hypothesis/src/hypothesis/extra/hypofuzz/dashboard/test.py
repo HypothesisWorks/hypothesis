@@ -267,19 +267,12 @@ class Test:
         return count_stable / total
 
     @property
-    def phase(self) -> Phase | None:
-        return self.linear_reports[-1].phase if self.linear_reports else None
-
-    @property
     def behaviors(self) -> int:
         return self.linear_reports[-1].behaviors if self.linear_reports else 0
 
     @property
     def fingerprints(self) -> int:
         return self.linear_reports[-1].fingerprints if self.linear_reports else 0
-
-    def ninputs(self, since: float = -math.inf) -> int:
-        return sum(self.linear_status_counts(since=since)[-1].values())
 
     def _cumsum(
         self,
