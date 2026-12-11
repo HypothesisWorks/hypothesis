@@ -18,6 +18,18 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.170.42:
+
+---------------------
+6.170.42 - 2026-12-11
+---------------------
+
+The ``django`` extra now also installs the ``zoneinfo`` extra, so
+``pip install hypothesis[django]`` pulls in :pypi:`tzdata` on platforms
+which need it (:issue:`4849`).
+
+Thanks to robin11030o for this contribution!
+
 .. _v6.170.41:
 
 ---------------------
