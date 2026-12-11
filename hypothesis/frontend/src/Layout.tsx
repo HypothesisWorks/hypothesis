@@ -15,6 +15,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome"
 import { useEffect, useRef, useState } from "react"
 import { Link, Outlet, useLocation } from "react-router-dom"
 import { getBackend, USE_PYODIDE, useBackendStatus } from "src/browser/backend"
+import { hostHref } from "src/browser/host"
 import { describeSource } from "src/browser/source"
 
 function SidebarLink({
@@ -61,7 +62,7 @@ function BrowserControls() {
         </span>
         {status.paused ? "Resume fuzzing" : "Pause fuzzing"}
       </div>
-      <a href={window.location.pathname} className="sidebar__link__text">
+      <a href={hostHref()} target="_top" className="sidebar__link__text">
         <div className="sidebar__link">
           <span className="sidebar__link__icon">
             <FontAwesomeIcon icon={faRightLeft} />
@@ -144,6 +145,8 @@ export function Layout() {
           <div className="sidebar__separator"></div>
           <a
             href="https://hypothesis.readthedocs.io/en/latest/hypofuzz/index.html"
+            // not inside the frame, if we're in one
+            target="_top"
             className="sidebar__link__text"
           >
             <div className={`sidebar__link`}>

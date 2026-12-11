@@ -1,4 +1,5 @@
 import hljs from "highlight.js/lib/core"
+import { hostWindow } from "src/browser/host"
 
 // a small taste of home in this wild land
 export function sum(values: Iterable<number>, start: number = 0): number {
@@ -186,9 +187,10 @@ export function navigateOnClick(
     // It's not worth spending more time trying to figure this out when hardcoding
     // works well.
     const usingHashRouter = import.meta.env.VITE_ROUTER_TYPE === "hash"
-    const location = window.location
+    // with a hash router, the rest of the url is whatever page we're part of
+    const location = hostWindow().location
     const resolvedUrl = usingHashRouter
-      ? `${location.origin}${location.pathname}#${url}`
+      ? `${location.origin}${location.pathname}${location.search}#${url}`
       : `${location.origin}${url}`
 
     window.open(resolvedUrl, "_blank")

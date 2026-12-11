@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react"
 
 import { getBackend, useBackendStatus } from "./backend"
+import { hostHref, hostWindow } from "./host"
 import { describeSource, searchFromInput, sourceFromUrl } from "./source"
 
 // projects whose tests are known to work here, to get people started
@@ -8,7 +9,7 @@ const SUGGESTIONS = ["jab/bidict", "attrs"]
 
 function chooseProject(search: string) {
   // A full page load, so that we always start from a fresh Python interpreter.
-  window.location.search = search
+  hostWindow().location.search = search
 }
 
 function ProjectForm() {
@@ -64,20 +65,29 @@ function ProjectForm() {
           Or try{" "}
           {SUGGESTIONS.map(suggestion => (
             <React.Fragment key={suggestion}>
-              <a href={searchFromInput(suggestion)!}>{suggestion}</a>
+              <a href={hostHref(searchFromInput(suggestion)!)} target="_top">
+                {suggestion}
+              </a>
               {", "}
             </React.Fragment>
           ))}
-          or <a href="?example">a few example tests</a>.
+          or{" "}
+          <a href={hostHref("?example")} target="_top">
+            a few example tests
+          </a>
+          .
         </p>
         <p className="card__text__paragraph">
           This works for pure-Python projects, and for those whose compiled dependencies
           are{" "}
-          <a href="https://pyodide.org/en/stable/usage/packages-in-pyodide.html">
+          <a
+            href="https://pyodide.org/en/stable/usage/packages-in-pyodide.html"
+            target="_top"
+          >
             available in Pyodide
           </a>
           . Your progress is saved in this browser, for when you come back.{" "}
-          <a href="https://hypothesis.readthedocs.io/en/latest/hypofuzz/">
+          <a href="https://hypothesis.readthedocs.io/en/latest/hypofuzz/" target="_top">
             Run HypoFuzz yourself
           </a>{" "}
           for the real thing.
@@ -132,7 +142,9 @@ export function ProjectGate({ children }: { children: React.ReactNode }) {
           {status.stage === "error" && (
             <>
               <pre className="project-picker__error">{status.error}</pre>
-              <a href={window.location.pathname}>Choose another project</a>
+              <a href={hostHref()} target="_top">
+                Choose another project
+              </a>
             </>
           )}
         </div>

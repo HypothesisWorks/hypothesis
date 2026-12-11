@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+
+{% block title %}{{ page.title }} - {{ SITENAME }}{% endblock title %}
+
+{# A demo is an app of its own, which `./build.sh website` builds into app/
+   next to this page. We show it in a frame, below our header, so that its
+   styles and ours can't interfere with each other. #}
+{% block main %}
+<iframe id="demo" class="demo-frame" title="{{ page.title }}"></iframe>
+<script>
+  // The app takes its settings from the url, so that they can be shared.
+  document.getElementById("demo").src = "app/" + location.search + location.hash
+</script>
+{% endblock main %}

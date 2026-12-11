@@ -164,5 +164,7 @@ def test_assign_nodeids(n_tests, n_workers):
     assert len(assignments) == n_workers
     # every test is fuzzed by some worker
     assert set().union(*assignments) == set(nodeids)
-    # and the first worker has enough to prioritize between
-    assert len(assignments[0]) >= min(n_tests, 10)
+    # and every worker has enough to prioritize between
+    assert all(len(assigned) >= min(n_tests, 10) for assigned in assignments)
+    if n_tests <= 10:
+        assert all(assigned == set(nodeids) for assigned in assignments)

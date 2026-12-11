@@ -800,7 +800,7 @@ def assign_nodeids(nodeids: Sequence[str], *, n_workers: int) -> list[set[str]]:
         # Round-robin for large test suites; all-on-all for tiny, etc.
         assigned: set[str] = set()
         for ix in range(n_workers):
-            assigned.update(nodeids[i + ix :: n_workers])
+            assigned.update(nodeids[(i + ix) % n_workers :: n_workers])
             if len(assigned) >= 10:  # enough to prioritize between
                 break
         assignments.append(assigned)
