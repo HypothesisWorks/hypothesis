@@ -19,12 +19,10 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from enum import IntEnum
 from random import Random
-from typing import Any, ClassVar, TypeVar, cast
+from typing import Any, TypeVar, cast
 
 from sortedcontainers import SortedList
 
-import hypothesis
-import hypothesis.internal.observability
 from hypothesis import settings
 from hypothesis.control import current_build_context
 from hypothesis.database import BackgroundWriteDatabase
@@ -61,7 +59,11 @@ from hypothesis.internal.conjecture.providers import (
 )
 from hypothesis.internal.escalation import current_pytest_item
 from hypothesis.internal.intervalsets import IntervalSet
-from hypothesis.internal.observability import InfoObservation, TestCaseObservation
+from hypothesis.internal.observability import (
+    InfoObservation,
+    ObservabilityConfig,
+    TestCaseObservation,
+)
 from hypothesis.internal.reflection import (
     function_digest,
     get_pretty_function_description,
@@ -170,8 +172,6 @@ def bucket_features(features: dict[str, Any]) -> set[str]:
 
 
 class HypofuzzProvider(PrimitiveProvider):
-    add_observability_callback: ClassVar[bool] = True
-
     # the time between rolling observations, in seconds
     ROLLING_OBSERVATION_INTERVAL: float = 1.0
     # A limit on the percentage of time which we spend in re-executing rolling
@@ -215,13 +215,6 @@ class HypofuzzProvider(PrimitiveProvider):
 
         self.random = Random()
         self.phase: Phase | None = None
-        # Each ConjectureData takes its observability options from these when
-        # it is created, which is before we see the first test case, so we
-        # can't wait until _startup to set them.
-        # TODO: make this a context manager we enter in per_test_case_context_manager,
-        # so it resets after using hypofuzz?
-        hypothesis.internal.observability.OBSERVABILITY_CHOICES = True
-        hypothesis.internal.observability.OBSERVABILITY_COLLECT_COVERAGE = False
         # there's a subtle bug here: we don't want to defer computation of
         # database_key until _startup, because by then the _hypothesis_internal_add_digest
         # added to the shared inner_test function may have been changed to a
@@ -253,7 +246,7 @@ class HypofuzzProvider(PrimitiveProvider):
         # per-test-case state, reset at the beginning of each test case.
         self._state: State | None = None
         self._started = False
-        # we use this to ignore the on_observation observation if we error in
+        # we use this to ignore the _on_observation observation if we error in
         # startup
         self._errored_in_startup = False
         self.most_recent_observation: TestCaseObservation | None = None
@@ -437,7 +430,7 @@ class HypofuzzProvider(PrimitiveProvider):
         finally:
             assert self._state is not None
             self._state.branches = frozenset(collector.branches)
-            # after_test_case is called by on_observation, since we want to wait
+            # after_test_case is called by _on_observation, since we want to wait
             # until we know a few things about how the execution went
 
     def _test_case_choices(
@@ -544,7 +537,14 @@ class HypofuzzProvider(PrimitiveProvider):
             rolling_observation_stability=rolling_observation_stability,
         )
 
-    def on_observation(
+    @property
+    def observability(self) -> ObservabilityConfig:
+        # we need the choice sequence, and collect coverage ourselves.
+        return ObservabilityConfig(
+            coverage=False, choices=True, callbacks=(self._on_observation,)
+        )
+
+    def _on_observation(
         self, observation: TestCaseObservation | InfoObservation
     ) -> None:
         assert observation.type == "test_case"
@@ -644,7 +644,7 @@ class HypofuzzProvider(PrimitiveProvider):
         assert self.database_key is not None
         assert self.db is not None
         assert observation.type == "test_case"
-        # because we set OBSERVABILITY_CHOICES in _startup
+        # because self.observability asks for choices
         assert observation.metadata.choice_nodes is not None
 
         elapsed_time = time.perf_counter() - self._state.start_time

@@ -18,6 +18,7 @@ from contextlib import contextmanager, nullcontext
 from decimal import Decimal
 from random import Random
 from threading import RLock
+from typing import ClassVar
 
 import pytest
 
@@ -60,12 +61,17 @@ from hypothesis.internal.conjecture.providers import (
 )
 from hypothesis.internal.floats import SIGNALING_NAN, clamp, next_down
 from hypothesis.internal.intervalsets import IntervalSet
-from hypothesis.internal.observability import Observation, _callbacks
+from hypothesis.internal.observability import (
+    ObservabilityConfig,
+    Observation,
+    _callbacks,
+)
 
 from tests.common.debug import check_can_generate_examples, minimal
 from tests.common.utils import (
     capture_observations,
     capture_out,
+    checks_deprecated_behaviour,
 )
 from tests.conjecture.common import nodes
 
@@ -773,27 +779,32 @@ def test_replay_choices():
 
 
 class ObservationProvider(TrivialProvider):
-    add_observability_callback = True
-
     def __init__(self, conjecturedata: "ConjectureData", /) -> None:
         super().__init__(conjecturedata)
-        # calls to per_test_case_context_manager and on_observation alternate,
-        # starting with per_test_case_context_manager
+        # calls to per_test_case_context_manager and the observability callback
+        # alternate, starting with per_test_case_context_manager
         self.expected = "per_test_case_context_manager"
+
+    @property
+    def observability(self):
+        return ObservabilityConfig(coverage=False, callbacks=(self.observe,))
 
     @contextmanager
     def per_test_case_context_manager(self):
         assert self.expected == "per_test_case_context_manager"
-        self.expected = "on_observation"
+        self.expected = "observe"
         yield
 
-    def on_observation(self, observation: Observation) -> None:
-        assert self.expected == "on_observation"
+    def observe(self, observation: Observation) -> None:
+        assert self.expected == "observe"
         self.expected = "per_test_case_context_manager"
+
+    def on_observation(self, observation):
+        raise AssertionError("not called when observability is defined")
 
 
 @temp_register_backend("observation", ObservationProvider)
-def test_on_observation_alternates():
+def test_observability_callback_alternates():
     @given(st.integers())
     @settings(backend="observation")
     def f(n):
@@ -803,7 +814,7 @@ def test_on_observation_alternates():
 
 
 @temp_register_backend("observation", ObservationProvider)
-def test_on_observation_alternates_on_failure():
+def test_observability_callback_alternates_on_failure():
     @given(st.integers())
     @settings(backend="observation")
     def f(n):
@@ -816,8 +827,55 @@ def test_on_observation_alternates_on_failure():
         f()
 
 
+class ConfigObservationProvider(TrivialProvider):
+    observations: ClassVar[list[Observation]] = []
+    observability = ObservabilityConfig(
+        coverage=False, choices=True, callbacks=(observations.append,)
+    )
+
+
+@temp_register_backend("observation_config", ConfigObservationProvider)
+def test_provider_observability_config():
+    @given(st.integers())
+    @settings(backend="observation_config", max_examples=5)
+    def f(n):
+        pass
+
+    ConfigObservationProvider.observations.clear()
+    f()
+
+    observations = ConfigObservationProvider.observations
+    assert observations
+    assert all(o.type == "test_case" for o in observations)
+    # the provider asked for choices but not coverage, even though
+    # observability is not otherwise enabled
+    assert all(o.metadata.choice_nodes is not None for o in observations)
+    assert all(o.coverage is None for o in observations)
+
+
+class DeprecatedCallbackProvider(TrivialProvider):
+    add_observability_callback = True
+    observations: ClassVar[list[Observation]] = []
+
+    def on_observation(self, observation: Observation) -> None:
+        type(self).observations.append(observation)
+
+
+@temp_register_backend("deprecated_observation", DeprecatedCallbackProvider)
+@checks_deprecated_behaviour
+def test_add_observability_callback_deprecated():
+    @given(st.integers())
+    @settings(backend="deprecated_observation", max_examples=2)
+    def f(n):
+        pass
+
+    DeprecatedCallbackProvider.observations.clear()
+    f()
+    assert DeprecatedCallbackProvider.observations
+
+
 @temp_register_backend("observation", TrivialProvider)
-def test_on_observation_no_override():
+def test_no_observability_by_default():
     @given(st.integers())
     @settings(backend="observation")
     def f(n):

@@ -24,11 +24,11 @@ import traceback
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext, redirect_stdout
-from functools import cache, partial
+from functools import cache
 from multiprocessing import Manager, Process
 from pathlib import Path
 from random import Random
-from typing import Any, Literal, NoReturn
+from typing import Any, NoReturn
 
 import pytest
 from _pytest.fixtures import FixtureRequest, FuncFixtureInfo
@@ -76,10 +76,8 @@ from hypothesis.internal.conjecture.engine import RunIsComplete
 from hypothesis.internal.escalation import InterestingOrigin, current_pytest_item
 from hypothesis.internal.observability import (
     InfoObservation,
-    ObservabilityConfig,
     TestCaseObservation,
     _imported_at,
-    with_observability_callback,
 )
 from hypothesis.internal.reflection import (
     function_digest,
@@ -398,7 +396,7 @@ class FuzzTarget:
         """
         data = self.new_conjecture_data()
         # seen_count = len(self.provider.corpus.branch_counts)
-        self._execute_once(data, observability_callback=self.provider.on_observation)
+        self._execute_once(data)
 
         data.freeze()
         result = data.as_result()
@@ -412,7 +410,9 @@ class FuzzTarget:
             # logic needs to be extracted / unified somehow
             self.provider._start_phase(Phase.SHRINK)
             shrinker = get_shrinker(
-                partial(self._execute_once, observability_callback=None),
+                # the shrinker creates its own data without our provider, so
+                # these executions are not observed.
+                self._execute_once,
                 initial=result,
                 predicate=lambda d: d.status is Status.INTERESTING,
                 random=self.random,
@@ -439,7 +439,10 @@ class FuzzTarget:
 
             # re-execute the final shrunk failing example under observability,
             # so we get the shrunk observation to save
-            self._execute_once(data, observability_callback=on_observation)
+            data.observability = dataclasses.replace(
+                self.provider.observability, callbacks=(on_observation,)
+            )
+            self._execute_once(data)
             self.save_report()
             if data.status is not Status.INTERESTING:
                 # The test is flaky. Keep the unshrunk failure, which has a traceback.
@@ -464,29 +467,15 @@ class FuzzTarget:
         #     self._start_phase(Phase.DISTILL)
         #     self.corpus.distill(self._run_test_on, self.random)
 
-    def _execute_once(
-        self,
-        data: ConjectureData,
-        *,
-        observability_callback: (
-            Callable[[InfoObservation | TestCaseObservation], None]
-            | Literal["provider"]
-            | None
-        ) = "provider",
-    ) -> None:
+    def _execute_once(self, data: ConjectureData) -> None:
+        # Who observes this test case is up to data.observability. Data from
+        # new_conjecture_data is observed by our provider, because it was
+        # created with the provider instance.
         assert self.state is not None
         # setting current_pytest_item lets us access it in HypofuzzProvider,
         # and lets observability's "property" attribute be the proper nodeid,
         # instead of just the function name
-        if observability_callback == "provider":
-            observability_callback = self.provider.on_observation
-
         with (
-            (
-                with_observability_callback(observability_callback)
-                if observability_callback is not None
-                else nullcontext()
-            ),
             (
                 current_pytest_item.with_value(self.pytest_item)  # type: ignore
                 if self.pytest_item is not None
@@ -496,9 +485,6 @@ class FuzzTarget:
             open(os.devnull, "w", encoding="utf-8") as null,
             redirect_stdout(null),
         ):
-            # data was created before we added our callback, and so decided
-            # then that nothing would observe it.
-            data.observability = ObservabilityConfig.current()
             try:
                 self.state._execute_once_for_engine(data)
             except StopTest:

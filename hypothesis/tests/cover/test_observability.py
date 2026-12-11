@@ -58,6 +58,7 @@ from hypothesis.internal.observability import (
     _evict_old_observations,
     add_observability_callback,
     choices_to_json,
+    deliver_observation,
     make_testcase,
     nodes_to_json,
     observability_enabled,
@@ -855,6 +856,25 @@ def test_observability_config_union():
 
     with pytest.raises(TypeError):
         a | 42
+
+
+@skipif_threading
+@pytest.mark.parametrize("all_threads", [False, True])
+def test_deliver_observation_deduplicates_config_callbacks(all_threads):
+    calls = []
+
+    def f(observation, thread_id=None):
+        calls.append(observation)
+
+    observation = _info_observation("deduplicated")
+    config = ObservabilityConfig(callbacks=(f,))
+
+    with with_observability_callback(f, all_threads=all_threads):
+        deliver_observation(observation, config)
+    assert calls == [observation]
+
+    deliver_observation(observation, config)
+    assert calls == [observation, observation]
 
 
 @skipif_threading
