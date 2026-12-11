@@ -1,0 +1,14 @@
+RELEASE_TYPE: patch
+
+This patch fixes several bugs in :doc:`HypoFuzz </hypofuzz/index>`:
+
+- ``setUpClass`` and ``tearDownClass`` were each called twice for
+  :class:`python:unittest.TestCase` tests, and ``tearDown`` ran after
+  ``tearDownClass`` rather than before it.
+- A fuzz worker crashed if it spent more than an hour shrinking a failure.
+- Interrupting ``hypothesis fuzz`` could report a fatal error in whichever
+  test was running at the time.
+- Failures which no longer reproduce were kept in the database forever,
+  instead of for eight days.
+- Saving the same failure or covering example twice lost the details which
+  the dashboard shows for it.

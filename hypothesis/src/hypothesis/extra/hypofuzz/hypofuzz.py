@@ -176,11 +176,18 @@ class FuzzTarget:
         # or just by using pytest's class-based testing, this stores the class
         # instance so it can be properly set up and torn down.
         self._pytest_item_instance = None
-        # whether we have called unittest's setUpClass and setUp, respectively
-        self._ran_set_up_class = False
+        # whether we have called unittest's setUp
         self._ran_set_up = False
 
     def _fail_fatally(self, exception: BaseException) -> NoReturn:
+        cause: BaseException | None = exception
+        while cause is not None:
+            if isinstance(cause, KeyboardInterrupt):
+                # We were interrupted part way through, and this is an error
+                # from cleaning up after that rather than a problem with the test.
+                raise KeyboardInterrupt from exception
+            cause = cause.__context__
+
         self.failed_fatally = True
         tb = traceback.format_exception(
             type(exception), exception, exception.__traceback__
@@ -330,24 +337,11 @@ class FuzzTarget:
             assert self._pytest_item_instance is not None
             # we're a unittest TestCase instance. Mimic the unittest lifecycle;
             # setUpClass / tearDownClass called around the entire class, and
-            # setUp / tearDown called around each test function. You can think of
-            # the lifecycle as setUpClass being a class-scoped fixture, and
-            # setUp being a function-scoped fixture, so any optimizations around
-            # switching states can apply here as well (eg do not setup/teardown
-            # the class when switching to a target in the same class).
+            # setUp / tearDown called around each test function.
             #
-            # setUpClass
-            #   setUp
-            #     test_a
-            #   tearDown
-            #   setUp
-            #     test_b
-            #   tearDown
-            # tearDownClass
-
-            assert isinstance(self.pytest_item.parent, Class)
-            self.pytest_item.parent.obj.setUpClass()
-            self._ran_set_up_class = True
+            # pytest calls setUpClass and tearDownClass from a class-scoped
+            # fixture, which we have just set up along with the others, but
+            # leaves setUp and tearDown to unittest.
             self._pytest_item_instance.setUp()
             self._ran_set_up = True
 
@@ -360,20 +354,14 @@ class FuzzTarget:
         # Like unittest, only tear down what was set up.
         instance, self._pytest_item_instance = self._pytest_item_instance, None
         ran_set_up, self._ran_set_up = self._ran_set_up, False
-        ran_set_up_class, self._ran_set_up_class = self._ran_set_up_class, False
         try:
+            if ran_set_up:
+                assert instance is not None
+                instance.tearDown()
+        finally:
             # we're only working with a single item, so we can just teardown
             # everything in order by passing None.
             self.pytest_item.session._setupstate.teardown_exact(None)
-        finally:
-            try:
-                if ran_set_up:
-                    assert instance is not None
-                    instance.tearDown()
-            finally:
-                if ran_set_up_class:
-                    assert isinstance(self.pytest_item.parent, Class)
-                    self.pytest_item.parent.obj.tearDownClass()
 
     def new_conjecture_data(self, *, choices: ChoicesT | None = None) -> ConjectureData:
         if choices is not None:
@@ -395,7 +383,6 @@ class FuzzTarget:
         to the minimal covering example.
         """
         data = self.new_conjecture_data()
-        # seen_count = len(self.provider.corpus.branch_counts)
         self._execute_once(data)
 
         data.freeze()
@@ -421,6 +408,7 @@ class FuzzTarget:
             self.stop_shrinking_at = self.provider.elapsed_time + SHRINK_TIMEOUT
             with contextlib.suppress(HitShrinkTimeoutError, RunIsComplete):
                 shrinker.shrink()
+            self.stop_shrinking_at = math.inf
 
             data = ConjectureData.for_choices(shrinker.shrink_target.choices)
             # make sure to carry over explain-phase comments
@@ -460,12 +448,6 @@ class FuzzTarget:
                 data.choices,
                 Observation.from_hypothesis(observation),
             )
-
-        # NOTE: this distillation logic works fine, it's just discovering new coverage
-        # much more slowly than jumping directly to mutational mode.
-        # if len(self.provider.corpus.branch_counts) > seen_count and not self._early_blackbox_mode:
-        #     self._start_phase(Phase.DISTILL)
-        #     self.corpus.distill(self._run_test_on, self.random)
 
     def _execute_once(self, data: ConjectureData) -> None:
         # Who observes this test case is up to data.observability. Data from

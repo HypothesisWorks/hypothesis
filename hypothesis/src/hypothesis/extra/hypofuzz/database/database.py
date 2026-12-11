@@ -159,7 +159,7 @@ class DatabaseEntry:
     @staticmethod
     @abc.abstractmethod
     def matches(full_key: bytes) -> bool:
-        pass
+        raise NotImplementedError
 
 
 class ReportEntry(DatabaseEntry):
@@ -262,18 +262,13 @@ class CorpusObservationEntry(DatabaseEntry):
         key: bytes,
         choices: HashableIterable[ChoiceT],
         observation: Observation,
-        *,
-        delete: bool = True,
     ) -> None:
         _check_observation(observation)
-        if not delete:
-            self.db.save(corpus_observation_key(key, choices), _encode(observation))
-            return
-
         existing_observations = list(self.fetch_all(key, choices))
         self.db.save(corpus_observation_key(key, choices), _encode(observation))
         for existing in existing_observations:
-            self.delete(key, choices, existing)
+            if existing != observation:
+                self.delete(key, choices, existing)
 
     def delete(
         self, key: bytes, choices: HashableIterable[ChoiceT], observation: Observation
@@ -334,9 +329,10 @@ class FailureEntry(DatabaseEntry):
             )
             for existing in existing_observations:
                 _check_observation(existing)
-                self.db.failure_observations(state=self.state).delete(
-                    key, choices, existing
-                )
+                if existing != observation:
+                    self.db.failure_observations(state=self.state).delete(
+                        key, choices, existing
+                    )
 
     def delete(
         self,
@@ -439,7 +435,8 @@ class FatalFailureEntry(DatabaseEntry):
         self.db.save(key + fatal_failure_key, _encode(failure))
 
     def delete(self, key: bytes) -> None:
-        for failure in self.fetch_all(key):
+        # list(), because we can't change the database while iterating over it
+        for failure in list(self.fetch_all(key)):
             self.db.delete(key + fatal_failure_key, _encode(failure))
 
     def fetch_all(self, key: bytes) -> Iterable[FatalFailure]:
@@ -472,7 +469,7 @@ class WorkerIdentityEntry(DatabaseEntry):
         self.db.save(self._key(uuid), _encode(worker_identity))
 
     def delete(self, uuid: bytes) -> None:
-        for worker_identity in self.fetch_all(uuid):
+        for worker_identity in list(self.fetch_all(uuid)):
             self.db.delete(self._key(uuid), _encode(worker_identity))
 
     def fetch(self, uuid: bytes) -> WorkerIdentity | None:
