@@ -70,7 +70,7 @@ def test_workers(tmp_path):
 
 
 def test_hub_shuts_down_workers_cleanly(tmp_path):
-    # Regression test for #246: when the hub finishes a full exploration pass
+    # Regression test for Zac-HD/hypofuzz#246: when the hub finishes a full exploration pass
     # (here, triggered by an always-failing test), it must signal workers to
     # exit before tearing down the Manager. Otherwise workers crash with
     # BrokenPipeError / FileNotFoundError on their next shared_state access.

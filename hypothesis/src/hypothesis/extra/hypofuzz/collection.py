@@ -21,7 +21,6 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from _pytest.nodes import Item
 from _pytest.skipping import evaluate_condition
-from packaging import version
 
 from hypothesis import HealthCheck, Phase, settings
 from hypothesis.database import BackgroundWriteDatabase
@@ -32,7 +31,27 @@ if TYPE_CHECKING:
     # is a Hypothesis entry point and is thus imported earlier than the others.
     from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
 
-pytest8 = version.parse(pytest.__version__) >= version.parse("8.0.0")
+pytest8 = int(pytest.__version__.split(".")[0]) >= 8
+
+NO_DATABASE_MESSAGE = """
+HypoFuzz saves its progress to the Hypothesis database, but the default
+`settings().database` is None, so there is nowhere to save it.
+
+This usually means that Hypothesis has detected that it is running in CI, and
+loaded its "ci" settings profile, which has no database. To fuzz here, register
+and load a settings profile with a database before your tests are collected,
+for example in conftest.py:
+
+    from hypothesis import settings
+    from hypothesis.database import DirectoryBasedExampleDatabase
+
+    settings.register_profile(
+        "fuzz",
+        database=DirectoryBasedExampleDatabase(".hypothesis/examples"),
+        derandomize=False,
+    )
+    settings.load_profile("fuzz")
+"""
 
 
 def has_true_skipif(item: Item) -> tuple[bool, str | None]:
@@ -56,6 +75,7 @@ class _ItemsCollector:
     def __init__(self) -> None:
         self.fuzz_targets: list[FuzzTarget] = []
         self.not_collected: dict[str, dict[str, Any]] = {}
+        self.no_database = False
 
     def _skip_because(
         self, status_reason: str, nodeid: str, kwargs: dict[str, Any] | None = None
@@ -76,7 +96,10 @@ class _ItemsCollector:
         # which is nice because we don't want to create a thread for every fuzz
         # process to handle the background writes.
         db = settings().database
-        assert db is not None
+        if db is None:
+            # collect_tests explains this, once pytest has finished.
+            self.no_database = True
+            return
         if not isinstance(db, BackgroundWriteDatabase):
             db = BackgroundWriteDatabase(db)
         hypofuzz_db = HypofuzzDatabase(db)
@@ -250,6 +273,8 @@ def collect_tests(args: Iterable[str], *, debug: bool = False) -> CollectionResu
         else:
             print(f"Exiting because pytest returned exit code {exit_code}")
         sys.exit(exit_code)
+    if collector.no_database:
+        sys.exit(NO_DATABASE_MESSAGE)
     elif debug or not collector.fuzz_targets:
         print("debug:" if debug else "no Hypothesis tests found:")
         print(out.getvalue())

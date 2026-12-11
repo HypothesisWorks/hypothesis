@@ -691,10 +691,13 @@ def npm(*args):
 
 
 def update_frontend_dependencies():
+    # npm-check-updates is pinned in package-lock.json like everything else, and
+    # we don't let any package run install scripts in this privileged job.
+    npm("ci", "--ignore-scripts")
     subprocess.check_call(
-        ["npx", "--yes", "npm-check-updates", "--upgrade"], cwd=FRONTEND
+        ["npx", "--no-install", "npm-check-updates", "--upgrade"], cwd=FRONTEND
     )
-    npm("install")
+    npm("install", "--ignore-scripts")
 
 
 def update_uv():

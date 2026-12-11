@@ -350,7 +350,7 @@ def test_desynced_timestamp():
 
 
 # ---------------------------------------------------------------------------
-# Regression tests for #244: AssertionError from stale or unsynced linearization
+# Regression tests for Zac-HD/hypofuzz#244: AssertionError from stale or unsynced linearization
 # state when reports arrive across workers with overlapping elapsed_times.
 # ---------------------------------------------------------------------------
 
@@ -508,7 +508,7 @@ def test_deterministic_tiebreaker_for_equal_timestamp_monotonic():
 @given(st.data())
 @settings(suppress_health_check=[HealthCheck.too_slow], report_multiple_bugs=False)
 def test_add_report_is_permutation_invariant(data):
-    # The heart of #244: no matter what order a set of reports arrives in,
+    # The heart of Zac-HD/hypofuzz#244: no matter what order a set of reports arrives in,
     # the linearization should produce the same result. Excluding REPLAY is
     # deliberate - its inclusion in linear_reports depends on the running
     # max behaviors/fingerprints and so is intentionally order-dependent.

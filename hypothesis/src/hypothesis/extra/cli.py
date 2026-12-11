@@ -127,7 +127,11 @@ else:
         try:
             from hypothesis.extra.hypofuzz.entrypoint import run_fuzzer
         except ImportError as err:
-            raise click.UsageError(FUZZ_MESSAGE.format(err.name)) from err
+            package = (err.name or "").partition(".")[0]
+            if package in ("", "hypothesis"):
+                # a bug in Hypothesis, rather than a missing dependency
+                raise
+            raise click.UsageError(FUZZ_MESSAGE.format(package)) from err
 
         # Check that none of our own options will be passed on to pytest instead.
         misplaced = set(pytest_args) & {opt for p in fuzz.params for opt in p.opts}

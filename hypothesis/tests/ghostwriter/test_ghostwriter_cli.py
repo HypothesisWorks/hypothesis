@@ -274,7 +274,8 @@ FUZZ_ENTRYPOINT = "hypothesis.extra.hypofuzz.entrypoint"
 
 def test_fuzz_explains_missing_dependencies(monkeypatch):
     # a None entry in sys.modules makes the import fail, as for a missing dependency
-    monkeypatch.setitem(sys.modules, FUZZ_ENTRYPOINT, None)
+    monkeypatch.delitem(sys.modules, FUZZ_ENTRYPOINT, raising=False)
+    monkeypatch.setitem(sys.modules, "psutil", None)
     result = CliRunner().invoke(cli.main, ["fuzz", "-n", "2", "--", "tests/"])
     assert result.exit_code == 2
     assert "pip install --upgrade 'hypothesis[fuzz]'" in result.output
@@ -309,3 +310,10 @@ def test_fuzz_rejects_its_own_options_after_separator(monkeypatch):
     assert result.exit_code == 2
     assert "fuzzer option '--port' would be passed to pytest instead" in result.output
     assert not calls
+
+
+def test_fuzz_does_not_blame_dependencies_for_our_own_import_errors(monkeypatch):
+    monkeypatch.setitem(sys.modules, FUZZ_ENTRYPOINT, None)
+    result = CliRunner().invoke(cli.main, ["fuzz"])
+    assert isinstance(result.exception, ImportError)
+    assert "hypothesis[fuzz]" not in result.output

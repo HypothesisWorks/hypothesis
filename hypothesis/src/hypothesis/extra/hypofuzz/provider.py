@@ -533,7 +533,7 @@ class HypofuzzProvider(PrimitiveProvider):
         self._state = State(
             choices=choices,
             data=data,
-            nodes_start=len(data.nodes),
+            nodes_start=len(data._nodes),
             fresh_provider=ConjectureData(random=self.random).provider,
             priority=priority,
             start_time=start,
@@ -836,7 +836,8 @@ class HypofuzzProvider(PrimitiveProvider):
         assert self._state is not None
         # Choice sequences include forced choices, which Hypothesis never asks
         # us for, so our position is its count of choices rather than ours.
-        index = len(self._state.data.nodes) - self._state.nodes_start
+        # (not len(data.nodes), which copies every node into a tuple)
+        index = len(self._state.data._nodes) - self._state.nodes_start
         if index >= len(self._state.choices):
             # past our prefix. draw a random choice
             return self._fresh_choice(choice_type, constraints)

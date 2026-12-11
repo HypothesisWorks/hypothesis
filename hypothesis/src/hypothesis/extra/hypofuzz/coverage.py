@@ -21,8 +21,6 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import _pytest
-import attr
-import attrs
 import pluggy
 import pytest
 import sortedcontainers
@@ -90,10 +88,6 @@ is_pytest_file = belongs_to(pytest)
 is__pytest_file = belongs_to(_pytest)
 is_sortedcontainers_file = belongs_to(sortedcontainers)
 is_watchdog_file = belongs_to(watchdog)
-# hypofuzz doesn't use attrs, but hypothesis does.
-# TODO migrate hypothesis off attrs and then drop this blacklist?
-is_attr_file = belongs_to(attr)
-is_attrs_file = belongs_to(attrs)
 
 
 stdlib_path = Path(os.__file__).parent
@@ -126,8 +120,6 @@ def should_trace(fname: str) -> bool:
         or is__pytest_file(fname)
         or is_sortedcontainers_file(fname)
         or is_watchdog_file(fname)
-        or is_attr_file(fname)
-        or is_attrs_file(fname)
     )
 
 

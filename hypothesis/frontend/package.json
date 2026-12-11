@@ -35,6 +35,7 @@
     "eslint": "^9.34.0",
     "eslint-plugin-react-hooks": "^6.0.0-rc.1",
     "eslint-plugin-simple-import-sort": "^12.1.1",
+    "npm-check-updates": "^23.1.1",
     "prettier": "^3.6.2",
     "rollup-plugin-license": "^3.7.2",
     "sass": "^1.92.0",

@@ -11,9 +11,11 @@
 import inspect
 import multiprocessing
 import os
+import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -371,3 +373,63 @@ def test_worker_survives_a_problem_during_setup(tmp_path, problem):
         # ...and is still going.
         so_far = inputs()
         wait_for(lambda: inputs() > so_far, timeout=30, interval=0.1)
+
+
+def test_shrunk_failure_replaces_the_unshrunk_one():
+    @given(st.integers())
+    def test(n):
+        assert n < 1000
+
+    target = fuzz_target(test)
+    while not target.has_found_failure:
+        target.run_one()
+
+    db, key = target.database, target.database_key
+    assert list(db.failures(state=FailureState.SHRUNK).fetch(key)) == [(1000,)]
+    assert list(db.failures(state=FailureState.UNSHRUNK).fetch(key)) == []
+
+
+def test_hub_shares_a_crashed_workers_tests_between_the_others(capsys):
+    nodeids = [f"test_a.py::test_{i}" for i in range(40)]
+    hub = FuzzWorkerHub(nodeids=nodeids, pytest_args=[], n_processes=4)
+    hub.shared_states = [{"hub_state": {}} for _ in range(4)]
+    hub.processes = [SimpleNamespace(pid=i, exitcode=None) for i in range(4)]
+
+    def assigned():
+        return [state["hub_state"].get("nodeids") for state in hub.shared_states]
+
+    hub._rebalance()
+    assert set().union(*assigned()) == set(nodeids)
+    assert capsys.readouterr().err == ""
+
+    hub.processes[1].exitcode = -11
+    del hub.shared_states[1]["hub_state"]["nodeids"]
+    for _ in range(2):
+        hub._rebalance()
+    live = [nodeids for nodeids in assigned() if nodeids is not None]
+    assert len(live) == 3
+    assert set().union(*live) == set(nodeids)
+    # we say so, once
+    assert capsys.readouterr().err.count("pid 1) exited unexpectedly") == 1
+
+
+def test_explains_that_it_needs_a_database(tmp_path):
+    # with no profile of its own, a test suite gets the "ci" profile in CI,
+    # which has no database.
+    (tmp_path / "test_a.py").write_text(
+        "from hypothesis import given, strategies as st\n\n"
+        "@given(st.none())\ndef test_a(_): ...\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        ["hypothesis", "fuzz", "--no-dashboard", "-n", "1", "--", str(tmp_path)],
+        env={**os.environ, "CI": "true"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "`settings().database` is None" in result.stderr
+    assert "INTERNALERROR" not in result.stdout + result.stderr

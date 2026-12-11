@@ -444,11 +444,12 @@ class FuzzTarget:
                 # The test is flaky. Keep the unshrunk failure, which has a traceback.
                 return
 
-            # move this failure from the unshrunk to the shrunk key.
+            # move this failure from the unshrunk to the shrunk key. It was
+            # saved as unshrunk under the choices which first failed.
             assert observation is not None
             self.database.failures(state=FailureState.UNSHRUNK).delete(
                 self.database_key,
-                data.choices,
+                result.choices,
             )
             self.database.failures(state=FailureState.SHRUNK).save(
                 self.database_key,
@@ -699,7 +700,7 @@ class FuzzWorker:
 
         # `shutdown` is set by the hub when it's about to tear down the Manager;
         # without breaking out here workers crash on the next shared_state access
-        # (issue #246).
+        # (Zac-HD/hypofuzz#246).
         while not self.shared_state["hub_state"].get("shutdown", False):
             self._update_targets(self.shared_state["hub_state"]["nodeids"])
 
@@ -814,6 +815,7 @@ class FuzzWorkerHub:
 
         self.shared_states: list[Mapping] = []
         self.processes: list[Process] = []
+        self._reported_crashes: set[int | None] = set()
 
     def start(self) -> None:
         with Manager() as manager:
@@ -866,7 +868,7 @@ class FuzzWorkerHub:
                 # Tell workers to exit, and wait for them to stop touching the
                 # shared state before we leave this `with Manager()` block.
                 # Otherwise they crash with BrokenPipeError / FileNotFoundError
-                # when the Manager tears down its IPC sockets (issue #246).
+                # when the Manager tears down its IPC sockets (Zac-HD/hypofuzz#246).
                 self._shutdown_workers()
             if crashed:
                 sys.exit("Exiting because a worker crashed")
@@ -905,19 +907,30 @@ class FuzzWorkerHub:
         # and only assign more as the estimator says it's worthwhile.
 
         assert len(self.shared_states) == self.n_processes
-        partitions = []
-        for i in range(self.n_processes):
+        # Share the tests between the workers which are still running, so that
+        # a crashed worker doesn't take its tests with it.
+        crashed = [process.exitcode is not None for process in self.processes]
+        for process, has_crashed in zip(self.processes, crashed, strict=True):
+            if has_crashed and process.pid not in self._reported_crashes:
+                self._reported_crashes.add(process.pid)
+                print(
+                    f"A fuzz worker (pid {process.pid}) exited unexpectedly with "
+                    f"code {process.exitcode}. Sharing its tests between the "
+                    "remaining workers.",
+                    file=sys.stderr,
+                )
+        states = [
+            state
+            for state, has_crashed in zip(self.shared_states, crashed, strict=True)
+            if not has_crashed
+        ]
+        for i, state in enumerate(states):
             # Round-robin for large test suites; all-on-all for tiny, etc.
             nodeids: set[str] = set()
-            for ix in range(self.n_processes):
-                nodeids.update(
-                    nodeid for nodeid in self.nodeids[i + ix :: self.n_processes]
-                )
+            for ix in range(len(states)):
+                nodeids.update(self.nodeids[i + ix :: len(states)])
                 if len(nodeids) >= 10:  # enough to prioritize between
                     break
-            partitions.append(nodeids)
-
-        for state, nodeids in zip(self.shared_states, partitions, strict=True):
             state["hub_state"]["nodeids"] = nodeids
 
 

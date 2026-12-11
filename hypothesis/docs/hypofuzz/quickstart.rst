@@ -27,7 +27,7 @@ Running ``hypothesis fuzz`` does two things:
 * Starts a local dashboard webserver.
 * Discovers and executes your Hypothesis tests with all available cores.
 
-These behaviors can be isolated with the ``--dashboard-only`` and ``--no-dashboard`` commands, respectively. The number of cores used can be controlled with ``-n/--num-processes``.
+These behaviors can be isolated with the ``--dashboard-only`` and ``--no-dashboard`` commands, respectively. The number of cores used can be controlled with ``-n/--numprocesses``.
 
 HypoFuzz uses :pypi:`pytest` to collect Hypothesis tests. ``hypothesis fuzz`` should therefore be run in a directory where pytest can discover your tests. To control how HypoFuzz collects tests, see :doc:`/hypofuzz/collection`.
 

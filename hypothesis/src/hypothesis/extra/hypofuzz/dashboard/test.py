@@ -259,7 +259,7 @@ class Test:
         # Every observation has UNKNOWN stability (the remaining Stability
         # variant), so there is no signal to compute a ratio from. Returning
         # a 0/0 ZeroDivisionError here used to tear down the dashboard
-        # websocket every time the UI polled (#245).
+        # websocket every time the UI polled (Zac-HD/hypofuzz#245).
         total = count_stable + count_unstable
         if total == 0:
             return None
