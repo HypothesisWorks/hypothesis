@@ -262,8 +262,7 @@ def update_pyproject_toml():
         flags=re.DOTALL,
     )
 
-    all_extras = sorted(set(sum(extras.values(), [])))
-    all_extras = json.dumps(all_extras).replace("\n", "\\n")
+    all_extras = json.dumps([f"hypothesis[{','.join(sorted(extras))}]"])
     content = re.sub(
         r"^all = \[.*\]$",
         f"all = {all_extras}",
