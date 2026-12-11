@@ -44,6 +44,7 @@ from inspect import (
     isclass,
     iscoroutinefunction,
     isgeneratorfunction,
+    ismethod,
 )
 from re import Pattern
 from types import EllipsisType, FunctionType, GenericAlias
@@ -2732,6 +2733,10 @@ def _functions(*, like, returns, pure):
             "The first argument to functions() must be a callable to imitate, "
             f"but got non-callable like={nicerepr(like)!r}"
         )
+    if not isclass(like) and not hasattr(like, "__name__"):
+        call = like.__call__
+        if ismethod(call):
+            like = call
     if pure and (
         iscoroutinefunction(like)
         or isgeneratorfunction(like)
