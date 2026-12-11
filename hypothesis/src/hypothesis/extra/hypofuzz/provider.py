@@ -215,6 +215,13 @@ class HypofuzzProvider(PrimitiveProvider):
 
         self.random = Random()
         self.phase: Phase | None = None
+        # Each ConjectureData takes its observability options from these when
+        # it is created, which is before we see the first test case, so we
+        # can't wait until _startup to set them.
+        # TODO: make this a context manager we enter in per_test_case_context_manager,
+        # so it resets after using hypofuzz?
+        hypothesis.internal.observability.OBSERVABILITY_CHOICES = True
+        hypothesis.internal.observability.OBSERVABILITY_COLLECT_COVERAGE = False
         # there's a subtle bug here: we don't want to defer computation of
         # database_key until _startup, because by then the _hypothesis_internal_add_digest
         # added to the shared inner_test function may have been changed to a
@@ -278,11 +285,6 @@ class HypofuzzProvider(PrimitiveProvider):
             db = BackgroundWriteDatabase(db)
 
         self.db = HypofuzzDatabase(db)
-
-        # TODO: make this a context manager we enter in per_test_case_context_manager,
-        # so it resets after using hypofuzz?
-        hypothesis.internal.observability.OBSERVABILITY_CHOICES = True
-        hypothesis.internal.observability.OBSERVABILITY_COLLECT_COVERAGE = False
 
         assert not self._started
         wrapped_test = current_build_context().wrapped_test

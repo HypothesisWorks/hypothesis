@@ -76,6 +76,7 @@ from hypothesis.internal.conjecture.engine import RunIsComplete
 from hypothesis.internal.escalation import InterestingOrigin, current_pytest_item
 from hypothesis.internal.observability import (
     InfoObservation,
+    ObservabilityConfig,
     TestCaseObservation,
     _imported_at,
     with_observability_callback,
@@ -495,6 +496,9 @@ class FuzzTarget:
             open(os.devnull, "w", encoding="utf-8") as null,
             redirect_stdout(null),
         ):
+            # data was created before we added our callback, and so decided
+            # then that nothing would observe it.
+            data.observability = ObservabilityConfig.current()
             try:
                 self.state._execute_once_for_engine(data)
             except StopTest:

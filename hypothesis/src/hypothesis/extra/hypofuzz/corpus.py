@@ -63,7 +63,11 @@ class Choices:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Choices):
             return NotImplemented
-        return choices_key(self.choices) == choices_key(other.choices)
+        # comparing the types first avoids a BytesWarning under `python -bb`,
+        # from comparing e.g. a bytes choice in one sequence to an int in the other.
+        return [type(choice) for choice in self.choices] == [
+            type(choice) for choice in other.choices
+        ] and choices_key(self.choices) == choices_key(other.choices)
 
     def __str__(self) -> str:
         return f"Choices({self.choices!r})"
