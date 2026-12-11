@@ -813,6 +813,11 @@ def documentation():
 @task()
 def website():
     subprocess.check_call([sys.executable, "-m", "pelican"], cwd=ROOT / "website")
+    # The site also hosts HypoFuzz running in the browser, at /demo/hypofuzz/
+    build_browser_dashboard()
+    shutil.copytree(
+        FRONTEND / "dist-browser", ROOT / "website" / "output" / "demo" / "hypofuzz"
+    )
 
 
 @task()

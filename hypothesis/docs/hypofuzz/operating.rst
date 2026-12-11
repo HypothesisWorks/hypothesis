@@ -54,9 +54,9 @@ As for the database on a distributed system, we recommend using Redis with :clas
 Running in the browser
 ----------------------
 
-HypoFuzz and its dashboard can also run entirely in a browser tab, using `Pyodide <https://pyodide.org>`__, with no server at all. We use this for our online demo, which fuzzes the tests of any GitHub repository or PyPI package you choose.
+HypoFuzz and its dashboard can also run entirely in a browser tab, using `Pyodide <https://pyodide.org>`__, with no server at all. We use this for `our online demo <https://hypothesis.works/demo/hypofuzz/>`__, which fuzzes the tests of any GitHub repository or PyPI package you choose.
 
-It works for pure-Python projects, and those whose compiled dependencies are `available in Pyodide <https://pyodide.org/en/stable/usage/packages-in-pyodide.html>`__. It fuzzes with a single worker, and keeps its database in memory, so everything it discovers is lost when you close the tab. For real fuzzing, use one of the setups above.
+It works for pure-Python projects, and those whose compiled dependencies are `available in Pyodide <https://pyodide.org/en/stable/usage/packages-in-pyodide.html>`__. As usual, the dashboard and each worker run separately, here in web workers, and communicate through the Hypothesis database, which is saved in the browser's storage so that you can pick up where you left off. Each worker is a whole Python interpreter in your tab though, so for real fuzzing, use one of the setups above.
 
 To build this version of the dashboard as a static site, in ``hypothesis/frontend/dist-browser``, run ``./build.sh build-browser-dashboard`` in a checkout of Hypothesis. You can then choose the project in the page, or link directly to one:
 
@@ -64,4 +64,4 @@ To build this version of the dashboard as a static site, in ``hypothesis/fronten
 * ``?pypi=name``, or ``?pypi=name==version``
 * ``?example``, for a few example tests
 
-each optionally followed by ``&path=some/tests``, to only collect tests from there.
+each optionally followed by ``&path=some/tests``, to only collect tests from there, or ``&workers=4``, to choose the number of workers.

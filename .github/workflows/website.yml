@@ -14,6 +14,9 @@ on:
     paths:
       - "website/**"
       - "brand/**"
+      # the website hosts HypoFuzz running in the browser, at /demo/hypofuzz/
+      - "hypothesis/frontend/**"
+      - "hypothesis/src/hypothesis/extra/hypofuzz/**"
       - ".github/workflows/website*.yml"
 
   # Allows you to run this workflow manually from the Actions tab
@@ -39,9 +42,15 @@ jobs:
           lfs: true
           persist-credentials: false
       - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        uses: ./.github/actions/install-base
         with:
           python-version: "3.14"
+          task: website
+      # for the HypoFuzz dashboard, which is built along with the website
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
       - name: Build website
         run: ./build.sh website
       # Serve this with e.g. `python -m http.server` instead of opening the

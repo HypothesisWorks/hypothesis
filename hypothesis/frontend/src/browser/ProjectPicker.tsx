@@ -76,10 +76,9 @@ function ProjectForm() {
           <a href="https://pyodide.org/en/stable/usage/packages-in-pyodide.html">
             available in Pyodide
           </a>
-          . It fuzzes with a single worker, and forgets everything when you close the
-          tab;{" "}
+          . Your progress is saved in this browser, for when you come back.{" "}
           <a href="https://hypothesis.readthedocs.io/en/latest/hypofuzz/">
-            run HypoFuzz yourself
+            Run HypoFuzz yourself
           </a>{" "}
           for the real thing.
         </p>

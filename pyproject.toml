@@ -137,7 +137,6 @@ excludes = [
     "hypothesis/src/hypothesis/extra/hypofuzz/database/**",
     "hypothesis/src/hypothesis/extra/hypofuzz/entrypoint.py",
     "hypothesis/src/hypothesis/extra/hypofuzz/hypofuzz.py",
-    "hypothesis/src/hypothesis/extra/hypofuzz/inprocess.py",
     "hypothesis/src/hypothesis/extra/hypofuzz/mutator.py",
     "hypothesis/src/hypothesis/extra/hypofuzz/provider.py",
     "hypothesis/src/hypothesis/extra/hypofuzz/utils.py",

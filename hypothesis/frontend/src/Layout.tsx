@@ -48,7 +48,9 @@ function BrowserControls() {
     <>
       <div className="sidebar__separator"></div>
       <div className="sidebar__project">
-        Fuzzing {status.source && describeSource(status.source)} in this tab
+        Fuzzing {status.source && describeSource(status.source)} in this tab, with{" "}
+        {status.workers} worker{status.workers === 1 ? "" : "s"}
+        {status.workerError && ` (a worker stopped: ${status.workerError})`}
       </div>
       <div
         className="sidebar__link sidebar__link--button"

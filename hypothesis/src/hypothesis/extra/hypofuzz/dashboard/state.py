@@ -11,10 +11,12 @@
 """The state behind the dashboard, kept up to date from database events."""
 
 from collections import defaultdict
+from collections.abc import Sequence
 from typing import Any, Literal
 
+from hypothesis import settings
 from hypothesis.database import ListenerEventT
-from hypothesis.extra.hypofuzz.collection import CollectionResult
+from hypothesis.extra.hypofuzz.collection import CollectionResult, collect_tests
 from hypothesis.extra.hypofuzz.dashboard.models import (
     AddFailuresEvent,
     AddObservationsEvent,
@@ -57,6 +59,19 @@ TESTS_BY_KEY: dict[bytes, "Test"] = {}
 LOADING_STATE: dict[bytes, bool] = {}
 COLLECTION_RESULT: CollectionResult | None = None
 db: HypofuzzDatabase | None = None
+
+
+def collect(pytest_args: Sequence[str]) -> None:
+    """Collect the tests to show, and find the database which their workers use."""
+    global COLLECTION_RESULT
+    global db
+
+    # we run a pytest collection step for the dashboard to pick up on the database
+    # from any custom profiles, and as a ground truth for what tests to display.
+    COLLECTION_RESULT = collect_tests(pytest_args)
+    database = settings().database
+    assert database is not None
+    db = HypofuzzDatabase(database)
 
 
 def _add_patch(

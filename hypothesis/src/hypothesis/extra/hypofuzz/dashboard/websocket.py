@@ -10,7 +10,10 @@
 
 import dataclasses
 import json
-from typing import Any, Protocol
+from typing import Any
+
+from starlette.routing import WebSocketRoute
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from hypothesis.extra.hypofuzz.dashboard import state
 from hypothesis.extra.hypofuzz.dashboard.models import (
@@ -30,12 +33,6 @@ from hypothesis.extra.hypofuzz.dashboard.test import Test
 from hypothesis.extra.hypofuzz.database import HypofuzzEncoder, ReportWithDiff
 
 websockets: set["HypofuzzWebsocket"] = set()
-
-
-class Transport(Protocol):
-    """Whatever carries our messages to a frontend, such as a websocket."""
-
-    async def send_text(self, data: str) -> None: ...
 
 
 def _sample_reports(
@@ -74,8 +71,14 @@ def _sample_reports(
 
 
 class HypofuzzWebsocket:
-    def __init__(self, websocket: Transport) -> None:
+    def __init__(self, websocket: WebSocket) -> None:
         self.websocket = websocket
+
+    async def accept(self) -> None:
+        await self.websocket.accept()
+
+    async def receive_json(self) -> None:
+        await self.websocket.receive_json()
 
     async def send_json(self, data: Any) -> None:
         await self.websocket.send_text(json.dumps(data, cls=HypofuzzEncoder))
@@ -152,7 +155,7 @@ class OverviewWebsocket(HypofuzzWebsocket):
 
 
 class TestWebsocket(HypofuzzWebsocket):
-    def __init__(self, websocket: Transport, nodeid: str) -> None:
+    def __init__(self, websocket: WebSocket, nodeid: str) -> None:
         super().__init__(websocket)
         self.nodeid = nodeid
 
@@ -231,3 +234,32 @@ async def broadcast_event(event: DashboardEventT) -> None:
     # avoid error on websocket disconnecting during iteration
     for websocket in websockets.copy():
         await websocket.on_event(event)
+
+
+async def websocket_route(websocket: WebSocket) -> None:
+    assert state.db is not None
+
+    nodeid = websocket.query_params.get("nodeid")
+    if nodeid is not None and nodeid not in state.TESTS:
+        # requesting a test page that doesn't exist
+        return
+
+    hypofuzz_websocket: HypofuzzWebsocket = (
+        TestWebsocket(websocket, nodeid)
+        if nodeid is not None
+        else OverviewWebsocket(websocket)
+    )
+    await hypofuzz_websocket.accept()
+    websockets.add(hypofuzz_websocket)
+
+    await hypofuzz_websocket.on_connect()
+    await hypofuzz_websocket.send_tests(state.TESTS)
+
+    try:
+        while True:
+            await hypofuzz_websocket.receive_json()
+    except WebSocketDisconnect:
+        websockets.remove(hypofuzz_websocket)
+
+
+websocket_routes = [WebSocketRoute("/ws", websocket_route)]

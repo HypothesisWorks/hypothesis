@@ -48,7 +48,7 @@ from hypothesis.database import ListenerEventT
 from hypothesis.errors import StopTest
 from hypothesis.extra.hypofuzz import detection
 from hypothesis.extra.hypofuzz.bayes import behaviors_per_second, softmax
-from hypothesis.extra.hypofuzz.collection import CollectionResult, collect_tests
+from hypothesis.extra.hypofuzz.collection import collect_tests
 from hypothesis.extra.hypofuzz.corpus import (
     get_shrinker,
 )
@@ -668,11 +668,10 @@ class FuzzWorker:
         while not self.shared_state["hub_state"].get("shutdown", False):
             self.step()
 
-    def setup(self, *, collected: CollectionResult | None = None) -> None:
+    def setup(self) -> None:
         self.worker_start = time.perf_counter()
 
-        if collected is None:
-            collected = collect_tests(self.pytest_args)
+        collected = collect_tests(self.pytest_args)
         self.collected_targets = {
             target.nodeid: target for target in collected.fuzz_targets
         }
@@ -792,6 +791,20 @@ class FuzzWorker:
         worker_state["expected_lifetime"] = None
 
         worker_state["valid_nodeids"] = [target.nodeid for target in self.valid_targets]
+
+
+def assign_nodeids(nodeids: Sequence[str], *, n_workers: int) -> list[set[str]]:
+    """Share the tests between the workers. Returns the tests for each worker."""
+    assignments = []
+    for i in range(n_workers):
+        # Round-robin for large test suites; all-on-all for tiny, etc.
+        assigned: set[str] = set()
+        for ix in range(n_workers):
+            assigned.update(nodeids[i + ix :: n_workers])
+            if len(assigned) >= 10:  # enough to prioritize between
+                break
+        assignments.append(assigned)
+    return assignments
 
 
 class FuzzWorkerHub:
@@ -921,13 +934,8 @@ class FuzzWorkerHub:
             for state, has_crashed in zip(self.shared_states, crashed, strict=True)
             if not has_crashed
         ]
-        for i, state in enumerate(states):
-            # Round-robin for large test suites; all-on-all for tiny, etc.
-            nodeids: set[str] = set()
-            for ix in range(len(states)):
-                nodeids.update(self.nodeids[i + ix :: len(states)])
-                if len(nodeids) >= 10:  # enough to prioritize between
-                    break
+        assignments = assign_nodeids(self.nodeids, n_workers=len(states))
+        for state, nodeids in zip(states, assignments, strict=True):
             state["hub_state"]["nodeids"] = nodeids
 
 

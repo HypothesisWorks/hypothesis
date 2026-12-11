@@ -16,8 +16,8 @@ export async function fetchData<T>(endpoint: string): Promise<T | null> {
   }
 
   if (USE_PYODIDE) {
-    const data = await getBackend().api(endpoint)
-    return data === null ? null : JSON.parse(data)
+    const body = await getBackend().get(`/api/${endpoint}`)
+    return body === null ? null : JSON.parse(body)
   }
 
   try {

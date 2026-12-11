@@ -20,25 +20,19 @@ from hypercorn.config import Config
 from hypercorn.trio import serve
 from starlette.applications import Starlette
 from starlette.responses import FileResponse, PlainTextResponse
-from starlette.routing import Mount, Route, WebSocketRoute
+from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
-from starlette.websockets import WebSocket, WebSocketDisconnect
 from trio import MemoryReceiveChannel
 
-from hypothesis import settings
 from hypothesis.database import ListenerEventT
-from hypothesis.extra.hypofuzz.collection import collect_tests
 from hypothesis.extra.hypofuzz.dashboard import state
 from hypothesis.extra.hypofuzz.dashboard.api import api_routes
 from hypothesis.extra.hypofuzz.dashboard.patching import start_patching_thread
 from hypothesis.extra.hypofuzz.dashboard.websocket import (
-    HypofuzzWebsocket,
-    OverviewWebsocket,
-    TestWebsocket,
     broadcast_event,
+    websocket_routes,
     websockets,
 )
-from hypothesis.extra.hypofuzz.database import HypofuzzDatabase
 from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
 
 
@@ -114,16 +108,11 @@ def start_dashboard_process(
     host: str = "localhost",
     print_status: bool = False,
 ) -> None:
-    # we run a pytest collection step for the dashboard to pick up on the database
-    # from any custom profiles, and as a ground truth for what tests to display.
     if print_status:
         print("collecting tests... ", end="", flush=True)
-    state.COLLECTION_RESULT = collect_tests(pytest_args)
+    state.collect(pytest_args)
     if print_status:
         print("done")
-    database = settings().database
-    assert database is not None
-    state.db = HypofuzzDatabase(database)
 
     start_patching_thread()
 
@@ -138,34 +127,8 @@ def start_dashboard_process(
     trio.run(run_dashboard, port, host)
 
 
-async def websocket_route(websocket: WebSocket) -> None:
-    assert state.db is not None
-
-    nodeid = websocket.query_params.get("nodeid")
-    if nodeid is not None and nodeid not in state.TESTS:
-        # requesting a test page that doesn't exist
-        return
-
-    hypofuzz_websocket: HypofuzzWebsocket = (
-        TestWebsocket(websocket, nodeid)
-        if nodeid is not None
-        else OverviewWebsocket(websocket)
-    )
-    await websocket.accept()
-    websockets.add(hypofuzz_websocket)
-
-    await hypofuzz_websocket.on_connect()
-    await hypofuzz_websocket.send_tests(state.TESTS)
-
-    try:
-        while True:
-            await websocket.receive_json()
-    except WebSocketDisconnect:
-        websockets.remove(hypofuzz_websocket)
-
-
 dist = Path(__file__).parent.parent / "frontend" / "dist"
-routes = [WebSocketRoute("/ws", websocket_route), *api_routes]
+routes = [*websocket_routes, *api_routes]
 if (dist / "index.html").exists():
     routes += [
         Mount("/assets", StaticFiles(directory=dist / "assets")),

@@ -1,4 +1,19 @@
-"""Fetches a project and starts fuzzing it. Runs under Pyodide, in worker.ts."""
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Fetches a project, then either fuzzes it or runs the dashboard for it.
+
+Runs under Pyodide, in worker.ts. As with ``hypothesis fuzz``, the workers and
+the dashboard each collect the tests for themselves, and communicate only
+through the Hypothesis database.
+"""
 
 import asyncio
 import configparser
@@ -14,6 +29,7 @@ from pathlib import Path
 import micropip
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
+from pyodide.ffi import to_js
 from pyodide.http import pyfetch
 
 PROJECTS = Path("/projects")
@@ -24,7 +40,7 @@ MAX_FILES = 3000
 MAX_FILE_SIZE = 512 * 1024
 SOURCE_SUFFIXES = {".py", ".pyi", ".toml", ".cfg", ".ini"}
 
-EXAMPLE = '''
+EXAMPLE = """
 from hypothesis import given, strategies as st
 
 
@@ -87,7 +103,7 @@ def test_classify_triangle(a, b, c):
     assert kind == classify_triangle(c, a, b)
     if kind == "equilateral":
         assert a == b == c
-'''
+"""
 
 
 class LoadError(Exception):
@@ -153,9 +169,7 @@ async def fetch_github(owner, repo, ref, report):
         what=what,
     )
     files = [
-        f["name"]
-        for f in (await listing.json())["files"]
-        if f["size"] <= MAX_FILE_SIZE
+        f["name"] for f in (await listing.json())["files"] if f["size"] <= MAX_FILE_SIZE
     ]
     # most important first, in case we have to leave some out
     files.sort(key=lambda name: (Path(name).suffix not in SOURCE_SUFFIXES, name))
@@ -255,19 +269,55 @@ async def install_requirements(root, report):
             report(f"Could not install {requirement}: {message}")
 
 
-async def load(source, send, report, fail):
-    """Fetch the project described by ``source``, and start fuzzing it.
+def mirrored_database(path, post):
+    from hypothesis.database import DirectoryBasedExampleDatabase, ExampleDatabase
 
-    Returns None, after calling ``fail``, if that didn't work out.
+    class MirroredDatabase(ExampleDatabase):
+        """A database which shares each change with its copies in the other
+        web workers, like a directory which they can all see."""
+
+        def __init__(self):
+            super().__init__()
+            self._db = DirectoryBasedExampleDatabase(path)
+
+        def __repr__(self):
+            return f"MirroredDatabase({path!r})"
+
+        def fetch(self, key):
+            return self._db.fetch(key)
+
+        def save(self, key, value):
+            self._db.save(key, value)
+            post("save", to_js(key), to_js(value))
+            self._broadcast_change(("save", (key, value)))
+
+        def delete(self, key, value):
+            self._db.delete(key, value)
+            post("delete", to_js(key), to_js(value))
+            self._broadcast_change(("delete", (key, value)))
+
+        def receive(self, operation, key, value):
+            """Apply a change which another worker made to its copy."""
+            key = bytes(key.to_py())
+            value = bytes(value.to_py())
+            getattr(self._db, operation)(key, value)
+            self._broadcast_change((operation, (key, value)))
+
+        # we tell our listeners about each change ourselves
+        def _start_listening(self):
+            pass
+
+        def _stop_listening(self):
+            pass
+
+    return MirroredDatabase()
+
+
+async def prepare(source, report, database_path, post):
+    """Fetch and install the project described by ``source``.
+
+    Returns the arguments for pytest to collect its tests, and the database.
     """
-    try:
-        return await _load(source.to_py(), send, report)
-    except LoadError as e:
-        fail(str(e))
-        return None
-
-
-async def _load(source, send, report):
     shutil.rmtree(PROJECTS, ignore_errors=True)
     if source["kind"] == "pypi":
         root = await fetch_pypi(source["name"], source.get("version"), report)
@@ -282,39 +332,79 @@ async def _load(source, send, report):
     os.chdir(root)
     sys.path.insert(0, str(root / "src" if (root / "src").is_dir() else root))
 
-    # Import these only now, so that we pick up a version of Hypothesis's
+    # Import this only now, so that we pick up a version of Hypothesis's
     # dependencies which the project might have pinned.
     from hypothesis import settings
-    from hypothesis.database import InMemoryExampleDatabase
-    from hypothesis.extra.hypofuzz import hypofuzz
-    from hypothesis.extra.hypofuzz.inprocess import InProcessFuzzer
 
-    # We can't respond to the page while shrinking, so don't do it for an hour.
-    hypofuzz.SHRINK_TIMEOUT = 10
-
-    settings.register_profile("hypofuzz-browser", database=InMemoryExampleDatabase())
+    database = mirrored_database(database_path, post)
+    settings.register_profile("hypofuzz-browser", database=database)
     settings.load_profile("hypofuzz-browser")
 
-    report("Collecting tests")
-    fuzzer = InProcessFuzzer(
-        [
-            *([source["path"]] if source.get("path") else []),
-            "-p",
-            "no:cacheprovider",
-            # options here are often for plugins which we haven't installed
-            "-o",
-            "addopts=",
-        ],
-        send=send,
-    )
+    pytest_args = [
+        *([source["path"]] if source.get("path") else []),
+        "-p",
+        "no:cacheprovider",
+        # options here are often for plugins which we haven't installed
+        "-o",
+        "addopts=",
+    ]
+    return pytest_args, database
+
+
+NO_TESTS = (
+    "Could not collect any Hypothesis tests to fuzz. If this project has some, "
+    "they might not be included in what we downloaded, or need something which "
+    "isn't available in the browser."
+)
+
+
+async def start(role, source, report, fail, database_path, post, index, n_workers):
+    """Start the dashboard for the project described by ``source``, or the
+    fuzz worker ``index`` of ``n_workers``.
+
+    Returns it, and the function to call with each change which another
+    worker makes to the database. Returns None, after calling ``fail``, if
+    we couldn't start.
+    """
     try:
-        fuzzer.start()
-    except SystemExit as e:
-        raise LoadError(
-            e.code
-            if isinstance(e.code, str)
-            else "Could not collect any Hypothesis tests to fuzz. If this project "
-            "has some, they might not be included in what we downloaded, or "
-            "need something which isn't available in the browser."
-        ) from None
-    return fuzzer
+        pytest_args, database = await prepare(
+            source.to_py(), report, database_path, post
+        )
+        report("Collecting tests")
+        try:
+            if role == "dashboard":
+                started = await start_dashboard(pytest_args)
+            else:
+                started = start_worker(pytest_args, index, n_workers)
+        except SystemExit as e:
+            raise LoadError(e.code if isinstance(e.code, str) else NO_TESTS) from None
+    except LoadError as e:
+        fail(str(e))
+        return None
+    return started, database.receive
+
+
+async def start_dashboard(pytest_args):
+    from hypothesis.extra.hypofuzz.dashboard.inprocess import InProcessDashboard
+
+    dashboard = InProcessDashboard(pytest_args)
+    await dashboard.start()
+    return dashboard
+
+
+def start_worker(pytest_args, index, n_workers):
+    from hypothesis.extra.hypofuzz import detection
+    from hypothesis.extra.hypofuzz.hypofuzz import FuzzWorker, assign_nodeids
+
+    detection._in_hypofuzz_run = True
+    worker = FuzzWorker(
+        pytest_args=pytest_args,
+        shared_state={"hub_state": {}, "worker_state": {"nodeids": {}}},
+    )
+    worker.setup()
+    # Every worker collects the same tests, so they agree on how to share
+    # them out without a hub to tell them.
+    worker.shared_state["hub_state"]["nodeids"] = assign_nodeids(
+        list(worker.collected_targets), n_workers=n_workers
+    )[index]
+    return worker
