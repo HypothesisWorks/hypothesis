@@ -176,11 +176,18 @@ class FuzzTarget:
         # or just by using pytest's class-based testing, this stores the class
         # instance so it can be properly set up and torn down.
         self._pytest_item_instance = None
-        # whether we have called unittest's setUpClass and setUp, respectively
-        self._ran_set_up_class = False
+        # whether we have called unittest's setUp
         self._ran_set_up = False
 
     def _fail_fatally(self, exception: BaseException) -> NoReturn:
+        cause: BaseException | None = exception
+        while cause is not None:
+            if isinstance(cause, KeyboardInterrupt):
+                # We were interrupted part way through, and this is an error
+                # from cleaning up after that rather than a problem with the test.
+                raise KeyboardInterrupt from exception
+            cause = cause.__context__
+
         self.failed_fatally = True
         tb = traceback.format_exception(
             type(exception), exception, exception.__traceback__
@@ -285,6 +292,9 @@ class FuzzTarget:
 
         assert self.pytest_item is not None
         assert self.fixtureinfo is not None
+        # The item's request remembers the fixtures it set up, even after they
+        # were torn down, so we need a fresh one each time we come back.
+        self.pytest_item._initrequest()
         # iter_parents is from function -> session, and listchain is from
         # session -> function. We want the latter here, as expected by
         # pytest.Session. (also, iter_parents only exists from pytest 8.1.1.)
@@ -330,24 +340,11 @@ class FuzzTarget:
             assert self._pytest_item_instance is not None
             # we're a unittest TestCase instance. Mimic the unittest lifecycle;
             # setUpClass / tearDownClass called around the entire class, and
-            # setUp / tearDown called around each test function. You can think of
-            # the lifecycle as setUpClass being a class-scoped fixture, and
-            # setUp being a function-scoped fixture, so any optimizations around
-            # switching states can apply here as well (eg do not setup/teardown
-            # the class when switching to a target in the same class).
+            # setUp / tearDown called around each test function.
             #
-            # setUpClass
-            #   setUp
-            #     test_a
-            #   tearDown
-            #   setUp
-            #     test_b
-            #   tearDown
-            # tearDownClass
-
-            assert isinstance(self.pytest_item.parent, Class)
-            self.pytest_item.parent.obj.setUpClass()
-            self._ran_set_up_class = True
+            # pytest calls setUpClass and tearDownClass from a class-scoped
+            # fixture, which we have just set up along with the others, but
+            # leaves setUp and tearDown to unittest.
             self._pytest_item_instance.setUp()
             self._ran_set_up = True
 
@@ -360,20 +357,14 @@ class FuzzTarget:
         # Like unittest, only tear down what was set up.
         instance, self._pytest_item_instance = self._pytest_item_instance, None
         ran_set_up, self._ran_set_up = self._ran_set_up, False
-        ran_set_up_class, self._ran_set_up_class = self._ran_set_up_class, False
         try:
+            if ran_set_up:
+                assert instance is not None
+                instance.tearDown()
+        finally:
             # we're only working with a single item, so we can just teardown
             # everything in order by passing None.
             self.pytest_item.session._setupstate.teardown_exact(None)
-        finally:
-            try:
-                if ran_set_up:
-                    assert instance is not None
-                    instance.tearDown()
-            finally:
-                if ran_set_up_class:
-                    assert isinstance(self.pytest_item.parent, Class)
-                    self.pytest_item.parent.obj.tearDownClass()
 
     def new_conjecture_data(self, *, choices: ChoicesT | None = None) -> ConjectureData:
         if choices is not None:
@@ -395,7 +386,6 @@ class FuzzTarget:
         to the minimal covering example.
         """
         data = self.new_conjecture_data()
-        # seen_count = len(self.provider.corpus.branch_counts)
         self._execute_once(data)
 
         data.freeze()
@@ -421,6 +411,7 @@ class FuzzTarget:
             self.stop_shrinking_at = self.provider.elapsed_time + SHRINK_TIMEOUT
             with contextlib.suppress(HitShrinkTimeoutError, RunIsComplete):
                 shrinker.shrink()
+            self.stop_shrinking_at = math.inf
 
             data = ConjectureData.for_choices(shrinker.shrink_target.choices)
             # make sure to carry over explain-phase comments
@@ -449,23 +440,19 @@ class FuzzTarget:
                 return
 
             # move this failure from the unshrunk to the shrunk key. It was
-            # saved as unshrunk under the choices which first failed.
+            # saved as unshrunk under the choices which first failed. We save
+            # before deleting, so that the failure is never missing if we are
+            # stopped part way or the dashboard reads in between.
             assert observation is not None
-            self.database.failures(state=FailureState.UNSHRUNK).delete(
-                self.database_key,
-                result.choices,
-            )
             self.database.failures(state=FailureState.SHRUNK).save(
                 self.database_key,
                 data.choices,
                 Observation.from_hypothesis(observation),
             )
-
-        # NOTE: this distillation logic works fine, it's just discovering new coverage
-        # much more slowly than jumping directly to mutational mode.
-        # if len(self.provider.corpus.branch_counts) > seen_count and not self._early_blackbox_mode:
-        #     self._start_phase(Phase.DISTILL)
-        #     self.corpus.distill(self._run_test_on, self.random)
+            self.database.failures(state=FailureState.UNSHRUNK).delete(
+                self.database_key,
+                result.choices,
+            )
 
     def _execute_once(self, data: ConjectureData) -> None:
         # Who observes this test case is up to data.observability. Data from
@@ -661,6 +648,14 @@ class FuzzWorker:
         self._current_target = target
 
     def start(self) -> None:
+        self.setup()
+        # `shutdown` is set by the hub when it's about to tear down the Manager;
+        # without breaking out here workers crash on the next shared_state access
+        # (Zac-HD/hypofuzz#246).
+        while not self.shared_state["hub_state"].get("shutdown", False):
+            self.step()
+
+    def setup(self) -> None:
         self.worker_start = time.perf_counter()
 
         collected = collect_tests(self.pytest_args)
@@ -688,103 +683,115 @@ class FuzzWorker:
         self.db.worker_uuids.save(process_uuid().encode("ascii"))
         self.db.worker_identities.save(self.worker_identity)
 
-        # `shutdown` is set by the hub when it's about to tear down the Manager;
-        # without breaking out here workers crash on the next shared_state access
-        # (Zac-HD/hypofuzz#246).
-        while not self.shared_state["hub_state"].get("shutdown", False):
-            self._update_targets(self.shared_state["hub_state"]["nodeids"])
+    def step(self, *, budget: float = math.inf) -> None:
+        """Fuzz one of our targets for a while, stopping early after ``budget``
+        seconds."""
+        deadline = time.perf_counter() + budget
+        self._update_targets(self.shared_state["hub_state"]["nodeids"])
 
-            # it's possible to go through an interim period where we have no nodeids,
-            # but the hub still has nodeids to assign. We don't want the worker to
-            # exit in this case, but rather keep waiting for nodeids. Even if n_workers
-            # exceeds n_tests, we still want to keep all workers alive, because the
-            # hub will assign the same test to multiple workers simultaneously.
-            if self.valid_targets:
-                # choose the next target to fuzz with probability equal to the softmax
-                # of its estimator. aka boltzmann exploration
-                estimators = [
-                    behaviors_per_second(target) for target in self.valid_targets
-                ]
-                estimators = softmax(estimators)
-                # softmax might return 0.0 probability for some targets if there is
-                # a substantial gap in estimator values (e.g. behaviors_per_second=1_000
-                # vs behaviors_per_second=1.0). We don't expect this to happen normally,
-                # but it might when our estimator state is just getting started.
-                #
-                # Mix in a uniform probability of 1%, so we will eventually get out of
-                # such a hole.
-                if self.random.random() < 0.01:
-                    target = self.random.choice(self.valid_targets)
-                else:
-                    target = self.random.choices(
-                        self.valid_targets, weights=estimators, k=1
-                    )[0]
-
-                try:
-                    self._switch_to_target(target)
-                    # TODO we should scale this n up if our estimator expects that it will
-                    # take a long time to discover a new behavior, to reduce the overhead
-                    # of switching targets.
-                    # (possibly also scale with runtime?)
-                    for _ in range(100):
-                        if target.has_found_failure:
-                            # stop as soon as we find a failure. We don't need to
-                            # check target.failed_fatally, that's done by the
-                            # try/except.
-                            break
-                        target.run_one()
-                except FailedFatally:
-                    assert target.failed_fatally
-                except SkippedDuringSetup:
-                    assert target.skipped_dynamically
-                except skip_exceptions_to_reraise() as e:
-                    # Hypothesis re-raises testing framework skip exceptions like
-                    # pytest.skip. Because hypofuzz *is* the testing framework here,
-                    # we catch and handle this here.
-                    #
-                    # The dashboard has special-cased ui for interesting_origin
-                    # strings which look like they are from a "skip exception":
-                    # a "dynamically skipped" status, and not showing it on the
-                    # failure card.
-                    observation = target.provider.most_recent_observation
-                    assert observation is not None
-                    origin = InterestingOrigin.from_exception(e)
-                    # hypothesis just reraises the skip exception; it doesn't
-                    # think that it failed. Update the required fields
-                    observation = dataclasses.replace(
-                        observation,
-                        status="failed",
-                        status_reason=str(origin),
-                        metadata=dataclasses.replace(
-                            observation.metadata,
-                            interesting_origin=origin,
-                            traceback="".join(traceback.format_exception(e)),
-                        ),
-                    )
-                    assert observation.metadata.choice_nodes is not None
-                    target.database.failures(state=FailureState.SHRUNK).save(
-                        target.database_key,
-                        tuple(n.value for n in observation.metadata.choice_nodes),
-                        Observation.from_hypothesis(observation),
-                    )
-                    target.skipped_dynamically = True
-
-                worker_state = self.shared_state["worker_state"]
-                worker_state["nodeids"][target.nodeid] = {
-                    "behavior_rates": None,
-                }
+        # it's possible to go through an interim period where we have no nodeids,
+        # but the hub still has nodeids to assign. We don't want the worker to
+        # exit in this case, but rather keep waiting for nodeids. Even if n_workers
+        # exceeds n_tests, we still want to keep all workers alive, because the
+        # hub will assign the same test to multiple workers simultaneously.
+        if self.valid_targets:
+            # choose the next target to fuzz with probability equal to the softmax
+            # of its estimator. aka boltzmann exploration
+            estimators = [behaviors_per_second(target) for target in self.valid_targets]
+            estimators = softmax(estimators)
+            # softmax might return 0.0 probability for some targets if there is
+            # a substantial gap in estimator values (e.g. behaviors_per_second=1_000
+            # vs behaviors_per_second=1.0). We don't expect this to happen normally,
+            # but it might when our estimator state is just getting started.
+            #
+            # Mix in a uniform probability of 1%, so we will eventually get out of
+            # such a hole.
+            if self.random.random() < 0.01:
+                target = self.random.choice(self.valid_targets)
             else:
-                time.sleep(0.1)
+                target = self.random.choices(
+                    self.valid_targets, weights=estimators, k=1
+                )[0]
 
-            # give the hub up-to-date estimator states
-            current_lifetime = time.perf_counter() - self.worker_start
+            try:
+                self._switch_to_target(target)
+                # TODO we should scale this n up if our estimator expects that it will
+                # take a long time to discover a new behavior, to reduce the overhead
+                # of switching targets.
+                # (possibly also scale with runtime?)
+                for _ in range(100):
+                    if target.has_found_failure:
+                        # stop as soon as we find a failure. We don't need to
+                        # check target.failed_fatally, that's done by the
+                        # try/except.
+                        break
+                    target.run_one()
+                    if time.perf_counter() > deadline:
+                        break
+            except FailedFatally:
+                assert target.failed_fatally
+            except SkippedDuringSetup:
+                assert target.skipped_dynamically
+            except skip_exceptions_to_reraise() as e:
+                # Hypothesis re-raises testing framework skip exceptions like
+                # pytest.skip. Because hypofuzz *is* the testing framework here,
+                # we catch and handle this here.
+                #
+                # The dashboard has special-cased ui for interesting_origin
+                # strings which look like they are from a "skip exception":
+                # a "dynamically skipped" status, and not showing it on the
+                # failure card.
+                observation = target.provider.most_recent_observation
+                assert observation is not None
+                origin = InterestingOrigin.from_exception(e)
+                # hypothesis just reraises the skip exception; it doesn't
+                # think that it failed. Update the required fields
+                observation = dataclasses.replace(
+                    observation,
+                    status="failed",
+                    status_reason=str(origin),
+                    metadata=dataclasses.replace(
+                        observation.metadata,
+                        interesting_origin=origin,
+                        traceback="".join(traceback.format_exception(e)),
+                    ),
+                )
+                assert observation.metadata.choice_nodes is not None
+                target.database.failures(state=FailureState.SHRUNK).save(
+                    target.database_key,
+                    tuple(n.value for n in observation.metadata.choice_nodes),
+                    Observation.from_hypothesis(observation),
+                )
+                target.skipped_dynamically = True
+
             worker_state = self.shared_state["worker_state"]
-            worker_state["current_lifetime"] = current_lifetime
-            worker_state["expected_lifetime"] = None
+            worker_state["nodeids"][target.nodeid] = {
+                "behavior_rates": None,
+            }
+        else:
+            time.sleep(0.1)
 
-            worker_state["valid_nodeids"] = [
-                target.nodeid for target in self.valid_targets
-            ]
+        # give the hub up-to-date estimator states
+        current_lifetime = time.perf_counter() - self.worker_start
+        worker_state = self.shared_state["worker_state"]
+        worker_state["current_lifetime"] = current_lifetime
+        worker_state["expected_lifetime"] = None
+
+        worker_state["valid_nodeids"] = [target.nodeid for target in self.valid_targets]
+
+
+def assign_nodeids(nodeids: Sequence[str], *, n_workers: int) -> list[set[str]]:
+    """Share the tests between the workers. Returns the tests for each worker."""
+    assignments = []
+    for i in range(n_workers):
+        # Round-robin for large test suites; all-on-all for tiny, etc.
+        assigned: set[str] = set()
+        for ix in range(n_workers):
+            assigned.update(nodeids[(i + ix) % n_workers :: n_workers])
+            if len(assigned) >= 10:  # enough to prioritize between
+                break
+        assignments.append(assigned)
+    return assignments
 
 
 class FuzzWorkerHub:
@@ -914,13 +921,8 @@ class FuzzWorkerHub:
             for state, has_crashed in zip(self.shared_states, crashed, strict=True)
             if not has_crashed
         ]
-        for i, state in enumerate(states):
-            # Round-robin for large test suites; all-on-all for tiny, etc.
-            nodeids: set[str] = set()
-            for ix in range(len(states)):
-                nodeids.update(self.nodeids[i + ix :: len(states)])
-                if len(nodeids) >= 10:  # enough to prioritize between
-                    break
+        assignments = assign_nodeids(self.nodeids, n_workers=len(states))
+        for state, nodeids in zip(states, assignments, strict=True):
             state["hub_state"]["nodeids"] = nodeids
 
 

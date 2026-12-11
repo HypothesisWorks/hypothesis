@@ -1,0 +1,505 @@
+# This file is part of Hypothesis, which may be found at
+# https://github.com/HypothesisWorks/hypothesis/
+#
+# Copyright the Hypothesis Authors.
+# Individual contributors are listed in AUTHORS.rst and the git log.
+#
+# This Source Code Form is subject to the terms of the Mozilla Public License,
+# v. 2.0. If a copy of the MPL was not distributed with this file, You can
+# obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Tests for how the dashboard tracks the database, without serving anything."""
+
+import dataclasses
+import json
+import threading
+from queue import Empty
+from types import SimpleNamespace
+
+import pytest
+import requests
+import trio
+
+from hypothesis.database import InMemoryExampleDatabase
+from hypothesis.extra.hypofuzz.collection import CollectionResult, collect_tests
+from hypothesis.extra.hypofuzz.dashboard import (
+    dashboard,
+    models,
+    patching,
+    state,
+    websocket,
+)
+from hypothesis.extra.hypofuzz.dashboard.models import DashboardEventType
+from hypothesis.extra.hypofuzz.dashboard.test import Test
+from hypothesis.extra.hypofuzz.dashboard.websocket import _sample_reports, websockets
+from hypothesis.extra.hypofuzz.database import (
+    FailureState,
+    FatalFailure,
+    HypofuzzDatabase,
+    ObservationStatus,
+    Stability,
+)
+from hypothesis.extra.hypofuzz.database.database import DatabaseEvent, DatabaseEventKey
+
+from tests.common.debug import minimal
+from tests.hypofuzz.common import (
+    WAIT,
+    collect,
+    free_port,
+    is_serving,
+    read_websocket,
+    wait_for,
+    write_test_for_this_process,
+)
+from tests.hypofuzz.test_database import observations, reports
+
+OTHER_KEY = b"k" * DatabaseEvent.DATABASE_KEY_LENGTH
+OBSERVATION = dataclasses.replace(
+    minimal(observations()),
+    status=ObservationStatus.FAILED,
+    status_reason="reason",
+    property="unknown",
+)
+REPORT = dataclasses.replace(minimal(reports()), nodeid="unknown")
+
+
+class Recorder:
+    """Stands in for a starlette WebSocket."""
+
+    def __init__(self):
+        self.sent = []
+
+    async def send_text(self, text):
+        self.sent.append(json.loads(text))
+
+    @property
+    def types(self):
+        return [DashboardEventType(event["type"]) for event in self.sent]
+
+
+@pytest.fixture
+def dash(monkeypatch):
+    (target,) = collect("""
+        @given(st.integers())
+        def test_a(n):
+            pass
+        """).fuzz_targets
+    db = HypofuzzDatabase(InMemoryExampleDatabase())
+    not_collected = {"test_b": {"status_reason": "skip"}}
+    collected = CollectionResult([target], not_collected)
+    monkeypatch.setattr(state, "COLLECTION_RESULT", collected)
+    monkeypatch.setattr(state, "db", db)
+    for name in ["TESTS", "TESTS_BY_KEY", "LOADING_STATE"]:
+        monkeypatch.setattr(state, name, {})
+    yield SimpleNamespace(
+        db=db,
+        key=target.database_key,
+        key_str=target.database_key_str,
+        nodeid=target.nodeid,
+        load=lambda: state.load_initial_state(target),
+    )
+    websockets.clear()
+
+
+def save(key, value, *, database_key=OTHER_KEY):
+    return DatabaseEvent(type="save", database_key=database_key, key=key, value=value)
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        save(DatabaseEventKey.REPORT, REPORT),
+        save(DatabaseEventKey.FAILURE_SHRUNK_OBSERVATION, OBSERVATION),
+        save(DatabaseEventKey.ROLLING_OBSERVATION, OBSERVATION),
+        save(DatabaseEventKey.CORPUS_OBSERVATION, OBSERVATION),
+        save(DatabaseEventKey.FAILURE_FATAL, FatalFailure("unknown", "traceback")),
+        DatabaseEvent(
+            type="delete",
+            database_key=OTHER_KEY,
+            key=DatabaseEventKey.FAILURE_SHRUNK_OBSERVATION,
+            value=None,
+        ),
+        # we get what we need from the observations of the corpus
+        save(DatabaseEventKey.CORPUS, (1,)),
+        DatabaseEvent(
+            type="delete",
+            database_key=OTHER_KEY,
+            key=DatabaseEventKey.CORPUS,
+            value=(1,),
+        ),
+    ],
+)
+def test_ignores_events_it_has_no_use_for(dash, event):
+    dash.load()
+    assert state.dashboard_event(event) is None
+
+
+def test_rejects_unknown_event_types(dash):
+    event = DatabaseEvent(
+        type="rename", database_key=dash.key, key=DatabaseEventKey.REPORT, value=None
+    )
+    with pytest.raises(ValueError, match="Unknown database event type"):
+        state.dashboard_event(event)
+
+
+def test_tracks_reports_observations_and_failures(dash):
+    dash.load()
+    test = state.TESTS[dash.nodeid]
+    observation = dataclasses.replace(OBSERVATION, property=dash.nodeid)
+    report = dataclasses.replace(REPORT, nodeid=dash.nodeid)
+
+    event = state.dashboard_event(save(DatabaseEventKey.REPORT, report))
+    assert isinstance(event, models.AddReportsEvent)
+    assert len(test.linear_reports) == 1
+
+    event = state.dashboard_event(
+        save(DatabaseEventKey.FAILURE_UNSHRUNK_OBSERVATION, observation)
+    )
+    assert isinstance(event, models.AddFailuresEvent)
+    assert test.failures == {"reason": (FailureState.UNSHRUNK, observation)}
+
+    for key, kind in [
+        (DatabaseEventKey.ROLLING_OBSERVATION, "rolling"),
+        (DatabaseEventKey.CORPUS_OBSERVATION, "corpus"),
+    ]:
+        event = state.dashboard_event(save(key, observation))
+        assert isinstance(event, models.AddObservationsEvent)
+        assert event.observation_type == kind
+    assert test.rolling_observations == [observation]
+    assert test.corpus_observations == [observation]
+
+
+def test_tracks_fatal_failures(dash):
+    dash.load()
+    test = state.TESTS[dash.nodeid]
+    failure = FatalFailure(dash.nodeid, "traceback")
+
+    event = state.dashboard_event(
+        save(DatabaseEventKey.FAILURE_FATAL, failure, database_key=dash.key)
+    )
+    assert event == models.SetFatalFailureEvent(dash.nodeid, {"traceback": "traceback"})
+    assert test.fatal_failure == failure
+
+    event = state.dashboard_event(
+        DatabaseEvent(
+            type="delete",
+            database_key=dash.key,
+            key=DatabaseEventKey.FAILURE_FATAL,
+            value=None,
+        )
+    )
+    assert event == models.SetFatalFailureEvent(dash.nodeid, None)
+    assert test.fatal_failure is None
+
+
+def test_rescans_failures_when_one_is_deleted(dash):
+    dash.load()
+    failures = dash.db.failures(state=FailureState.SHRUNK)
+    observation = dataclasses.replace(OBSERVATION, property=dash.nodeid)
+    for choices in [(1,), (2, 3), (4, 5, 6)]:
+        failures.save(dash.key, choices, observation)
+    # a failure which never got its observation
+    dash.db.failure_observations(state=FailureState.SHRUNK).delete(
+        dash.key, (1,), observation
+    )
+
+    event = state.dashboard_event(
+        DatabaseEvent(
+            type="delete",
+            database_key=dash.key,
+            key=DatabaseEventKey.FAILURE_SHRUNK_OBSERVATION,
+            value=None,
+        )
+    )
+    assert isinstance(event, models.SetFailuresEvent)
+    # we show one failure for each distinct error
+    assert list(event.failures) == ["reason"]
+    assert state.TESTS[dash.nodeid].failures == {
+        "reason": (FailureState.SHRUNK, observation)
+    }
+
+
+def test_forgets_a_client_which_cannot_be_sent_to():
+    class Closed:
+        async def send_text(self, text):
+            raise RuntimeError("closed")
+
+    recorder = Recorder()
+    closed = websocket.OverviewWebsocket(Closed())
+    websockets.update([closed, websocket.OverviewWebsocket(recorder)])
+    try:
+        trio.run(websocket.broadcast_event, models.TestLoadFinishedEvent(["test"]))
+        assert closed not in websockets
+        assert recorder.types == [DashboardEventType.TEST_LOAD_FINISHED]
+    finally:
+        websockets.clear()
+
+
+def test_overview_webclientskips_observations():
+    recorder = Recorder()
+    client = websocket.OverviewWebsocket(recorder)
+
+    async def main():
+        await client.on_event(models.AddObservationsEvent("test", "rolling", []))
+        await client.on_event(models.TestLoadFinishedEvent(["test"]))
+
+    trio.run(main)
+    assert recorder.types == [DashboardEventType.TEST_LOAD_FINISHED]
+
+
+def test_test_webclientsends_only_events_for_its_test():
+    recorder = Recorder()
+    client = websocket.TestWebsocket(recorder, "test")
+
+    async def main():
+        await client.send_tests({})
+        await client.on_event(
+            models.SetStatusEvent(count_tests=1, count_tests_loaded=1)
+        )
+        await client.on_event(models.TestLoadFinishedEvent(["other"]))
+        await client.on_event(models.AddReportsEvent("other", "worker", []))
+        assert recorder.sent == []
+        await client.on_event(models.TestLoadFinishedEvent(["test"]))
+        await client.on_event(models.AddReportsEvent("test", "worker", []))
+
+    trio.run(main)
+    assert recorder.types == [
+        DashboardEventType.TEST_LOAD_FINISHED,
+        DashboardEventType.ADD_REPORTS,
+    ]
+
+
+def serve(dash, *, save=lambda: None, client):
+    """
+    Run the dashboard in this process. Once it has loaded, call save() from
+    its own thread, and then client(port) from another.
+    """
+    port = free_port()
+
+    def wait_until_loaded():
+        wait_for(lambda: state.LOADING_STATE.get(dash.key), interval=0.01)
+
+    async def main():
+        with trio.fail_after(WAIT):
+            async with trio.open_nursery() as nursery:
+                nursery.start_soon(dashboard.run_dashboard, port, "localhost")
+                await trio.to_thread.run_sync(wait_until_loaded)
+                save()
+                await trio.to_thread.run_sync(client, port)
+                nursery.cancel_scope.cancel()
+
+    trio.run(main)
+
+
+def test_dashboard_follows_the_database(dash):
+    recorder = Recorder()
+    websockets.add(websocket.OverviewWebsocket(recorder))
+    report = dataclasses.replace(REPORT, nodeid=dash.nodeid)
+
+    def save():
+        # we only pass on the last of these: we don't understand the first,
+        # haven't loaded the test for the second, and don't use the third.
+        dash.db._db.save(b"key", b"value")
+        dash.db.reports.save(OTHER_KEY, REPORT)
+        dash.db.corpus.save(dash.key, (1,))
+        dash.db.reports.save(dash.key, report)
+
+    serve(
+        dash,
+        save=save,
+        client=lambda port: wait_for(
+            lambda: DashboardEventType.ADD_REPORTS in recorder.types, interval=0.01
+        ),
+    )
+    assert recorder.types == [
+        DashboardEventType.SET_STATUS,
+        DashboardEventType.ADD_TESTS,
+        DashboardEventType.TEST_LOAD_FINISHED,
+        DashboardEventType.ADD_REPORTS,
+    ]
+    assert len(state.TESTS[dash.nodeid].linear_reports) == 1
+
+
+def test_serves_api_and_websockets(dash):
+    nodeid = dash.nodeid
+    observation = dataclasses.replace(OBSERVATION, property=nodeid)
+    report = dataclasses.replace(REPORT, nodeid=nodeid, database_key=dash.key_str)
+    dash.db.reports.save(dash.key, report)
+    dash.db.rolling_observations.save(dash.key, observation, discard_over=10)
+    dash.db.corpus.save(dash.key, (1,))
+    dash.db.corpus_observations.save(dash.key, (1,), observation)
+    dash.db.failures(state=FailureState.SHRUNK).save(dash.key, (2,), observation)
+    dash.db.fatal_failures.save(dash.key, FatalFailure(nodeid, "traceback"))
+
+    def get(port, path):
+        response = requests.get(f"http://localhost:{port}{path}", timeout=WAIT)
+        response.raise_for_status()
+        return response.json()
+
+    def loaded(events):
+        return events[-1]["type"] == DashboardEventType.TEST_LOAD_FINISHED.value
+
+    def client(port):
+        wait_for(lambda: is_serving(port), interval=0.01)
+        # this comes from another thread, like those from a database on disk
+        later = dataclasses.replace(report, elapsed_time=report.elapsed_time + 1)
+        dash.db.reports.save(dash.key, later)
+
+        assert get(port, "/api/tests/").keys() == {nodeid}
+        test = get(port, f"/api/tests/{nodeid}")
+        assert test["fatal_failure"] == {"traceback": "traceback"}
+        assert test["failures"].keys() == {"reason"}
+        assert len(test["rolling_observations"]) == 1
+        assert len(test["corpus_observations"]) == 1
+
+        def reports():
+            tests = get(port, "/api/backing_state/tests")
+            return tests[nodeid]["reports_by_worker"][report.worker_uuid]
+
+        wait_for(lambda: len(reports()) == 2, interval=0.01)
+        observations = get(port, "/api/backing_state/observations")
+        assert {k: len(v) for k, v in observations[nodeid].items()} == {
+            "rolling": 1,
+            "corpus": 1,
+        }
+        patches = {"failing": None, "covering": None}
+        assert get(port, f"/api/patches/{nodeid}") == patches
+        url = f"http://localhost:{port}/api/patches/unknown"
+        assert requests.get(url, timeout=WAIT).status_code == 404
+        assert get(port, "/api/available_patches/") == []
+        status = [
+            {"nodeid": nodeid, "status": "collected"},
+            {"nodeid": "test_b", "status": "not_collected", "status_reason": "skip"},
+        ]
+        assert get(port, "/api/collection_status/") == status
+        assert get(port, "/api/backing_state/api") == {
+            "collection_status": status,
+            "patches": {nodeid: patches},
+        }
+
+        # the overview gets every test and its reports, but not observations
+        events = read_websocket(port, until=loaded)
+        assert [DashboardEventType(event["type"]) for event in events] == [
+            DashboardEventType.SET_STATUS,
+            DashboardEventType.ADD_TESTS,
+            DashboardEventType.ADD_REPORTS,
+            DashboardEventType.TEST_LOAD_FINISHED,
+        ]
+        assert len(events[2]["reports"]) == 2
+        # the page for a test also gets its observations
+        events = read_websocket(port, nodeid=nodeid, until=loaded)
+        assert [DashboardEventType(event["type"]) for event in events] == [
+            DashboardEventType.ADD_TESTS,
+            DashboardEventType.ADD_REPORTS,
+            DashboardEventType.ADD_OBSERVATIONS,
+            DashboardEventType.ADD_OBSERVATIONS,
+            DashboardEventType.TEST_LOAD_FINISHED,
+        ]
+        assert [len(event["observations"]) for event in events[2:4]] == [1, 1]
+        assert read_websocket(port, nodeid="unknown", until=loaded) == []
+        # each client is forgotten when it disconnects
+        wait_for(lambda: not websockets, interval=0.01)
+
+    serve(dash, client=client)
+
+
+@pytest.mark.parametrize(
+    "stabilities, expected",
+    [
+        ([], None),
+        ([None, None], None),
+        ([Stability.STABLE, Stability.UNSTABLE, None], 0.5),
+    ],
+)
+def test_stability(stabilities, expected):
+    test = Test(
+        database_key="",
+        nodeid="",
+        rolling_observations=[
+            dataclasses.replace(OBSERVATION, stability=stability)
+            for stability in stabilities
+        ],
+        corpus_observations=[],
+        failures={},
+        fatal_failure=None,
+        reports_by_worker={},
+    )
+    assert test.stability == expected
+
+
+def test_no_patch_for_a_function_without_source():
+    assert patching.make_patch(print, ["print()"], "covering") is None
+
+
+def test_samples_the_middle_of_long_lists_of_reports():
+    reports = {"long": list(range(100)), "short": list(range(20))}
+    sampled = _sample_reports(reports, soft_limit=10)
+    assert sampled["short"] == reports["short"]
+    assert sampled["long"][:10] == reports["long"][:10]
+    assert sampled["long"][-10:] == reports["long"][-10:]
+    assert sampled["long"] == sorted(set(sampled["long"]))
+    assert 20 < len(sampled["long"]) < 40
+
+
+def test_start_dashboard_process(dash, monkeypatch, tmp_path, capsys):
+    path = write_test_for_this_process(tmp_path)
+    served = []
+
+    async def run_dashboard(port, host):
+        served.append((port, host))
+
+    monkeypatch.setattr(dashboard, "run_dashboard", run_dashboard)
+    monkeypatch.setattr(dashboard, "start_patching_thread", lambda: None)
+
+    dashboard.start_dashboard_process(0, pytest_args=[str(path)], print_status=True)
+    ((port, host),) = served
+    assert host == "localhost"
+    assert f"http://localhost:{port}/" in capsys.readouterr().out
+    (target,) = state.COLLECTION_RESULT.fuzz_targets
+    assert target.nodeid.endswith("::test_a")
+    assert state.db is not dash.db
+
+    dashboard.start_dashboard_process(port, pytest_args=[str(path)], host="0.0.0.0")
+    assert served[1:] == [(port, "0.0.0.0")]
+
+
+class StopWorker(Exception):
+    pass
+
+
+class ScriptedQueue:
+    """Does each of these things in turn when the patching thread asks for work."""
+
+    def __init__(self, *steps):
+        self.steps = list(steps)
+
+    def get(self, timeout):
+        step = self.steps.pop(0)
+        if isinstance(step, tuple):
+            return step
+        raise step
+
+    def task_done(self):
+        pass
+
+
+def test_patching_worker(monkeypatch, tmp_path):
+    path = write_test_for_this_process(tmp_path)
+    (target,) = collect_tests([str(path)]).fuzz_targets
+    observation = dataclasses.replace(OBSERVATION, representation="test_a(n=12345)")
+    item = (target.test_fn, target.nodeid, observation, "covering")
+    monkeypatch.setattr(patching, "_queue", ScriptedQueue(Empty, item, StopWorker))
+
+    with pytest.raises(StopWorker):
+        patching._worker()
+    assert "+@example(n=12345)" in patching.covering_patch(target.nodeid)
+    assert patching.failing_patch(target.nodeid) is None
+
+
+def test_start_patching_thread(monkeypatch):
+    started = threading.Event()
+    monkeypatch.setattr(patching, "_worker", started.set)
+    monkeypatch.setattr(patching, "_thread", None)
+    patching.start_patching_thread()
+    assert started.wait(WAIT)
+    patching._thread.join()

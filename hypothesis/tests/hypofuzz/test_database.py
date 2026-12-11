@@ -69,7 +69,6 @@ def test_database_stores_reports_and_metadata_correctly(tmp_path):
             # wait for new db entries to roll in
             wait_for(
                 lambda n=previous_size: len(list(db.reports.fetch(key))) > n,
-                timeout=15,
                 interval=0.05,
             )
             previous_size = len(list(db.reports.fetch(key)))
@@ -209,7 +208,6 @@ def test_all_corpus_choices_have_observations(tmp_path):
         wait_for(
             # 3 is arbitrary here
             lambda: len(list(db.corpus.fetch(key))) > 3,
-            timeout=10,
             interval=0.05,
         )
 
@@ -222,7 +220,7 @@ def test_all_corpus_choices_have_observations(tmp_path):
                     return False
             return True
 
-        wait_for(all_corpus_choices_have_observations, timeout=10, interval=0.05)
+        wait_for(all_corpus_choices_have_observations, interval=0.05)
 
 
 def observations():

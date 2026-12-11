@@ -1216,17 +1216,22 @@ class BackgroundWriteDatabase(ExampleDatabase):
         self._join()
         return self._db.fetch(key)
 
-    def save(self, key: bytes, value: bytes) -> None:
+    def _write(self, method: str, args: tuple[bytes, ...]) -> None:
+        if sys.platform == "emscripten":  # pragma: no cover
+            # there are no threads to write from in the background
+            getattr(self._db, method)(*args)
+            return
         self._ensure_thread()
-        self._queue.put(("save", (key, value)))
+        self._queue.put((method, args))
+
+    def save(self, key: bytes, value: bytes) -> None:
+        self._write("save", (key, value))
 
     def delete(self, key: bytes, value: bytes) -> None:
-        self._ensure_thread()
-        self._queue.put(("delete", (key, value)))
+        self._write("delete", (key, value))
 
     def move(self, src: bytes, dest: bytes, value: bytes) -> None:
-        self._ensure_thread()
-        self._queue.put(("move", (src, dest, value)))
+        self._write("move", (src, dest, value))
 
     def _start_listening(self) -> None:
         self._db.add_listener(self._broadcast_change)

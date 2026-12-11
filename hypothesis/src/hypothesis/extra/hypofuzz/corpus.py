@@ -33,7 +33,7 @@ from hypothesis.internal.conjecture.data import (
     Status,
 )
 from hypothesis.internal.conjecture.engine import ConjectureRunner
-from hypothesis.internal.conjecture.shrinker import Shrinker, sort_key as _sort_key
+from hypothesis.internal.conjecture.shrinker import Shrinker, sort_key
 from hypothesis.internal.escalation import InterestingOrigin
 from hypothesis.internal.observability import TestCaseObservation
 
@@ -82,18 +82,6 @@ class Choices:
 
     def __getitem__(self, i: int) -> ChoiceT:
         return self.choices[i]
-
-
-def sort_key(nodes: NodesT | ConjectureResult) -> tuple[int, tuple[int, ...]]:
-    """Sort choice nodes in shortlex order.
-
-    See `hypothesis.internal.conjecture.engine.sort_key` for details on why we
-    use shortlex order in particular.  This tweaked version is identical except
-    for handling ConjectureResult objects too.
-    """
-    if isinstance(nodes, ConjectureResult):
-        nodes = nodes.nodes
-    return _sort_key(nodes)
 
 
 def get_shrinker(
@@ -147,8 +135,6 @@ class Corpus:
         # _check_invariants.
         self._count_fingerprints: dict[Choices, int] = defaultdict(int)
         self.interesting_examples: dict[InterestingOrigin, TestCaseObservation] = {}
-
-        self.__shrunk_to_nodes: set[NodesT] = set()
 
     def __repr__(self) -> str:
         return (
@@ -314,48 +300,3 @@ class Corpus:
                 self.database_key,
                 previous_choices,
             )
-
-    def distill(self, fn: Callable[[ConjectureData], None], random: Random) -> None:
-        """Shrink to a corpus of *minimal* covering examples.
-
-        We have a couple of unusual structures here.
-
-        1. We exploit the fact that each successful shrink calls self.add(result)
-           to let us skip a lot of work.  Because any "fully shrunk" example is
-           a local fixpoint of all our reduction passes, there's no point trying
-           to shrink a choice sequence for branch A if it's already minimal for branch B.
-           (because we'd have updated the best known for A while shrinking for B)
-        2. All of the loops are designed to make some amount of progress, and then
-           try again if they did not reach a fixpoint.  Almost all of the structures
-           we're using can be mutated in the process, so it can get strange.
-        """
-        minimal_behaviors = {
-            branch
-            for branch, nodes in self.fingerprints.items()
-            if nodes in self.__shrunk_to_nodes
-        }
-        while set(self.fingerprints) - minimal_behaviors:
-            # The "largest first" shrinking order is designed to maximise the rate
-            # of incidental progress, where shrinking hard problems stumbles over
-            # smaller starting points for the easy ones.
-            branch_to_shrink = max(
-                set(self.fingerprints) - minimal_behaviors,
-                key=lambda b: sort_key(self.fingerprints[b]),
-            )
-            shrinker = get_shrinker(
-                fn,
-                initial=ConjectureData.for_choices(
-                    [node.value for node in self.fingerprints[branch_to_shrink]]
-                ),
-                predicate=lambda d, b=branch_to_shrink: (
-                    b in d.extra_information.behaviors
-                ),
-                random=random,
-            )
-            shrinker.shrink()
-            self.__shrunk_to_nodes.add(shrinker.shrink_target.nodes)
-            minimal_behaviors |= {
-                branch
-                for branch, choices in self.fingerprints.items()
-                if choices == shrinker.shrink_target.choices
-            }

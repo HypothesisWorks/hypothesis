@@ -8,11 +8,19 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import requests
+
+from hypothesis.extra.hypofuzz.dashboard.dashboard import frontend_routes
+from hypothesis.extra.hypofuzz.dashboard.models import DashboardEventType
+
 from tests.hypofuzz.common import (
     BASIC_TEST_CODE,
+    WAIT,
     check_serves_frontend,
     dashboard,
+    free_port,
     fuzz,
+    read_websocket,
     setup_test_code,
     wait_for,
     write_test_code,
@@ -22,7 +30,9 @@ from tests.hypofuzz.common import (
 def test_can_launch_dashboard(tmp_path):
     test_dir, _db_dir = setup_test_code(tmp_path, BASIC_TEST_CODE)
 
-    with dashboard(test_path=test_dir) as dash:
+    port = free_port()
+    with dashboard(test_path=test_dir, port=port) as dash:
+        assert dash.port == port
         check_serves_frontend(dash.port)
         dash.state()
 
@@ -102,3 +112,106 @@ def test_dashboard_failure(tmp_path):
                 lambda: dash.state()["test_a.py::test_maybe_fail"]["failures"] == {},
                 interval=0.25,
             )
+
+
+def get(dash, path):
+    response = requests.get(f"http://localhost:{dash.port}{path}", timeout=WAIT)
+    response.raise_for_status()
+    return response.json()
+
+
+def types(events):
+    return {DashboardEventType(event["type"]) for event in events}
+
+
+def test_dashboard_api_and_websocket(tmp_path):
+    code = BASIC_TEST_CODE + """
+@given(st.integers())
+def test_fails(n):
+    assert n < 1000
+
+@pytest.mark.skip
+@given(st.integers())
+def test_skipped(n):
+    pass
+"""
+    test_dir, _db_dir = setup_test_code(tmp_path, code)
+    nodeid = "test_a.py::test"
+    failing = "test_a.py::test_fails"
+    with dashboard(test_path=test_dir, numprocesses=1) as dash:
+        wait_for(
+            lambda: dash.state()[nodeid]["reports_by_worker"]
+            and dash.state()[failing]["failures"],
+            interval=0.25,
+        )
+
+        assert get(dash, f"/api/tests/{nodeid}")["nodeid"] == nodeid
+        assert set(get(dash, f"/api/patches/{nodeid}")) == {"failing", "covering"}
+        missing = requests.get(
+            f"http://localhost:{dash.port}/api/patches/nonexistent", timeout=WAIT
+        )
+        assert missing.status_code == 404
+        wait_for(lambda: failing in get(dash, "/api/available_patches/"), interval=0.25)
+        statuses = {
+            item["nodeid"]: item["status"]
+            for item in get(dash, "/api/collection_status/")
+        }
+        assert statuses == {
+            nodeid: "collected",
+            failing: "collected",
+            "test_a.py::test_skipped": "not_collected",
+        }
+        assert get(dash, "/api/backing_state/tests")[nodeid]["reports_by_worker"]
+        observations = get(dash, "/api/backing_state/observations")
+        assert observations[nodeid].keys() == {"rolling", "corpus"}
+        assert get(dash, "/api/backing_state/api").keys() == {
+            "collection_status",
+            "patches",
+        }
+
+        # The overview page gets every test, and then updates as they happen,
+        # but not their observations.
+        def loaded_and_updated(events):
+            loaded = [
+                i
+                for i, event in enumerate(events)
+                if event["type"] == DashboardEventType.TEST_LOAD_FINISHED
+            ]
+            return len(loaded) >= 2 and len(events) > loaded[-1] + 3
+
+        events = read_websocket(dash.port, until=loaded_and_updated)
+        assert types(events) >= {
+            DashboardEventType.SET_STATUS,
+            DashboardEventType.ADD_TESTS,
+            DashboardEventType.ADD_REPORTS,
+            DashboardEventType.TEST_LOAD_FINISHED,
+        }
+        assert DashboardEventType.ADD_OBSERVATIONS not in types(events)
+
+        # A test's page gets only that test, including its observations.
+        events = read_websocket(
+            dash.port,
+            nodeid=nodeid,
+            until=lambda events: len(events) > 30
+            and DashboardEventType.TEST_LOAD_FINISHED in types(events),
+        )
+        assert DashboardEventType.ADD_OBSERVATIONS in types(events)
+        assert DashboardEventType.SET_STATUS not in types(events)
+        for event in events:
+            assert nodeid in (event.get("nodeid"), *event.get("nodeids", ())) or [
+                test["nodeid"] for test in event["tests"]
+            ] == [nodeid]
+
+        assert read_websocket(dash.port, nodeid="nonexistent", until=bool) == []
+
+
+def test_frontend_routes(tmp_path):
+    (not_built,) = frontend_routes(tmp_path)
+    assert not_built.endpoint.status_code == 501
+
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "favicon").mkdir()
+    (tmp_path / "index.html").write_text("<html></html>", encoding="utf-8")
+    assets, favicon, index = frontend_routes(tmp_path)
+    assert (assets.path, favicon.path) == ("/assets", "/favicon")
+    assert index.endpoint.path == tmp_path / "index.html"

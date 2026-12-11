@@ -508,7 +508,6 @@ def test_database_directory_inaccessible(dirs, tmp_path, monkeypatch):
         tmp_path.chmod(0o600)  # So that pytest can clean up tmp_path later
 
 
-@skipif_emscripten
 def test_background_write_database():
     db = BackgroundWriteDatabase(InMemoryExampleDatabase())
     db.save(b"a", b"b")

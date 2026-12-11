@@ -1203,3 +1203,33 @@ def test_bytestring_draw_boolean_can_return_either_value(p):
             provider_kw={"bytestring": bytestring},
         )
         assert data.draw_boolean(p) is expected
+
+
+def test_hypofuzz_backend_without_its_dependencies_suggests_the_extra(monkeypatch):
+    # a None entry in sys.modules makes the import fail, as for a missing dependency
+    for name in list(sys.modules):
+        if name.startswith("hypothesis.extra.hypofuzz."):
+            monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "pytest", None)
+
+    @given(st.integers())
+    @settings(backend="hypofuzz", database=InMemoryExampleDatabase())
+    def f(n):
+        pass
+
+    with pytest.raises(ModuleNotFoundError, match="pytest") as err:
+        f()
+    assert "pip install --upgrade 'hypothesis[fuzz]'" in "".join(err.value.__notes__)
+
+
+def test_other_backends_without_their_dependencies_do_not_suggest_the_extra():
+    with temp_register_backend("missing", "hypothesis_missing_backend.Provider"):
+
+        @given(st.integers())
+        @settings(backend="missing", database=None)
+        def f(n):
+            pass
+
+        with pytest.raises(ModuleNotFoundError) as err:
+            f()
+    assert not hasattr(err.value, "__notes__")

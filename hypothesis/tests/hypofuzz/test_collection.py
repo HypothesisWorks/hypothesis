@@ -10,9 +10,24 @@
 
 """Tests for the hypofuzz library."""
 
+from types import SimpleNamespace
+
 import pytest
 
-from tests.hypofuzz.common import collect, collect_names
+from hypothesis import settings
+from hypothesis._settings import local_settings
+from hypothesis.database import BackgroundWriteDatabase, InMemoryExampleDatabase
+from hypothesis.extra.hypofuzz.collection import (
+    NO_DATABASE_MESSAGE,
+    _ItemsCollector,
+    collect_tests,
+)
+
+from tests.hypofuzz.common import (
+    collect,
+    collect_names,
+    write_test_for_this_process,
+)
 
 
 def test_collects_autouse_fixtures():
@@ -315,3 +330,64 @@ def test_collects_blanket_suppressed_health_checks():
         pass
     """
     assert collect_names(code) == {"test_a"}
+
+
+def test_notes_items_which_are_not_functions():
+    collector = _ItemsCollector()
+    database = BackgroundWriteDatabase(InMemoryExampleDatabase())
+    session = SimpleNamespace(items=[SimpleNamespace(nodeid="README.rst::doctest")])
+    with local_settings(settings(database=database)):
+        collector.pytest_collection_finish(session)
+    assert collector.not_collected == {
+        "README.rst::doctest": {"status_reason": "not_a_function"}
+    }
+
+
+def test_notes_tests_it_cannot_set_up(capsys):
+    code = """
+    @pytest.mark.hypothesis
+    def test_a():
+        pass
+    """
+    result = collect(code)
+    assert not result.fuzz_targets
+    (reason,) = result.not_collected.values()
+    assert reason["status_reason"] == "error"
+    assert "AttributeError" in reason["traceback"]
+    assert "no Hypothesis tests found" in capsys.readouterr().out
+
+
+def test_debug_shows_what_pytest_collected(capsys):
+    code = """
+    @given(st.integers())
+    def test_a(n):
+        pass
+    """
+    assert len(collect(code, debug=True).fuzz_targets) == 1
+    out = capsys.readouterr().out
+    assert out.startswith("debug:")
+    assert "test_a" in out
+
+
+def test_exits_if_pytest_collects_nothing(tmp_path, capsys):
+    with pytest.raises(SystemExit) as err:
+        collect_tests([str(tmp_path)])
+    assert err.value.code == pytest.ExitCode.NO_TESTS_COLLECTED
+    assert "pytest didn't collect any tests" in capsys.readouterr().out
+
+
+def test_exits_if_pytest_fails(tmp_path, capsys):
+    with pytest.raises(SystemExit) as err:
+        collect_tests([str(tmp_path / "missing.py")])
+    assert err.value.code == pytest.ExitCode.USAGE_ERROR
+    assert "pytest returned exit code 4" in capsys.readouterr().out
+
+
+def test_exits_without_a_database(tmp_path):
+    path = write_test_for_this_process(tmp_path)
+    with (
+        local_settings(settings(database=None)),
+        pytest.raises(SystemExit) as err,
+    ):
+        collect_tests([str(path)])
+    assert err.value.code == NO_DATABASE_MESSAGE

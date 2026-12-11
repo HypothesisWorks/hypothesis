@@ -11,11 +11,11 @@
 import json
 from typing import Any
 
-import black
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from hypothesis.extra.hypofuzz.dashboard import state
 from hypothesis.extra.hypofuzz.dashboard.models import (
     dashboard_failures,
     dashboard_observation,
@@ -23,6 +23,7 @@ from hypothesis.extra.hypofuzz.dashboard.models import (
     dashboard_test,
 )
 from hypothesis.extra.hypofuzz.dashboard.patching import (
+    PATCHES,
     covering_patch,
     failing_patch,
 )
@@ -40,49 +41,19 @@ class HypofuzzJSONResponse(JSONResponse):
         return data.encode("utf-8", errors="surrogatepass")
 
 
-def try_format(code: str) -> str:
-    try:
-        return black.format_str(code, mode=black.FileMode())
-    except Exception:
-        return code
-
-
 async def api_tests(request: Request) -> Response:
-    from hypothesis.extra.hypofuzz.dashboard.dashboard import TESTS
-
     return HypofuzzJSONResponse(
-        {nodeid: dashboard_test(test) for nodeid, test in TESTS.items()}
+        {nodeid: dashboard_test(test) for nodeid, test in state.TESTS.items()}
     )
 
 
 async def api_test(request: Request) -> Response:
-    from hypothesis.extra.hypofuzz.dashboard.dashboard import TESTS
-
     nodeid = request.path_params["nodeid"]
-    return HypofuzzJSONResponse(dashboard_test(TESTS[nodeid]))
-
-
-def _patches() -> dict[str, dict[str, str | None]]:
-    from hypothesis.extra.hypofuzz.dashboard.dashboard import COLLECTION_RESULT
-
-    assert COLLECTION_RESULT is not None
-    return {
-        target.nodeid: {
-            "failing": failing_patch(target.nodeid),
-            "covering": covering_patch(target.nodeid),
-        }
-        for target in COLLECTION_RESULT.fuzz_targets
-    }
-
-
-async def api_patches(request: Request) -> Response:
-    return HypofuzzJSONResponse(_patches())
+    return HypofuzzJSONResponse(dashboard_test(state.TESTS[nodeid]))
 
 
 async def api_available_patches(request: Request) -> Response:
     # returns the nodeids with available patches
-    from hypothesis.extra.hypofuzz.dashboard.patching import PATCHES
-
     nodeids = [
         nodeid
         for nodeid, patches in PATCHES.items()
@@ -92,11 +63,8 @@ async def api_available_patches(request: Request) -> Response:
 
 
 async def api_patch(request: Request) -> Response:
-    from hypothesis.extra.hypofuzz.dashboard.dashboard import COLLECTION_RESULT, TESTS
-
-    assert COLLECTION_RESULT is not None
     nodeid = request.path_params["nodeid"]
-    if nodeid not in TESTS:
+    if nodeid not in state.TESTS:
         return Response(status_code=404)
 
     return HypofuzzJSONResponse(
@@ -104,34 +72,12 @@ async def api_patch(request: Request) -> Response:
     )
 
 
-def _collection_status() -> list[dict[str, Any]]:
-    from hypothesis.extra.hypofuzz.dashboard.dashboard import COLLECTION_RESULT
-
-    assert COLLECTION_RESULT is not None
-
-    collection_status = [
-        {"nodeid": target.nodeid, "status": "collected"}
-        for target in COLLECTION_RESULT.fuzz_targets
-    ]
-    for nodeid, item in COLLECTION_RESULT.not_collected.items():
-        collection_status.append(
-            {
-                "nodeid": nodeid,
-                "status": "not_collected",
-                "status_reason": item["status_reason"],
-            }
-        )
-    return collection_status
-
-
 async def api_collection_status(request: Request) -> Response:
-    return HypofuzzJSONResponse(_collection_status())
+    return HypofuzzJSONResponse(state.collection_status())
 
 
 # get the backing state of the dashboard, suitable for use by dashboard_state/*.json.
 async def api_backing_state_tests(request: Request) -> Response:
-    from hypothesis.extra.hypofuzz.dashboard.dashboard import TESTS
-
     tests = {
         nodeid: {
             "database_key": test.database_key,
@@ -143,14 +89,12 @@ async def api_backing_state_tests(request: Request) -> Response:
             },
             "stability": test.stability,
         }
-        for nodeid, test in TESTS.items()
+        for nodeid, test in state.TESTS.items()
     }
     return HypofuzzJSONResponse(tests)
 
 
 async def api_backing_state_observations(request: Request) -> Response:
-    from hypothesis.extra.hypofuzz.dashboard.dashboard import TESTS
-
     observations = {
         nodeid: {
             "rolling": [
@@ -158,7 +102,7 @@ async def api_backing_state_observations(request: Request) -> Response:
             ],
             "corpus": [dashboard_observation(obs) for obs in test.corpus_observations],
         }
-        for nodeid, test in TESTS.items()
+        for nodeid, test in state.TESTS.items()
     }
     return HypofuzzJSONResponse(observations)
 
@@ -166,8 +110,8 @@ async def api_backing_state_observations(request: Request) -> Response:
 async def api_backing_state_api(request: Request) -> Response:
     return HypofuzzJSONResponse(
         {
-            "collection_status": _collection_status(),
-            "patches": _patches(),
+            "collection_status": state.collection_status(),
+            "patches": state.patches(),
         }
     )
 

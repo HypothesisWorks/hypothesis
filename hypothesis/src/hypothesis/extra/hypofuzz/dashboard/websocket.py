@@ -15,6 +15,7 @@ from typing import Any
 from starlette.routing import WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
+from hypothesis.extra.hypofuzz.dashboard import state
 from hypothesis.extra.hypofuzz.dashboard.models import (
     AddObservationsEvent,
     AddReportsEvent,
@@ -80,7 +81,13 @@ class HypofuzzWebsocket:
         await self.websocket.receive_json()
 
     async def send_json(self, data: Any) -> None:
-        await self.websocket.send_text(json.dumps(data, cls=HypofuzzEncoder))
+        text = json.dumps(data, cls=HypofuzzEncoder)
+        try:
+            await self.websocket.send_text(text)
+        except Exception:
+            # The client went away before we noticed. How we're told depends
+            # on the server and its version, and it's no reason to stop.
+            websockets.discard(self)
 
     async def send_event(self, event: DashboardEventT) -> None:
         data = {
@@ -96,24 +103,19 @@ class HypofuzzWebsocket:
         pass
 
     async def send_tests(self, tests: dict[str, Test]) -> None:
-        pass
+        raise NotImplementedError
 
     async def on_event(self, event: DashboardEventT) -> None:
-        pass
+        raise NotImplementedError
 
 
 class OverviewWebsocket(HypofuzzWebsocket):
     async def send_tests(self, tests: dict[str, Test]) -> None:
-        from hypothesis.extra.hypofuzz.dashboard.dashboard import (
-            COLLECTION_RESULT,
-            TESTS,
-        )
-
-        assert COLLECTION_RESULT is not None
+        assert state.COLLECTION_RESULT is not None
 
         event = SetStatusEvent(
-            count_tests=len(COLLECTION_RESULT.fuzz_targets),
-            count_tests_loaded=len(TESTS),
+            count_tests=len(state.COLLECTION_RESULT.fuzz_targets),
+            count_tests_loaded=len(state.TESTS),
         )
         await self.send_event(event)
 
@@ -241,12 +243,10 @@ async def broadcast_event(event: DashboardEventT) -> None:
 
 
 async def websocket_route(websocket: WebSocket) -> None:
-    from hypothesis.extra.hypofuzz.dashboard.dashboard import TESTS, db
-
-    assert db is not None
+    assert state.db is not None
 
     nodeid = websocket.query_params.get("nodeid")
-    if nodeid is not None and nodeid not in TESTS:
+    if nodeid is not None and nodeid not in state.TESTS:
         # requesting a test page that doesn't exist
         return
 
@@ -259,13 +259,13 @@ async def websocket_route(websocket: WebSocket) -> None:
     websockets.add(hypofuzz_websocket)
 
     await hypofuzz_websocket.on_connect()
-    await hypofuzz_websocket.send_tests(TESTS)
+    await hypofuzz_websocket.send_tests(state.TESTS)
 
     try:
         while True:
             await hypofuzz_websocket.receive_json()
     except WebSocketDisconnect:
-        websockets.remove(hypofuzz_websocket)
+        websockets.discard(hypofuzz_websocket)
 
 
 websocket_routes = [WebSocketRoute("/ws", websocket_route)]

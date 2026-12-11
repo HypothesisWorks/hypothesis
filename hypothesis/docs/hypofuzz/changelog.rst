@@ -41,7 +41,7 @@ HypoFuzz is now part of Hypothesis, and changes are recorded in the :doc:`Hypoth
 25.07.02
 --------
 
-Add support for unittest and class-based pytest tests. See https://hypofuzz.com/docs/compatibility.html for details.
+Add support for unittest and class-based pytest tests. See :ref:`hypofuzz-compatibility` for details.
 
 25.07.01
 --------

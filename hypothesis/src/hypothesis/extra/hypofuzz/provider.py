@@ -602,7 +602,7 @@ class HypofuzzProvider(PrimitiveProvider):
             # failures are hard to find, and shrunk ones even more so. If a failure
             # does not reproduce, only delete it if it's been more than 8 days,
             # so we don't accidentally delete a useful failure.
-            self.db.failures(state=FailureState.SHRUNK).delete(
+            self.db.failures(state=FailureState.FIXED).delete(
                 self.database_key,
                 choices,
             )

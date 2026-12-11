@@ -24,10 +24,11 @@ from hypothesis.extra.hypofuzz.corpus import (
     Status,
     sort_key,
 )
-from hypothesis.extra.hypofuzz.database import HypofuzzDatabase
+from hypothesis.extra.hypofuzz.database import FailureState, HypofuzzDatabase
 from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
 from hypothesis.internal.observability import ObservationMetadata, TestCaseObservation
 
+from tests.common.debug import minimal
 from tests.hypofuzz.common import interesting_origin
 from tests.hypofuzz.strategies import nodes
 
@@ -203,3 +204,52 @@ def test_corpus_resets_branch_counts_on_new_coverage():
 
 # TODO it would be nice to write a massive stateful test that covers all of this
 # behavior - in addition to each individual test.
+
+
+def test_corpus_keeps_choices_which_still_cover_something():
+    valid = observations(statuses=st.just(Status.VALID))
+    larger = minimal(valid, lambda o: len(o.metadata.choice_nodes) == 1)
+    smaller = minimal(valid)
+    a = frozenset({(("a", 0, 0), ("a", 1, 0))})
+    b = frozenset({(("b", 0, 0), ("b", 1, 0))})
+
+    corpus = Corpus(
+        database=HypofuzzDatabase(InMemoryExampleDatabase()), database_key=b""
+    )
+    invalid = minimal(observations(statuses=st.just(Status.INVALID)))
+    corpus.consider_coverage(a, observation=invalid, save_observation=False)
+    assert not corpus.fingerprints
+
+    for behaviors, observation in [(a, larger), (b, larger), (a, smaller)]:
+        corpus.consider_coverage(
+            behaviors, observation=observation, save_observation=False
+        )
+    assert corpus.fingerprints == {
+        a: smaller.metadata.choice_nodes,
+        b: larger.metadata.choice_nodes,
+    }
+    corpus._check_invariants()
+
+
+def test_corpus_replaces_failure_with_smaller_one():
+    failing = observations(statuses=st.just(Status.INTERESTING))
+    larger = minimal(failing, lambda o: len(o.metadata.choice_nodes) == 1)
+    smaller = minimal(failing)
+    passing = minimal(observations(statuses=st.just(Status.VALID)))
+    assert larger.metadata.interesting_origin == smaller.metadata.interesting_origin
+
+    db = HypofuzzDatabase(InMemoryExampleDatabase())
+    corpus = Corpus(database=db, database_key=b"")
+    failures = db.failures(state=FailureState.UNSHRUNK)
+    larger_choices = tuple(n.value for n in larger.metadata.choice_nodes)
+
+    corpus.consider_failure(passing)
+    assert list(failures.fetch(b"")) == []
+    for observation, expected in [
+        (larger, larger_choices),
+        (larger, larger_choices),
+        (smaller, ()),
+        (larger, ()),
+    ]:
+        corpus.consider_failure(observation)
+        assert list(failures.fetch(b"")) == [expected]

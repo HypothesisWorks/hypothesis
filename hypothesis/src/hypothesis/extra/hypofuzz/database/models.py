@@ -192,10 +192,6 @@ class StatusCounts(dict):
         assert self.keys() == other.keys()
         return all(self[status] <= other[status] for status in self)
 
-    def __lt__(self, other: "StatusCounts") -> bool:
-        assert self.keys() == other.keys()
-        return all(self[status] < other[status] for status in self)
-
 
 @dataclass(frozen=True, slots=False)
 class Report:

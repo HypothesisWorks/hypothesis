@@ -2309,7 +2309,10 @@ def given(
                     generated_seed = (
                         wrapped_test._hypothesis_internal_use_generated_seed
                     )
-                    assert state._runner is not None
+                    if state._runner is None:
+                        # We failed before the engine could start, for example
+                        # because the backend couldn't be imported.
+                        raise
                     stopped_because_slow_shrinking = (
                         state._runner.statistics.get("stopped-because")
                         == "shrinking was very slow"

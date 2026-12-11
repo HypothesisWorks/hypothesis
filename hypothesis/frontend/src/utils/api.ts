@@ -1,3 +1,5 @@
+import { getBackend, USE_PYODIDE } from "src/browser/backend"
+
 export interface CollectionResult {
   database_key: string
   nodeid: string
@@ -11,6 +13,11 @@ export async function fetchData<T>(endpoint: string): Promise<T | null> {
       new URL(/* @vite-ignore */ "dashboard_state/api.json", import.meta.url),
     )
     return await response.json()
+  }
+
+  if (USE_PYODIDE) {
+    const body = await getBackend().get(`/api/${endpoint}`)
+    return body === null ? null : JSON.parse(body)
   }
 
   try {

@@ -6,11 +6,17 @@ import {
   faCode,
   faCodeCompare,
   faExternalLink,
+  faPause,
+  faPlay,
+  faRightLeft,
   faUser,
 } from "@fortawesome/free-solid-svg-icons"
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome"
 import { useEffect, useRef, useState } from "react"
 import { Link, Outlet, useLocation } from "react-router-dom"
+import { getBackend, USE_PYODIDE, useBackendStatus } from "src/browser/backend"
+import { hostHref, hostWindow } from "src/browser/host"
+import { describeSource } from "src/browser/source"
 
 function SidebarLink({
   to,
@@ -36,6 +42,38 @@ function SidebarLink({
   )
 }
 
+// Controls for when hypofuzz is running in this tab, rather than on a server.
+function BrowserControls() {
+  const status = useBackendStatus()
+  return (
+    <>
+      <div className="sidebar__separator"></div>
+      <div className="sidebar__project">
+        Fuzzing {status.source && describeSource(status.source)} in this tab, with{" "}
+        {status.workers} worker{status.workers === 1 ? "" : "s"}
+        {status.workerError && ` (a worker stopped: ${status.workerError})`}
+      </div>
+      <div
+        className="sidebar__link sidebar__link--button"
+        onClick={() => getBackend().setPaused(!status.paused)}
+      >
+        <span className="sidebar__link__icon">
+          <FontAwesomeIcon icon={status.paused ? faPlay : faPause} />
+        </span>
+        {status.paused ? "Resume fuzzing" : "Pause fuzzing"}
+      </div>
+      <a href={hostHref()} target="_top" className="sidebar__link__text">
+        <div className="sidebar__link">
+          <span className="sidebar__link__icon">
+            <FontAwesomeIcon icon={faRightLeft} />
+          </span>
+          Change project
+        </div>
+      </a>
+    </>
+  )
+}
+
 export function Layout() {
   const location = useLocation()
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -57,6 +95,16 @@ export function Layout() {
   useEffect(() => {
     // close sidebar whenever route changes
     setSidebarOpen(false)
+  }, [location])
+
+  useEffect(() => {
+    // If we're in a frame, show our route in the url of the page around us,
+    // so that a link to that page comes back here.
+    const host = hostWindow()
+    if (host !== window) {
+      const { pathname, search } = host.location
+      host.history.replaceState(null, "", pathname + search + window.location.hash)
+    }
   }, [location])
 
   return (
@@ -107,6 +155,8 @@ export function Layout() {
           <div className="sidebar__separator"></div>
           <a
             href="https://hypothesis.readthedocs.io/en/latest/hypofuzz/index.html"
+            // not inside the frame, if we're in one
+            target="_top"
             className="sidebar__link__text"
           >
             <div className={`sidebar__link`}>
@@ -116,10 +166,14 @@ export function Layout() {
               Docs
             </div>
           </a>
+          {USE_PYODIDE && <BrowserControls />}
           {import.meta.env.VITE_USE_DASHBOARD_STATE === "1" && (
             <>
               <div className="sidebar__separator"></div>
-              <a href={"http://hypofuzz.com/pricing"} className="sidebar__link__text">
+              <a
+                href="https://hypothesis.readthedocs.io/en/latest/hypofuzz/quickstart.html"
+                className="sidebar__link__text"
+              >
                 <div className={`sidebar__link sidebar__link--cta`}>
                   <span className="sidebar__link__icon">
                     <FontAwesomeIcon icon={faExternalLink} />

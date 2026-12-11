@@ -182,6 +182,13 @@ pre code {
   border-radius: 4px;
 }
 
+/* an app which fills the page below the header */
+.demo-frame {
+  flex: 1;
+  width: 100%;
+  border: none;
+}
+
 .main {
   flex: 1;
   padding: 3rem 0;
