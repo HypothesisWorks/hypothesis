@@ -8,7 +8,6 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
-from functools import partial
 from random import Random
 
 import pytest
@@ -16,10 +15,9 @@ import pytest
 from hypothesis import given, strategies as st
 from hypothesis.control import BuildContext
 from hypothesis.database import InMemoryExampleDatabase
-from hypothesis.extra.hypofuzz import hypofuzz
+from hypothesis.extra.hypofuzz.bayes import BehaviorRate
 from hypothesis.extra.hypofuzz.database import HypofuzzDatabase
 from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
-from hypothesis.extra.hypofuzz.provider import QueuePriority
 from hypothesis.extra.hypofuzz.seeds import seeds
 from hypothesis.extra.hypofuzz.solver import Solver, solver_available
 from hypothesis.internal.conjecture.data import ConjectureData
@@ -49,9 +47,7 @@ def test_explore_finds_hard_branch():
 
     target = fuzz_target(test)
     target.run_one()
-    found = target.solver.explore(
-        partial(target._execute_once, observability_callback=None)
-    )
+    found = target.solver.explore(target._execute_once)
     assert (MAGIC,) in found
     # and we can still collect coverage afterwards
     target.run_one()
@@ -66,11 +62,9 @@ def test_explore_stops_at_time_limit():
 
     target = fuzz_target(test)
     solver = Solver(Random(0))
-    found = solver.explore(
-        partial(target._execute_once, observability_callback=None), timeout=0.5
-    )
+    found = solver.explore(target._execute_once, timeout=0.5)
     assert found == []
-    assert solver.elapsed_time < 5
+    assert solver.explore_time < 5
     # we interrupted the solver, and so start afresh next time
     assert solver.provider is None
 
@@ -92,22 +86,40 @@ def test_search_returns_none_for_impossible_example():
     assert Solver(Random(0)).search({"x": st.integers(0, 10)}, {"x": 11}) is None
 
 
-def test_stuck_target_asks_solver(monkeypatch):
-    monkeypatch.setattr(hypofuzz, "SOLVER_STUCK_THRESHOLD", 10)
-    monkeypatch.setattr(hypofuzz, "SOLVER_TIME_LIMIT", 1.0)
+def eager_to_use(source, target):
+    # a prior so optimistic that we choose this source, and without waiting to
+    # see how fuzzing goes first.
+    target.rates[source] = BehaviorRate(prior_behaviors=1000)
+    target._choose_source_at = 0
 
+
+def test_target_chooses_solver_when_it_is_the_best_source():
     @given(st.integers())
     def test(n):
         assert n * 3 + 1 != MAGIC * 3 + 1
 
     target = fuzz_target(test)
-    target._solve_after = 10
-    for _ in range(1000):
+    eager_to_use("solve", target)
+    for _ in range(100):
         if target.has_found_failure:
             break
         target.run_one()
     assert target.has_found_failure
     assert target.solver.sessions == 1
+    target._update_rates()
+    assert target.rates["solve"].total_seconds > 0
+
+
+def test_target_does_not_use_solver_when_fuzzing_is_better():
+    @given(st.integers())
+    def test(n):
+        pass
+
+    target = fuzz_target(test)
+    target.rates["solve"] = BehaviorRate(prior_behaviors=1e-9, prior_seconds=1e9)
+    for _ in range(100):
+        target.run_one()
+    assert target.solver.sessions == 0
 
 
 def test_seeds_are_searched_for_by_solver():
@@ -121,10 +133,12 @@ def test_seeds_are_searched_for_by_solver():
         assert n != MAGIC * 2
 
     target = fuzz_target(test)
-    for _ in range(20):
+    eager_to_use("search", target)
+    for _ in range(100):
         if target.has_found_failure:
             break
         target.run_one()
     assert target.has_found_failure
-    assert target.seed_counts == {"searched": 1}
-    assert QueuePriority.SEED not in target.provider.behaviors_by_origin
+    assert target.seed_counts == {"approximated": 1, "searched": 1}
+    target._update_rates()
+    assert target.rates["search"].total_seconds > 0

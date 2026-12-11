@@ -122,6 +122,8 @@ class QueuePriority(IntEnum):
     SEED = 6
     # an input proposed by a solver-based backend, see hypothesis.extra.hypofuzz.solver
     SOLVER = 7
+    # an input which a solver found to produce an example value
+    SEARCHED = 8
 
 
 @dataclass

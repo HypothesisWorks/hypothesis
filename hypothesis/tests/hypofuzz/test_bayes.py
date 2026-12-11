@@ -8,48 +8,80 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
-from types import SimpleNamespace
+from random import Random
 
 import pytest
 
-from hypothesis import given, note, strategies as st
-from hypothesis.extra.hypofuzz.bayes import (
-    behaviors_per_input,
-    behaviors_per_second,
-    softmax,
+from hypothesis import given, strategies as st
+from hypothesis.extra.hypofuzz.bayes import BehaviorRate, thompson_sample
+
+observations = st.lists(
+    st.tuples(st.integers(0, 100), st.floats(0, 1000)), min_size=1, max_size=20
 )
 
 
-@given(st.lists(st.floats(min_value=0, allow_nan=False, allow_infinity=False)))
-def test_softmax(values):
-    softmaxed = softmax(values)
-    note(f"{softmaxed=}")
-    assert all(0 <= v <= 1 for v in softmaxed)
-
-    # check that softmax preserves ordering
-    for i in range(len(values) - 1):
-        if values[i] == values[i + 1]:
-            assert softmaxed[i] == softmaxed[i + 1]
-        if values[i] < values[i + 1]:
-            # note <= and not < here, since softmax may round down small
-            # differences in values to 0
-            assert softmaxed[i] <= softmaxed[i + 1]
-        if values[i] > values[i + 1]:
-            assert softmaxed[i] >= softmaxed[i + 1]
-
-    if values:
-        assert sum(softmaxed) == pytest.approx(1)
+def test_prior_mean():
+    assert BehaviorRate().mean == 1
+    assert BehaviorRate(prior_behaviors=1, prior_seconds=5).mean == 0.2
 
 
-def test_behavior_estimators():
-    def target(*, since, ninputs=100, elapsed_time=10):
-        provider = SimpleNamespace(
-            since_new_behavior=since, ninputs=ninputs, elapsed_time=elapsed_time
-        )
-        return SimpleNamespace(provider=provider)
+def test_evidence_is_weighted_by_recency():
+    rate = BehaviorRate()
+    rate.update(behaviors=8, seconds=4)
+    assert rate.mean == (1 + 8 / 2) / (1 + 4 / 2)
+    rate.update(behaviors=0, seconds=4)
+    assert rate.mean == pytest.approx((1 + 8 / 4) / (1 + 8 / 2))
 
-    assert behaviors_per_input(target(since=0)) == 1
-    assert behaviors_per_input(target(since=4)) == 0.25
-    assert behaviors_per_second(target(since=4)) == 2.5
-    # we haven't run it yet
-    assert behaviors_per_second(target(since=0, ninputs=0, elapsed_time=0)) == 1
+
+@given(observations, st.integers(2, 10))
+def test_evidence_window_does_not_depend_on_how_often_we_update(observed, n):
+    whole, parts = BehaviorRate(), BehaviorRate()
+    for _, seconds in observed:
+        whole.update(behaviors=0, seconds=seconds)
+        for _ in range(n):
+            parts.update(behaviors=0, seconds=seconds / n)
+    assert whole.seconds == pytest.approx(parts.seconds)
+    assert whole.seconds == pytest.approx(whole.total_seconds / 2)
+
+
+@given(observations)
+def test_evidence_window_is_at_most_time_spent(observed):
+    rate = BehaviorRate()
+    for behaviors, seconds in observed:
+        rate.update(behaviors=behaviors, seconds=seconds)
+    total = sum(seconds for _, seconds in observed)
+    assert rate.total_seconds == pytest.approx(total)
+    assert 0 <= rate.seconds <= total + 1e-6
+    assert rate.mean >= 0
+
+
+@given(observations, st.randoms(use_true_random=False))
+def test_samples_are_positive_rates(observed, random):
+    rate = BehaviorRate()
+    for behaviors, seconds in observed:
+        rate.update(behaviors=behaviors, seconds=seconds)
+    assert rate.sample(random) >= 0
+
+
+def test_thompson_sampling_prefers_the_better_source_but_explores():
+    random = Random(0)
+    good = BehaviorRate()
+    good.update(behaviors=40, seconds=20)
+    bad = BehaviorRate()
+    bad.update(behaviors=10, seconds=20)
+    chosen = [
+        thompson_sample(["good", "bad"], [good, bad], random) for _ in range(1000)
+    ]
+    assert 900 < chosen.count("good") < 1000
+
+
+def test_thompson_sampling_tries_sources_we_know_little_about():
+    random = Random(0)
+    known = BehaviorRate()
+    known.update(behaviors=20, seconds=200)
+    unknown = BehaviorRate()
+    chosen = [
+        thompson_sample(["known", "unknown"], [known, unknown], random)
+        for _ in range(1000)
+    ]
+    assert chosen.count("unknown") > 500

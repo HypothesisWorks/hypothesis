@@ -21,7 +21,7 @@ import subprocess
 import sys
 import time
 import traceback
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import nullcontext, redirect_stdout
 from functools import cache
@@ -47,7 +47,7 @@ from hypothesis.core import (
 from hypothesis.database import ListenerEventT
 from hypothesis.errors import BackendCannotProceed, StopTest
 from hypothesis.extra.hypofuzz import detection
-from hypothesis.extra.hypofuzz.bayes import behaviors_per_second, softmax
+from hypothesis.extra.hypofuzz.bayes import BehaviorRate, thompson_sample
 from hypothesis.extra.hypofuzz.collection import collect_tests
 from hypothesis.extra.hypofuzz.corpus import (
     get_shrinker,
@@ -91,17 +91,11 @@ from hypothesis.internal.reflection import (
 SHRINK_TIMEOUT = 60 * 60
 
 
-# How many mutated inputs must fail to find a new behavior before we consider a
-# target stuck, and ask the solver for help.
-SOLVER_STUCK_THRESHOLD = 1000
-# The duration of each solver session in seconds, and a limit on the fraction of
-# the time spent on a target which may go to the solver.
+# The duration in seconds of each solver session. This is also how long we fuzz
+# for between considering whether the solver would be a better use of our time.
 SOLVER_SESSION_TIMEOUT = 5.0
-SOLVER_TIME_LIMIT = 0.25
-# How many corpus inputs to warm-start each solver session with. Off by default,
-# because replaying an input costs the solver around ten times as much as
-# exploring a new path, which leaves short sessions no time to explore.
-SOLVER_WARM_START = 0
+# How many corpus inputs to warm-start each solver session with.
+SOLVER_WARM_START = 3
 
 
 class HitShrinkTimeoutError(Exception):
@@ -195,9 +189,21 @@ class FuzzTarget:
         self._ran_set_up = False
 
         self.solver = Solver(self.random) if solver_available() else None
-        self._solve_after = SOLVER_STUCK_THRESHOLD
-        self._stuck_for = 0
+        # Our posterior over how quickly each source of inputs is discovering
+        # behaviors for this target: mutation, solver sessions, and searching
+        # with the solver for seeds which we couldn't invert. We have no idea
+        # how good each will be, and so start by expecting one behavior from
+        # the first second of fuzzing, and from the first solver session.
+        self.rates = {
+            "fuzz": BehaviorRate(),
+            "solve": BehaviorRate(prior_seconds=SOLVER_SESSION_TIMEOUT),
+            "search": BehaviorRate(prior_seconds=SOLVER_SESSION_TIMEOUT),
+        }
+        self._observed = dict.fromkeys(self.rates, (0, 0.0))
+        # we always start with some fuzzing, to have evidence about its rate.
+        self._choose_source_at = SOLVER_SESSION_TIMEOUT
         self._seeds: Iterator[dict[str, Any]] | None = None
+        self._unsearched_seeds: deque[dict[str, Any]] = deque()
         # how many seed examples we inverted exactly, found by solver search,
         # only approximated, or skipped.
         self.seed_counts: Counter[str] = Counter()
@@ -423,42 +429,80 @@ class FuzzTarget:
             self.seed_counts["skipped"] += 1
             return
         choices, exact = inverted
-        kind = "inverted" if exact else "approximated"
-        if (
-            not exact
-            and self.solver is not None
-            and (found := self.solver.search(strategies, example)) is not None
-        ):
-            choices = found
-            kind = "searched"
-        self.seed_counts[kind] += 1
+        if not exact:
+            self._unsearched_seeds.append(example)
+        self.seed_counts["inverted" if exact else "approximated"] += 1
         self.provider._enqueue(QueuePriority.SEED, choices)
 
-    def _maybe_ask_solver(self) -> None:
-        """If mutation has stopped finding new behaviors, ask the solver for
-        inputs which take new paths, warm-started from our corpus."""
-        corpus = self.provider.corpus
-        if self.solver is None or self.solver.exhausted or corpus is None:
-            return
-        # since_new_behavior resets whenever anything gets us moving again, in
-        # which case we also reset our backoff.
-        stuck_for = self.provider.since_new_behavior
-        if stuck_for < self._stuck_for:
-            self._solve_after = SOLVER_STUCK_THRESHOLD
-        self._stuck_for = stuck_for
-        if stuck_for < self._solve_after:
-            return
-        solver_time = self.solver.elapsed_time + SOLVER_SESSION_TIMEOUT
-        if solver_time > SOLVER_TIME_LIMIT * (solver_time + self.provider.elapsed_time):
-            return
-        # back off exponentially for as long as the solver doesn't help.
-        self._solve_after = stuck_for * 2
+    def _update_rates(self) -> None:
+        by_origin = self.provider.behaviors_by_origin
+        observed = {
+            "fuzz": (by_origin[None], self.provider.elapsed_time_mutated),
+            "solve": (
+                by_origin[QueuePriority.SOLVER],
+                self.solver.explore_time if self.solver else 0.0,
+            ),
+            "search": (
+                by_origin[QueuePriority.SEARCHED],
+                self.solver.search_time if self.solver else 0.0,
+            ),
+        }
+        for source, (behaviors, seconds) in observed.items():
+            last_behaviors, last_seconds = self._observed[source]
+            self.rates[source].update(
+                behaviors=behaviors - last_behaviors, seconds=seconds - last_seconds
+            )
+        self._observed = observed
 
+    def sample_rate(self, random: Random) -> float:
+        """Draw from our posterior over how quickly this target would discover
+        behaviors, if we spent our time on whichever source is best for it."""
+        self._update_rates()
+        return max(self.rates[source].sample(random) for source in self._sources)
+
+    @property
+    def _sources(self) -> list[str]:
+        sources = ["fuzz"]
+        if self.solver is not None and self.provider.corpus is not None:
+            if not self.solver.exhausted:
+                sources.append("solve")
+            if self._unsearched_seeds:
+                sources.append("search")
+        return sources
+
+    def _maybe_use_solver(self) -> None:
+        """Every few seconds, choose whether to spend the next few on a solver
+        session, on searching for a seed, or on more fuzzing."""
+        sources = self._sources
+        if len(sources) == 1 or self.provider.elapsed_time < self._choose_source_at:
+            return
+        self._choose_source_at = self.provider.elapsed_time + SOLVER_SESSION_TIMEOUT
+
+        self._update_rates()
+        source = thompson_sample(
+            sources, [self.rates[source] for source in sources], self.random
+        )
+        if source == "fuzz":
+            return
+        assert self.solver is not None
+        strategies = self.wrapped_test.hypothesis._given_kwargs  # type: ignore
+        if source == "search":
+            example = self._unsearched_seeds.popleft()
+            choices = self.solver.search(
+                strategies, example, timeout=SOLVER_SESSION_TIMEOUT
+            )
+            if choices is not None:
+                self.seed_counts["searched"] += 1
+                self.provider._enqueue(QueuePriority.SEARCHED, choices)
+            return
+
+        corpus = self.provider.corpus
+        assert corpus is not None
         corpus_choices = [
             tuple(n.value for n in nodes) for nodes in corpus.fingerprints.values()
         ]
         for choices in self.solver.explore(
-            partial(self._execute_once, observability_callback=None),
+            self._execute_once,
             timeout=SOLVER_SESSION_TIMEOUT,
             warm_start=tuple(
                 self.random.sample(
@@ -475,7 +519,7 @@ class FuzzTarget:
         to the minimal covering example.
         """
         self._enqueue_next_seed()
-        self._maybe_ask_solver()
+        self._maybe_use_solver()
         data = self.new_conjecture_data()
         self._execute_once(data)
 
@@ -788,23 +832,13 @@ class FuzzWorker:
         # exceeds n_tests, we still want to keep all workers alive, because the
         # hub will assign the same test to multiple workers simultaneously.
         if self.valid_targets:
-            # choose the next target to fuzz with probability equal to the softmax
-            # of its estimator. aka boltzmann exploration
-            estimators = [behaviors_per_second(target) for target in self.valid_targets]
-            estimators = softmax(estimators)
-            # softmax might return 0.0 probability for some targets if there is
-            # a substantial gap in estimator values (e.g. behaviors_per_second=1_000
-            # vs behaviors_per_second=1.0). We don't expect this to happen normally,
-            # but it might when our estimator state is just getting started.
-            #
-            # Mix in a uniform probability of 1%, so we will eventually get out of
-            # such a hole.
-            if self.random.random() < 0.01:
-                target = self.random.choice(self.valid_targets)
-            else:
-                target = self.random.choices(
-                    self.valid_targets, weights=estimators, k=1
-                )[0]
+            # choose the next target to fuzz by Thompson sampling: the one which
+            # is discovering behaviors fastest, in a draw from our posterior over
+            # each target's rate.
+            target = max(
+                self.valid_targets,
+                key=lambda target: target.sample_rate(self.random),
+            )
 
             try:
                 self._switch_to_target(target)

@@ -111,7 +111,9 @@ class Solver:
         # the solver has explored every path it can; more sessions are pointless.
         self.exhausted = False
         self.sessions = 0
-        self.elapsed_time = 0.0
+        # the time spent in explore() and in search() respectively
+        self.explore_time = 0.0
+        self.search_time = 0.0
 
     def run(
         self,
@@ -121,7 +123,7 @@ class Solver:
         timeout: float,
         warm_start: tuple[ChoicesT, ...] = (),
         provider: PrimitiveProvider | type[PrimitiveProvider] | None = None,
-    ) -> tuple[list[ChoicesT], ConjectureRunner, bool]:
+    ) -> tuple[list[ChoicesT], ConjectureRunner, bool, float]:
         start = time.perf_counter()
         started: list[ConjectureData] = []
 
@@ -167,13 +169,12 @@ class Solver:
         # provider's state, and start afresh next time.
         interrupted = bool(expired)
 
-        self.elapsed_time += time.perf_counter() - start
         found = [
             data.choices
             for data in started
             if data.frozen and data.choices and _is_concrete(data.choices)
         ]
-        return found, runner, interrupted
+        return found, runner, interrupted, time.perf_counter() - start
 
     def explore(
         self,
@@ -187,13 +188,14 @@ class Solver:
         if self.exhausted:
             return []
         self.sessions += 1
-        found, runner, interrupted = self.run(
+        found, runner, interrupted, elapsed = self.run(
             test_fn,
             max_examples=max_examples,
             timeout=timeout,
             warm_start=warm_start,
             provider=self.provider,
         )
+        self.explore_time += elapsed
         self.provider = None if interrupted else runner.provider
         if runner.using_hypothesis_backend or getattr(
             self.provider, "exhausted", False
@@ -233,8 +235,9 @@ class Solver:
             self.random,
             matches_example,
         )
+        start = time.perf_counter()
         try:
-            _, runner, _ = self.run(
+            _, runner, _, _ = self.run(
                 state._execute_once_for_engine,
                 max_examples=max_examples,
                 timeout=timeout,
@@ -242,6 +245,8 @@ class Solver:
         except Exception:
             # e.g. comparing against the example raised, or the solver did.
             return None
+        finally:
+            self.search_time += time.perf_counter() - start
         for result in runner.interesting_test_cases.values():
             return result.choices
         return None

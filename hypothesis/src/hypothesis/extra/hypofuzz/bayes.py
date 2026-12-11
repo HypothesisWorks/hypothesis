@@ -8,43 +8,85 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
-import math
-from typing import TYPE_CHECKING
+"""Bayesian estimates of how quickly we are discovering new behaviors.
 
-if TYPE_CHECKING:
-    from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
+Everything which HypoFuzz schedules - which test to fuzz next, and whether to
+spend the next few seconds on mutation, on a solver, or on searching for a
+seed - is a choice between sources of inputs, each of which discovers
+behaviors at some unknown and gradually falling rate.  We want to spend our
+time wherever that rate is highest, and so keep a posterior over the rate of
+each source, and choose between sources by Thompson sampling: draw a rate from
+each posterior, and use the source with the highest draw.  A source is thereby
+chosen exactly as often as it is likely to be the best one, which spends time
+on uncertain sources only in proportion to what we might gain.
+"""
 
-# for the behaviors estimators, we should incorporate a lookback across the
-# history of workers for this test. Give higher weight to newer estimators
-# (proportional to their confidence ie sample size).
+from collections.abc import Sequence
+from random import Random
+from typing import TypeVar
 
-
-def behaviors_per_input(target: "FuzzTarget") -> float:
-    # an estimator for the number of behaviors the next input will discover.
-    since = target.provider.since_new_behavior
-    return (1 / since) if since > 0 else 1
-
-
-def behaviors_per_second(target: "FuzzTarget") -> float:
-    # an estimator for the number of behaviors discovered per second, assuming
-    # one process is fuzzing this target continuously over that second.
-    # This is a simple adjustment of behaviors_per_input for the test runtime.
-    ninputs = target.provider.ninputs
-    elapsed_time = target.provider.elapsed_time
-
-    if elapsed_time == 0:
-        return 1
-
-    inputs_per_second = ninputs / elapsed_time
-    return behaviors_per_input(target) * inputs_per_second
+T = TypeVar("T")
 
 
-def softmax(values: list[float]) -> list[float]:
-    if not values:
-        return []
-    # subtract max for numerical stability
-    max_value = max(values)
-    softmaxed = [math.exp(value - max_value) for value in values]
+class BehaviorRate:
+    """A posterior over the rate, in behaviors per second, at which one source
+    of inputs is currently discovering new behaviors.
 
-    total = sum(softmaxed)
-    return [value / total for value in softmaxed]
+    We model discoveries as a Poisson process, for which the conjugate prior
+    is a Gamma distribution: after ``behaviors`` discoveries in ``seconds``,
+    the posterior is ``Gamma(prior_behaviors + behaviors, prior_seconds +
+    seconds)``.
+
+    Rates fall as a test's behaviors are exhausted, so old evidence overstates
+    the current rate.  We therefore weight evidence from time ``t`` of the
+    ``total_seconds`` spent on this source by ``t / total_seconds``, which
+    makes the effective window of observation half of that time, however
+    often we update.
+    """
+
+    def __init__(
+        self, *, prior_behaviors: float = 1.0, prior_seconds: float = 1.0
+    ) -> None:
+        self.prior_behaviors = prior_behaviors
+        self.prior_seconds = prior_seconds
+        # discounted evidence
+        self.behaviors = 0.0
+        self.seconds = 0.0
+        # undiscounted time spent on this source
+        self.total_seconds = 0.0
+
+    def update(self, *, behaviors: float, seconds: float) -> None:
+        assert behaviors >= 0
+        assert seconds >= 0
+        total_seconds = self.total_seconds + seconds
+        # the weight of our previous evidence, and of this observation, which we
+        # take to be spread evenly over its duration.
+        old = new = 1.0
+        if total_seconds > 0:
+            old = self.total_seconds / total_seconds
+            new = (self.total_seconds + seconds / 2) / total_seconds
+        self.behaviors = self.behaviors * old + behaviors * new
+        self.seconds = self.seconds * old + seconds * new
+        self.total_seconds = total_seconds
+
+    @property
+    def mean(self) -> float:
+        return (self.prior_behaviors + self.behaviors) / (
+            self.prior_seconds + self.seconds
+        )
+
+    def sample(self, random: Random) -> float:
+        return random.gammavariate(
+            self.prior_behaviors + self.behaviors,
+            1 / (self.prior_seconds + self.seconds),
+        )
+
+
+def thompson_sample(
+    options: Sequence[T], rates: Sequence[BehaviorRate], random: Random
+) -> T:
+    """Choose the option whose rate is highest, in one draw from the posteriors."""
+    assert options
+    assert len(options) == len(rates)
+    samples = [rate.sample(random) for rate in rates]
+    return options[samples.index(max(samples))]
