@@ -95,6 +95,7 @@ jobs:
           # these tests also collect coverage on 3.14; see the run step below.
           - check-py314-hypofuzz
           - check-py315-hypofuzz
+          - check-py311-oldestfuzz
           - check-release-smoke
           - check-py311-cover
           - check-py311-nocover

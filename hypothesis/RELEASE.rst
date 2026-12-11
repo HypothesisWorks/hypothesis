@@ -12,3 +12,6 @@ This patch fixes several bugs in :doc:`HypoFuzz </hypofuzz/index>`:
   instead of for eight days.
 - Saving the same failure or covering example twice lost the details which
   the dashboard shows for it.
+
+The ``fuzz`` extra now also requires the oldest versions of :pypi:`hypercorn`,
+:pypi:`starlette` and :pypi:`trio` which the dashboard works with.

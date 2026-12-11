@@ -125,13 +125,13 @@ watchdog = ["watchdog>=4.0.0"]
 fuzz = [
     "black>=23.3.0",
     "click>=7.0",
-    "hypercorn",
+    "hypercorn>=0.14.0",
     "libcst>=1.0.0",
     "psutil>=3.0.0",
     "pytest>=7.0.0",
     "rich>=9.0.0",
-    "starlette",
-    "trio",
+    "starlette>=0.16.0",
+    "trio>=0.22.1",
     "watchdog>=4.0.0",
 ]
 # Avoid changing this by hand. This is automatically updated by update_changelog_and_version

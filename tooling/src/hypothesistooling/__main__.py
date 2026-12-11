@@ -943,6 +943,7 @@ def standard_tox_task(name, py=ci_version_python):
     )
 
 
+standard_tox_task("py311-oldestfuzz", py="3.11")
 standard_tox_task("py311-pytest62", py="3.11")  # hits "ast.Str is deprecated" in 3.12+
 standard_tox_task("pytest74")
 standard_tox_task("pytest84")
