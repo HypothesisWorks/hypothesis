@@ -139,6 +139,28 @@ def test_fuzz_target_reraises_skip_exception(SkipException):
         target.run_one()
 
 
+def test_failure_is_never_missing_while_it_moves_to_shrunk(monkeypatch):
+    @given(st.integers())
+    def test_a(n):
+        raise AssertionError
+
+    db = HypofuzzDatabase(InMemoryExampleDatabase())
+    target = FuzzTarget.from_hypothesis_test(test_a, database=db)
+    unshrunk = db.failures(state=FailureState.UNSHRUNK)
+    shrunk = db.failures(state=FailureState.SHRUNK)
+
+    def delete(key, choices):
+        assert list(shrunk.fetch(key))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(unshrunk, "delete", delete)
+    target._enter_fixtures()
+    with pytest.raises(KeyboardInterrupt):
+        target.run_one()
+    target._exit_fixtures()
+    assert list(shrunk.fetch(target.database_key))
+
+
 def test_stops_shrinking_at_the_timeout(monkeypatch):
     monkeypatch.setattr(hypofuzz, "SHRINK_TIMEOUT", -math.inf)
 

@@ -440,16 +440,18 @@ class FuzzTarget:
                 return
 
             # move this failure from the unshrunk to the shrunk key. It was
-            # saved as unshrunk under the choices which first failed.
+            # saved as unshrunk under the choices which first failed. We save
+            # before deleting, so that the failure is never missing if we are
+            # stopped part way or the dashboard reads in between.
             assert observation is not None
-            self.database.failures(state=FailureState.UNSHRUNK).delete(
-                self.database_key,
-                result.choices,
-            )
             self.database.failures(state=FailureState.SHRUNK).save(
                 self.database_key,
                 data.choices,
                 Observation.from_hypothesis(observation),
+            )
+            self.database.failures(state=FailureState.UNSHRUNK).delete(
+                self.database_key,
+                result.choices,
             )
 
     def _execute_once(self, data: ConjectureData) -> None:

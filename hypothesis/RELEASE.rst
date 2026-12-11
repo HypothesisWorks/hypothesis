@@ -12,6 +12,8 @@ This patch fixes several bugs in :doc:`HypoFuzz </hypofuzz/index>`:
   instead of for eight days.
 - Saving the same failure or covering example twice lost the details which
   the dashboard shows for it.
+- Stopping a fuzz worker just as it finished shrinking a failure could lose
+  that failure.
 - A fuzz worker reported an error for any test which uses a function-scoped
   pytest fixture, the second time it switched to that test.
 
