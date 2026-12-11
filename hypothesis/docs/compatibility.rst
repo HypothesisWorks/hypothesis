@@ -106,10 +106,21 @@ coverage.py
 
 :pypi:`coverage` works out of the box with Hypothesis. Our own test suite has 100% branch coverage.
 
+.. _hypofuzz-compatibility:
+
 HypoFuzz
 ~~~~~~~~
 
-`HypoFuzz <https://hypofuzz.com/>`_ is built on top of Hypothesis and has native support for it. See also the ``hypofuzz`` |alternative backend|.
+:doc:`HypoFuzz </hypofuzz/index>` is part of Hypothesis, and is released and versioned with it. See also the ``hypofuzz`` |alternative backend|.
+
+HypoFuzz collects and runs your tests with :pypi:`pytest`, and is compatible with almost all features of pytest and :mod:`python:unittest`. The exceptions, which have had too little use for us to implement so far, are:
+
+* Pytest's :ref:`xunit-style setup and teardown methods <pytest:xunitsetup>`: ``setup_module``, ``setup_class``, ``setup_method``, ``setup_function``, and the corresponding ``teardown_*`` functions. Like pytest, we recommend using fixtures instead.
+* Any unittest feature which is not supported by pytest. Currently, this is only ``subTest`` and the ``load_tests`` protocol.
+
+If any of these are important to you, please `open an issue <https://github.com/HypothesisWorks/hypothesis/issues>`__!
+
+The :ref:`hypothesis fuzz <hypothesis-cli-fuzz>` command-line interface will not make incompatible changes without at least three months notice, during which passing deprecated options will emit warnings.
 
 Optional packages
 -----------------

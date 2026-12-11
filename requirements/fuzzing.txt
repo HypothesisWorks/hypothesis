@@ -15,17 +15,18 @@ attrs==26.1.0
 black==26.10.1
     # via
     #   -r requirements/coverage.in
-    #   hypofuzz
-    #   hypothesis
+    #   -r requirements/fuzzing.in
+certifi==2026.11.20
+    # via requests
+charset-normalizer==3.5.3
+    # via requests
 click==8.5.1
     # via
     #   -r requirements/coverage.in
+    #   -r requirements/fuzzing.in
     #   black
-    #   hypothesis
 coverage[toml]==7.18.0
-    # via
-    #   hypofuzz
-    #   pytest-cov
+    # via pytest-cov
 dpcontracts==0.6.0
     # via -r requirements/coverage.in
 execnet==2.1.2
@@ -41,16 +42,13 @@ h2==4.4.1
 hpack==4.2.0
     # via h2
 hypercorn==0.18.0
-    # via hypofuzz
+    # via -r requirements/fuzzing.in
 hyperframe==6.1.0
     # via h2
-hypofuzz==25.11.1
-    # via -r requirements/fuzzing.in
-hypothesis[cli,watchdog]==6.170.29
-    # via hypofuzz
 idna==3.21
     # via
     #   anyio
+    #   requests
     #   trio
 iniconfig==2.3.1
     # via pytest
@@ -59,7 +57,7 @@ lark==1.3.1
 libcst==1.9.0
     # via
     #   -r requirements/coverage.in
-    #   hypofuzz
+    #   -r requirements/fuzzing.in
 markdown-it-py==4.3.0
     # via rich
 mdurl==0.1.2
@@ -91,7 +89,7 @@ pluggy==1.7.0
 priority==2.0.0
     # via hypercorn
 psutil==7.2.2
-    # via hypofuzz
+    # via -r requirements/fuzzing.in
 ptyprocess==0.7.0
     # via pexpect
 pyarrow==26.0.1
@@ -103,7 +101,6 @@ pygments==2.21.0
 pytest==9.2.0
     # via
     #   -r requirements/test.in
-    #   hypofuzz
     #   pytest-cov
     #   pytest-xdist
     #   syrupy
@@ -123,31 +120,34 @@ pyyaml==6.0.4
     # via libcst
 redis==8.2.0
     # via fakeredis
+requests==2.34.2
+    # via -r requirements/fuzzing.in
 rich==15.0.0
-    # via hypothesis
+    # via -r requirements/fuzzing.in
 sniffio==1.3.1
     # via trio
 sortedcontainers==2.4.0
     # via
     #   fakeredis
-    #   hypothesis
     #   hypothesis (hypothesis/pyproject.toml)
     #   trio
 starlette==1.10.0
-    # via hypofuzz
+    # via -r requirements/fuzzing.in
 syrupy==7.0.3
     # via -r requirements/test.in
 trio==0.35.0
-    # via hypofuzz
+    # via -r requirements/fuzzing.in
 typing-extensions==4.16.0
     # via
     #   -r requirements/coverage.in
     #   anyio
 tzdata==2026.6
     # via python-dateutil
+urllib3==2.8.0
+    # via requests
 watchdog==7.1.1
     # via
     #   -r requirements/coverage.in
-    #   hypothesis
+    #   -r requirements/fuzzing.in
 wsproto==1.3.2
     # via hypercorn

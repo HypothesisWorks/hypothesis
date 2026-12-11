@@ -2,6 +2,7 @@ name: Release
 
 # The release pipeline is:
 # * prepare-release
+# * release-build-frontend
 # * release-build-{wheels, sdist, pyodide}   (run in parallel)
 # * publish                                  (twine + commit + tag + GH release)
 
@@ -39,8 +40,31 @@ jobs:
         NEW=$(./build.sh print-next-version | grep new_version | jq -r '.new_version // empty')
         echo "new_version=${NEW}" >> "$GITHUB_OUTPUT"
 
-  release-build-wheels:
+  # The HypoFuzz dashboard is built once, then included in every wheel and the sdist.
+  release-build-frontend:
     needs: [prepare-release]
+    if: needs.prepare-release.outputs.new_version != ''
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 22
+    - name: Build dashboard
+      working-directory: hypothesis/frontend
+      run: |
+        npm ci
+        npm run build
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: frontend
+        path: hypothesis/src/hypothesis/extra/hypofuzz/frontend/dist/
+        if-no-files-found: error
+
+  release-build-wheels:
+    needs: [prepare-release, release-build-frontend]
     if: needs.prepare-release.outputs.new_version != ''
     name: wheels (${{ matrix.os }} / ${{ matrix.target }} / ${{ matrix.manylinux }})
     runs-on: ${{ matrix.os }}
@@ -167,6 +191,11 @@ jobs:
       with:
         python-version: '3.13'
         architecture: ${{ matrix.python-architecture }}
+    - name: Download dashboard
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: frontend
+        path: hypothesis/src/hypothesis/extra/hypofuzz/frontend/dist
     - name: Stamp release version into Cargo.toml
       env:
         NEW_VERSION: ${{ needs.prepare-release.outputs.new_version }}
@@ -210,7 +239,7 @@ jobs:
         path: hypothesis/dist/*.whl
 
   release-build-sdist:
-    needs: [prepare-release]
+    needs: [prepare-release, release-build-frontend]
     if: needs.prepare-release.outputs.new_version != ''
     runs-on: ubuntu-latest
     steps:
@@ -220,6 +249,11 @@ jobs:
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.13'
+    - name: Download dashboard
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: frontend
+        path: hypothesis/src/hypothesis/extra/hypofuzz/frontend/dist
     - name: Stamp release version into Cargo.toml
       env:
         NEW_VERSION: ${{ needs.prepare-release.outputs.new_version }}
@@ -235,7 +269,7 @@ jobs:
         path: hypothesis/dist/*.tar.gz
 
   release-build-pyodide:
-    needs: [prepare-release]
+    needs: [prepare-release, release-build-frontend]
     if: needs.prepare-release.outputs.new_version != ''
     # actions/setup-python has no builds of older patch versions (which pyodide
     # pins) for ubuntu-26.04, which ubuntu-latest now resolves to.
@@ -258,6 +292,11 @@ jobs:
         pyodide xbuildenv install ${{ env.PYODIDE_VERSION }}
     - name: Install Rust wasm32-unknown-emscripten target
       run: rustup target add wasm32-unknown-emscripten
+    - name: Download dashboard
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: frontend
+        path: hypothesis/src/hypothesis/extra/hypofuzz/frontend/dist
     - name: Stamp release version into Cargo.toml
       env:
         NEW_VERSION: ${{ needs.prepare-release.outputs.new_version }}

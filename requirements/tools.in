@@ -26,6 +26,7 @@ sphinx-codeautolink
 sphinx-jsonschema
 furo
 sphinx-selective-exclude
+sphinxcontrib-bibtex
 tox
 tox-uv
 twine
@@ -40,4 +41,8 @@ sortedcontainers-stubs # for typing
 attrs # for typing
 annotated-types # for typing
 pandas-stubs # for typing
+hypercorn # for typing
+psutil # for typing
+starlette # for typing
+trio # for typing
 -r test.in

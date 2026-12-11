@@ -41,6 +41,8 @@ extensions = [
     "sphinx_codeautolink",
     "sphinx_selective_exclude.eager_only",
     "sphinx-jsonschema",
+    # for the HypoFuzz literature review
+    "sphinxcontrib.bibtex",
     # loading this extension overrides the default -b linkcheck behavior with
     # custom url ignore logic. see hypothesis_linkcheck.py for details.
     "hypothesis_linkcheck",
@@ -48,6 +50,8 @@ extensions = [
 ]
 
 templates_path = ["_templates"]
+
+bibtex_bibfiles = ["hypofuzz/literature.bib"]
 
 # config for hypothesis_redirects
 redirects = {
@@ -70,6 +74,14 @@ redirects = {
     "explanation/example-count": "explanation/test-case-count",
     "support": "community",
     "healthchecks": "reference/api#hypothesis.HealthCheck",
+    "hypofuzz/manual/cli": "reference/integrations#hypothesis-fuzz",
+    "hypofuzz/manual/index": "hypofuzz/index",
+    "hypofuzz/manual/operating": "hypofuzz/operating",
+    "hypofuzz/manual/collection": "hypofuzz/collection",
+    "hypofuzz/manual/database": "hypofuzz/database",
+    "hypofuzz/manual/behavior": "hypofuzz/behavior",
+    "hypofuzz/reference": "reference/api#hypothesis.extra.hypofuzz.in_hypofuzz_run",
+    "hypofuzz/compatibility": "compatibility#hypofuzz",
     # these pages were removed without replacement
     "manifesto": "index",
     "examples": "index",

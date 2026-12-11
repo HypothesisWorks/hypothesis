@@ -201,7 +201,7 @@ class ExampleDatabase(metaclass=_EDMeta):
     .. note::
 
         While no Hypothesis features currently require change listening, change
-        listening is required by `HypoFuzz <https://hypofuzz.com/>`_.
+        listening is required by :doc:`HypoFuzz </hypofuzz/index>`.
 
     Database methods
     ----------------
@@ -822,7 +822,7 @@ class GitHubArtifactDatabase(ExampleDatabase):
 
     You can use this for sharing example databases between CI runs and developers, allowing
     the latter to get read-only access to the former. This is particularly useful for
-    continuous fuzzing (i.e. with `HypoFuzz <https://hypofuzz.com/>`_),
+    continuous fuzzing (i.e. with :doc:`HypoFuzz </hypofuzz/index>`),
     where the CI system can help find new failing test cases through fuzzing,
     and developers can reproduce them locally without any manual effort.
 
