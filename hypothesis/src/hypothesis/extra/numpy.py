@@ -562,7 +562,9 @@ def arrays(
         args = get_args(dtype)
         for d in args:
             _reject_dtype_class(d)
-        dtype = st.sampled_from([np.dtype(d) for d in args])
+        return st.sampled_from([np.dtype(d) for d in args]).flatmap(
+            lambda d: arrays(d, shape, elements=elements, fill=fill, unique=unique)
+        )
 
     # We support passing strategies as arguments for convenience, or at least
     # for legacy reasons, but don't want to pay the perf cost of a composite
