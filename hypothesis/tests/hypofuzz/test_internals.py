@@ -45,6 +45,7 @@ from hypothesis.extra.hypofuzz.utils import (
 )
 from hypothesis.internal.conjecture.data import Status
 
+from tests.common.debug import minimal
 from tests.hypofuzz.test_database import observations
 
 
@@ -301,6 +302,21 @@ def test_line_tracer(monkeypatch):
     assert collector.trace_pre_312(frame("traced.py", 2), "line", None) == trace
     (branch,) = collector.branches
     assert (branch.start.line, branch.end.line) == (1, 2)
+
+
+@pytest.mark.parametrize("state", [None, FailureState.SHRUNK])
+def test_observation_replaces_one_which_is_equal_but_saved_differently(state):
+    first = dataclasses.replace(minimal(observations()), run_start=0.0)
+    second = dataclasses.replace(first, run_start=-0.0)
+    assert first == second
+    db = HypofuzzDatabase(InMemoryExampleDatabase())
+    if state is None:
+        entry, saved = db.corpus_observations, db.corpus_observations
+    else:
+        entry, saved = db.failures(state=state), db.failure_observations(state=state)
+    entry.save(b"key", (1,), first)
+    entry.save(b"key", (1,), second)
+    assert len(list(saved.fetch_all(b"key", (1,)))) == 1
 
 
 @given(observations())

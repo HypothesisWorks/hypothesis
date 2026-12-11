@@ -219,6 +219,22 @@ def test_rescans_failures_when_one_is_deleted(dash):
     }
 
 
+def test_forgets_a_client_which_cannot_be_sent_to():
+    class Closed:
+        async def send_text(self, text):
+            raise RuntimeError("closed")
+
+    recorder = Recorder()
+    closed = websocket.OverviewWebsocket(Closed())
+    websockets.update([closed, websocket.OverviewWebsocket(recorder)])
+    try:
+        trio.run(websocket.broadcast_event, models.TestLoadFinishedEvent(["test"]))
+        assert closed not in websockets
+        assert recorder.types == [DashboardEventType.TEST_LOAD_FINISHED]
+    finally:
+        websockets.clear()
+
+
 def test_overview_webclientskips_observations():
     recorder = Recorder()
     client = websocket.OverviewWebsocket(recorder)

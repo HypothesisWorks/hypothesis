@@ -267,7 +267,8 @@ class CorpusObservationEntry(DatabaseEntry):
         existing_observations = list(self.fetch_all(key, choices))
         self.db.save(corpus_observation_key(key, choices), _encode(observation))
         for existing in existing_observations:
-            if existing != observation:
+            # compare as saved: -0.0 == 0.0, but they are different entries
+            if _encode(existing) != _encode(observation):
                 self.delete(key, choices, existing)
 
     def delete(
@@ -329,7 +330,7 @@ class FailureEntry(DatabaseEntry):
             )
             for existing in existing_observations:
                 _check_observation(existing)
-                if existing != observation:
+                if _encode(existing) != _encode(observation):
                     self.db.failure_observations(state=self.state).delete(
                         key, choices, existing
                     )

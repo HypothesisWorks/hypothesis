@@ -16,6 +16,8 @@ This patch fixes several bugs in :doc:`HypoFuzz </hypofuzz/index>`:
   that failure.
 - Some workers were left with nothing to do when there were fewer tests than
   workers.
+- The dashboard could crash when a browser tab disconnected at the wrong
+  moment.
 - A fuzz worker reported an error for any test which uses a function-scoped
   pytest fixture, the second time it switched to that test.
 

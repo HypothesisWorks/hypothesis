@@ -81,7 +81,13 @@ class HypofuzzWebsocket:
         await self.websocket.receive_json()
 
     async def send_json(self, data: Any) -> None:
-        await self.websocket.send_text(json.dumps(data, cls=HypofuzzEncoder))
+        text = json.dumps(data, cls=HypofuzzEncoder)
+        try:
+            await self.websocket.send_text(text)
+        except Exception:
+            # The client went away before we noticed. How we're told depends
+            # on the server and its version, and it's no reason to stop.
+            websockets.discard(self)
 
     async def send_event(self, event: DashboardEventT) -> None:
         data = {
@@ -259,7 +265,7 @@ async def websocket_route(websocket: WebSocket) -> None:
         while True:
             await hypofuzz_websocket.receive_json()
     except WebSocketDisconnect:
-        websockets.remove(hypofuzz_websocket)
+        websockets.discard(hypofuzz_websocket)
 
 
 websocket_routes = [WebSocketRoute("/ws", websocket_route)]
