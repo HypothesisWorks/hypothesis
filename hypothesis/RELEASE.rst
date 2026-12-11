@@ -12,6 +12,11 @@ This patch fixes several bugs in :doc:`HypoFuzz </hypofuzz/index>`:
   instead of for eight days.
 - Saving the same failure or covering example twice lost the details which
   the dashboard shows for it.
+- A fuzz worker reported an error for any test which uses a function-scoped
+  pytest fixture, the second time it switched to that test.
 
 The ``fuzz`` extra now also requires the oldest versions of :pypi:`hypercorn`,
 :pypi:`starlette` and :pypi:`trio` which the dashboard works with.
+
+Using ``backend="hypofuzz"`` without the ``fuzz`` extra installed now explains
+how to install it.

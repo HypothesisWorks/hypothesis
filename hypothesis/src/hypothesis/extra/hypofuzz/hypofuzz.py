@@ -292,6 +292,9 @@ class FuzzTarget:
 
         assert self.pytest_item is not None
         assert self.fixtureinfo is not None
+        # The item's request remembers the fixtures it set up, even after they
+        # were torn down, so we need a fresh one each time we come back.
+        self.pytest_item._initrequest()
         # iter_parents is from function -> session, and listchain is from
         # session -> function. We want the latter here, as expected by
         # pytest.Session. (also, iter_parents only exists from pytest 8.1.1.)

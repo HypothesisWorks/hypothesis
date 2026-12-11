@@ -88,6 +88,8 @@ def test_fixture_order(tmp_path):
 
 def test_fixture_teardown(tmp_path):
     code = """
+    from pathlib import Path
+
     a_active = False
     b_active = False
 
@@ -97,6 +99,8 @@ def test_fixture_teardown(tmp_path):
         assert not a_active
 
         a_active = True
+        with open(Path(__file__).parent / "setups", "a", encoding="utf-8") as f:
+            f.write("a")
         yield "a"
         a_active = False
 
@@ -132,6 +136,13 @@ def test_fixture_teardown(tmp_path):
 
         for key in keys:
             wait_for(lambda key=key: len(db.reports.fetch(key)) > 0, interval=0.1)
+        # each test must keep working when the worker comes back to it
+        setups = test_dir / "setups"
+        wait_for(
+            lambda: setups.exists() and len(setups.read_text(encoding="utf-8")) >= 3,
+            timeout=30,
+            interval=0.1,
+        )
         for key in keys:
             assert_no_failures(db, key)
 
