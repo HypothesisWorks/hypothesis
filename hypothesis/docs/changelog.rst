@@ -18,6 +18,16 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.170.43:
+
+---------------------
+6.170.43 - 2026-12-11
+---------------------
+
+This patch fixes a race condition where listeners on a
+|DirectoryBasedExampleDatabase| could receive an incomplete key or value, if the
+database was on a different filesystem from the temporary directory.
+
 .. _v6.170.42:
 
 ---------------------
