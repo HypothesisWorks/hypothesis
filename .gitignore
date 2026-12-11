@@ -131,3 +131,4 @@ jekyll.log
 /website/output/
 /t.py
 *.profraw
+hypothesis/frontend/dist-browser

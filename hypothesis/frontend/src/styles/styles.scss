@@ -359,6 +359,11 @@ $mobile-breakpoint: 768px;
             background: rgba(255, 255, 255, 0.2);
         }
 
+        &--button {
+            cursor: pointer;
+            user-select: none;
+        }
+
         &--cta {
             background: hsl($primary-h, $primary-s, 45%);
 
@@ -372,6 +377,12 @@ $mobile-breakpoint: 768px;
         border-top: 1px solid #dee2e6;
         margin-top: 0.8rem;
         margin-bottom: 0.8rem;
+    }
+
+    &__project {
+        padding: 0 8px;
+        font-size: 0.9rem;
+        overflow-wrap: anywhere;
     }
 }
 
@@ -1552,5 +1563,68 @@ pre code.hljs {
                 opacity: 0.8;
             }
         }
+    }
+}
+
+.project-picker {
+    max-width: 800px;
+    margin: 0 auto;
+    padding: 40px 20px;
+
+    &__form {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        margin: 1.2rem 0;
+    }
+
+    &__label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        font-weight: 500;
+    }
+
+    &__input {
+        padding: 8px 10px;
+        font-size: 1rem;
+        border: 1px solid #ced4da;
+        border-radius: 4px;
+    }
+
+    &__button {
+        align-self: flex-start;
+        padding: 8px 16px;
+        font-size: 1rem;
+        color: white;
+        background: $color-primary;
+        border: none;
+        border-radius: 4px;
+        cursor: pointer;
+
+        &:hover {
+            background: $color-primary-hover;
+        }
+
+        &:disabled {
+            opacity: 0.5;
+            cursor: default;
+        }
+    }
+
+    &__log,
+    &__error {
+        margin: 1rem 0;
+        padding: 10px;
+        max-height: 50vh;
+        overflow: auto;
+        font-size: 0.85rem;
+        white-space: pre-wrap;
+        background: #f8f9fa;
+        border-radius: 4px;
+    }
+
+    &__error {
+        background: $color-failure;
     }
 }

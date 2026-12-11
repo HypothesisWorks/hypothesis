@@ -10,11 +10,9 @@
 
 import dataclasses
 import json
-from typing import Any
+from typing import Any, Protocol
 
-from starlette.routing import WebSocketRoute
-from starlette.websockets import WebSocket, WebSocketDisconnect
-
+from hypothesis.extra.hypofuzz.dashboard import state
 from hypothesis.extra.hypofuzz.dashboard.models import (
     AddObservationsEvent,
     AddReportsEvent,
@@ -32,6 +30,12 @@ from hypothesis.extra.hypofuzz.dashboard.test import Test
 from hypothesis.extra.hypofuzz.database import HypofuzzEncoder, ReportWithDiff
 
 websockets: set["HypofuzzWebsocket"] = set()
+
+
+class Transport(Protocol):
+    """Whatever carries our messages to a frontend, such as a websocket."""
+
+    async def send_text(self, data: str) -> None: ...
 
 
 def _sample_reports(
@@ -70,14 +74,8 @@ def _sample_reports(
 
 
 class HypofuzzWebsocket:
-    def __init__(self, websocket: WebSocket) -> None:
+    def __init__(self, websocket: Transport) -> None:
         self.websocket = websocket
-
-    async def accept(self) -> None:
-        await self.websocket.accept()
-
-    async def receive_json(self) -> None:
-        await self.websocket.receive_json()
 
     async def send_json(self, data: Any) -> None:
         await self.websocket.send_text(json.dumps(data, cls=HypofuzzEncoder))
@@ -104,16 +102,11 @@ class HypofuzzWebsocket:
 
 class OverviewWebsocket(HypofuzzWebsocket):
     async def send_tests(self, tests: dict[str, Test]) -> None:
-        from hypothesis.extra.hypofuzz.dashboard.dashboard import (
-            COLLECTION_RESULT,
-            TESTS,
-        )
-
-        assert COLLECTION_RESULT is not None
+        assert state.COLLECTION_RESULT is not None
 
         event = SetStatusEvent(
-            count_tests=len(COLLECTION_RESULT.fuzz_targets),
-            count_tests_loaded=len(TESTS),
+            count_tests=len(state.COLLECTION_RESULT.fuzz_targets),
+            count_tests_loaded=len(state.TESTS),
         )
         await self.send_event(event)
 
@@ -159,7 +152,7 @@ class OverviewWebsocket(HypofuzzWebsocket):
 
 
 class TestWebsocket(HypofuzzWebsocket):
-    def __init__(self, websocket: WebSocket, nodeid: str) -> None:
+    def __init__(self, websocket: Transport, nodeid: str) -> None:
         super().__init__(websocket)
         self.nodeid = nodeid
 
@@ -238,34 +231,3 @@ async def broadcast_event(event: DashboardEventT) -> None:
     # avoid error on websocket disconnecting during iteration
     for websocket in websockets.copy():
         await websocket.on_event(event)
-
-
-async def websocket_route(websocket: WebSocket) -> None:
-    from hypothesis.extra.hypofuzz.dashboard.dashboard import TESTS, db
-
-    assert db is not None
-
-    nodeid = websocket.query_params.get("nodeid")
-    if nodeid is not None and nodeid not in TESTS:
-        # requesting a test page that doesn't exist
-        return
-
-    hypofuzz_websocket: HypofuzzWebsocket = (
-        TestWebsocket(websocket, nodeid)
-        if nodeid is not None
-        else OverviewWebsocket(websocket)
-    )
-    await hypofuzz_websocket.accept()
-    websockets.add(hypofuzz_websocket)
-
-    await hypofuzz_websocket.on_connect()
-    await hypofuzz_websocket.send_tests(TESTS)
-
-    try:
-        while True:
-            await hypofuzz_websocket.receive_json()
-    except WebSocketDisconnect:
-        websockets.remove(hypofuzz_websocket)
-
-
-websocket_routes = [WebSocketRoute("/ws", websocket_route)]

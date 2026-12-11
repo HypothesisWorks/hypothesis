@@ -1,4 +1,6 @@
 import { BrowserRouter, HashRouter, Route, Routes } from "react-router-dom"
+import { USE_PYODIDE } from "src/browser/backend"
+import { ProjectGate } from "src/browser/ProjectPicker"
 import { DataProvider } from "src/context/DataProvider"
 import { NotificationProvider } from "src/context/NotificationProvider"
 import { Layout } from "src/Layout"
@@ -14,7 +16,7 @@ export function App() {
   const Router =
     import.meta.env.VITE_ROUTER_TYPE === "hash" ? HashRouter : BrowserRouter
 
-  return (
+  const dashboard = (
     <Router>
       <NotificationProvider>
         <DataProvider>
@@ -34,4 +36,6 @@ export function App() {
       </NotificationProvider>
     </Router>
   )
+
+  return USE_PYODIDE ? <ProjectGate>{dashboard}</ProjectGate> : dashboard
 }

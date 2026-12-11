@@ -15,6 +15,7 @@ import sys
 import types
 import weakref
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -24,7 +25,6 @@ import _pytest
 import pluggy
 import pytest
 import sortedcontainers
-import watchdog
 
 import hypothesis
 from hypothesis.extra import hypofuzz
@@ -87,7 +87,13 @@ is_pluggy_file = belongs_to(pluggy)
 is_pytest_file = belongs_to(pytest)
 is__pytest_file = belongs_to(_pytest)
 is_sortedcontainers_file = belongs_to(sortedcontainers)
-is_watchdog_file = belongs_to(watchdog)
+is_watchdog_file: Callable[[str], bool] | None = None
+try:
+    import watchdog
+except ImportError:  # no wheels for some platforms, such as emscripten
+    pass
+else:
+    is_watchdog_file = belongs_to(watchdog)
 
 
 stdlib_path = Path(os.__file__).parent
@@ -119,7 +125,7 @@ def should_trace(fname: str) -> bool:
         or is_pytest_file(fname)
         or is__pytest_file(fname)
         or is_sortedcontainers_file(fname)
-        or is_watchdog_file(fname)
+        or (is_watchdog_file is not None and is_watchdog_file(fname))
     )
 
 

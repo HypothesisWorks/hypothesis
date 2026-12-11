@@ -3,10 +3,14 @@ import react from '@vitejs/plugin-react'
 import license from 'rollup-plugin-license'
 import svgr from 'vite-plugin-svgr'
 
-const outDir = '../src/hypothesis/extra/hypofuzz/frontend/dist'
-
 export default defineConfig(({ mode }) => {
+  // The "browser" mode builds a dashboard which runs HypoFuzz itself, under
+  // Pyodide. It's a static site rather than part of the Python package.
+  const browser = mode === 'browser'
+  const outDir = browser ? 'dist-browser' : '../src/hypothesis/extra/hypofuzz/frontend/dist'
   let alias = {
+    // only bundle the worker which runs HypoFuzz when we're going to use it
+    ...(browser ? {} : { './createWorker': './noWorker' }),
     'src': '/src/',
   }
   if (mode === 'profiling') {
@@ -14,6 +18,11 @@ export default defineConfig(({ mode }) => {
     alias['scheduler/tracing'] = 'scheduler/tracing-profiling'
   }
   return {
+    // a static site might be served from any path
+    base: browser ? './' : '/',
+    worker: {
+      format: 'es',
+    },
     plugins: [react({
       babel: {
         plugins: ['babel-plugin-react-compiler'],

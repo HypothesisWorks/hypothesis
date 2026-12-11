@@ -7,6 +7,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "build:profiling": "tsc && vite build --mode profiling",
+    "build:browser": "tsc && vite build --mode browser",
+    "dev:browser": "vite --mode browser",
     "preview": "vite preview",
     "test": "vitest run",
     "format": "eslint src --ext ts,tsx --fix && prettier --write src",
