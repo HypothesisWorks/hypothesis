@@ -96,10 +96,10 @@ class HypofuzzWebsocket:
         pass
 
     async def send_tests(self, tests: dict[str, Test]) -> None:
-        pass
+        raise NotImplementedError
 
     async def on_event(self, event: DashboardEventT) -> None:
-        pass
+        raise NotImplementedError
 
 
 class OverviewWebsocket(HypofuzzWebsocket):

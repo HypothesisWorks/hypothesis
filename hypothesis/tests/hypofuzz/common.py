@@ -8,12 +8,15 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import contextlib
 import dataclasses
 import inspect
+import json
 import os
 import queue
 import re
 import signal
+import socket
 import subprocess
 import tempfile
 import threading
@@ -23,8 +26,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from queue import Queue
+from urllib.parse import quote
 
 import requests
+from wsproto import ConnectionType, WSConnection
+from wsproto.events import CloseConnection, RejectConnection, Request, TextMessage
 
 from hypothesis.database import DirectoryBasedExampleDatabase
 from hypothesis.extra.hypofuzz import collection
@@ -40,12 +46,75 @@ from hypothesis.internal.reflection import get_pretty_function_description
 FRONTEND_DIST = Path(collection.__file__).parent / "frontend" / "dist"
 
 
+# How long to wait for something which should happen promptly. This is generous
+# because the tests may be sharing the machine, or running under coverage.
+WAIT = 60
+
+
 def check_serves_frontend(port: int) -> None:
     # A source checkout only has the frontend after running `npm run build`
     # in hypothesis/frontend/; without it the dashboard still serves the api.
     resp = requests.get(f"http://localhost:{port}", timeout=10)
     built = (FRONTEND_DIST / "index.html").exists()
     assert resp.status_code == (200 if built else 501), resp.text
+
+
+def is_serving(port: int) -> bool:
+    # use an api route, since / is only served once the frontend is built
+    url = f"http://localhost:{port}/api/collection_status/"
+    try:
+        return requests.get(url, timeout=10).status_code == 200
+    except requests.ConnectionError:
+        # the dashboard prints its port shortly before it starts listening
+        return False
+
+
+def stop(process):
+    """Stop `hypothesis fuzz` and every process it started."""
+    try:
+        group = os.getpgid(process.pid)
+    except ProcessLookupError:
+        # it has exited already
+        process.wait()
+        return
+    # Interrupt it rather than terminating it, so that each process unwinds and
+    # exits normally. Among other things, that lets coverage save its data.
+    os.killpg(group, signal.SIGINT)
+    try:
+        process.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        pass
+    # clean up whatever is left, such as a worker which ignored the interrupt.
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(group, signal.SIGKILL)
+    process.wait()
+
+
+def read_websocket(port, *, nodeid=None, until):
+    """
+    Connect to the dashboard's websocket, and return the events it sends, up to
+    the first for which until(events_so_far) is true, or until it disconnects.
+    """
+    target = "/ws" if nodeid is None else f"/ws?nodeid={quote(nodeid)}"
+    connection = WSConnection(ConnectionType.CLIENT)
+    events = []
+    message = ""
+    with socket.create_connection(("localhost", port), timeout=WAIT) as sock:
+        sock.sendall(connection.send(Request(host=f"localhost:{port}", target=target)))
+        while data := sock.recv(2**16):
+            connection.receive_data(data)
+            for event in connection.events():
+                if isinstance(event, (CloseConnection, RejectConnection)):
+                    return events
+                if isinstance(event, TextMessage):
+                    message += event.data
+                    if event.message_finished:
+                        events.append(json.loads(message))
+                        message = ""
+                        if until(events):
+                            sock.sendall(connection.send(CloseConnection(1000)))
+                            return events
+    return events
 
 
 @dataclass(frozen=True, slots=False)
@@ -70,7 +139,7 @@ class Dashboard:
         return r.json()
 
 
-def wait_for(condition, *, timeout=10, interval):
+def wait_for(condition, *, timeout=WAIT, interval):
     for _ in range(int(timeout // interval) + 1):
         if value := condition():
             return value
@@ -81,7 +150,7 @@ def wait_for(condition, *, timeout=10, interval):
     )
 
 
-def wait_for_test_key(db, *, timeout=10):
+def wait_for_test_key(db, *, timeout=WAIT):
     keys = wait_for(
         lambda: list(db.fetch(test_keys_key)), interval=0.1, timeout=timeout
     )
@@ -165,7 +234,7 @@ def dashboard(
 
     port = None
     # wait for dashboard to start up
-    for _ in range(25):
+    for _ in range(int(WAIT / 0.05)):
         time.sleep(0.05)
         if process.poll() is not None:
             read_output()
@@ -193,24 +262,15 @@ def dashboard(
             f"stdout:\n{stdout_text!r}\nstderr:\n{stderr_text!r}"
         )
 
-    wait_for(
-        # use an api route, since / is only served once the frontend is built
-        lambda: requests.get(
-            f"http://localhost:{port}/api/collection_status/"
-        ).status_code
-        == 200,
-        timeout=2,
-        interval=0.01,
-    )
     dashboard = Dashboard(port=port, process=process)
 
     try:
+        wait_for(lambda: is_serving(port), interval=0.01)
         yield dashboard
     finally:
         read_output()
 
-        os.killpg(os.getpgid(process.pid), signal.SIGTERM)
-        process.wait()
+        stop(process)
 
         if process.stdout:
             process.stdout.close()
@@ -246,12 +306,7 @@ def fuzz(test_path, *, n=1, dashboard=False, pytest_args=()):
     try:
         yield
     finally:
-        try:
-            os.killpg(os.getpgid(process.pid), signal.SIGTERM)
-        except ProcessLookupError:
-            # the process might have exited already
-            pass
-        process.wait()
+        stop(process)
 
 
 BASIC_TEST_CODE = """
@@ -362,7 +417,33 @@ def interesting_origin(n: int | None = None) -> InterestingOrigin:
         return dataclasses.replace(origin, lineno=n if n is not None else origin.lineno)
 
 
-def collect(code: str) -> CollectionResult:
+SIMPLE_TEST_CODE = """
+from hypothesis import given, strategies as st
+
+@given(st.integers())
+def test_a(n):
+    pass
+"""
+
+
+def write_test_for_this_process(directory: Path, code: str = SIMPLE_TEST_CODE) -> Path:
+    """
+    Write tests to collect in this process, rather than with `hypothesis fuzz`.
+    Unlike write_test_code, we must not load a settings profile, and each
+    module needs its own name.
+    """
+    path = Path(tempfile.mkstemp(prefix="test_", suffix=".py", dir=directory)[1])
+    path.write_text(code, encoding="utf-8")
+    return path
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("localhost", 0))
+        return s.getsockname()[1]
+
+
+def collect(code: str, *, debug: bool = False) -> CollectionResult:
     code = inspect.cleandoc("""
             import pytest
             from hypothesis import given, strategies as st, settings, HealthCheck, Phase
@@ -371,7 +452,7 @@ def collect(code: str) -> CollectionResult:
             """) + "\n" + inspect.cleandoc(code)
     p = Path(tempfile.mkstemp(prefix="test_", suffix=".py")[1])
     p.write_text(code, encoding="utf-8")
-    result = collect_tests([str(p)])
+    result = collect_tests([str(p)], debug=debug)
     p.unlink()
     return result
 

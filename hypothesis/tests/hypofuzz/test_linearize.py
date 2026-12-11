@@ -536,3 +536,19 @@ def test_add_report_is_permutation_invariant(data):
     assert_reports_almost_equal(test1.linear_reports, test2.linear_reports)
     test1._check_invariants()
     test2._check_invariants()
+
+
+def test_recomputes_replay_reports_which_are_not_linearized():
+    test = _test_for_reports(
+        [], database_key=b"inline-database_key", nodeid="inline-nodeid"
+    )
+    test.add_report(report_inline(elapsed_time=2.0, timestamp=2.0, behaviors=5))
+    # this found less than we already know about, so we don't linearize it
+    test.add_report(report_inline(elapsed_time=3.0, timestamp=3.0, phase=Phase.REPLAY))
+    assert test.linear_elapsed_time() == [2.0]
+
+    test.add_report(report_inline(elapsed_time=1.0, timestamp=1.0))
+    assert test.linear_elapsed_time() == [1.0, 2.0]
+    (reports,) = test.reports_by_worker.values()
+    assert [r.elapsed_time_diff for r in reports] == [1.0, 1.0, 1.0]
+    test._check_invariants()

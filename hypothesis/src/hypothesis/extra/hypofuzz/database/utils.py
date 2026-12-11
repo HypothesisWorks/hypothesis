@@ -24,8 +24,9 @@ ChoicesT: "TypeAlias" = tuple[ChoiceT, ...]
 
 
 class HashableIterable(Protocol[T]):
-    def __hash__(self) -> int: ...
-    def __iter__(self) -> Iterator[T]: ...
+    # These describe the methods of other classes, and are never called.
+    def __hash__(self) -> int: ...  # pragma: no cover
+    def __iter__(self) -> Iterator[T]: ...  # pragma: no cover
 
 
 @overload

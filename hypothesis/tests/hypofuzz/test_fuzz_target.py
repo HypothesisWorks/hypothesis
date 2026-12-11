@@ -8,6 +8,7 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import math
 import textwrap
 import unittest
 
@@ -16,11 +17,14 @@ import pytest
 
 from hypothesis import given, strategies as st
 from hypothesis.database import DirectoryBasedExampleDatabase, InMemoryExampleDatabase
+from hypothesis.extra.hypofuzz import hypofuzz
 from hypothesis.extra.hypofuzz.database import FailureState, HypofuzzDatabase
-from hypothesis.extra.hypofuzz.hypofuzz import FailedFatally, FuzzTarget
+from hypothesis.extra.hypofuzz.hypofuzz import FailedFatally, FuzzTarget, FuzzWorker
+from hypothesis.extra.hypofuzz.provider import QueuePriority
 from hypothesis.internal.conjecture.data import Status
 
 from tests.hypofuzz.common import (
+    collect,
     fuzz,
     setup_test_code,
     wait_for,
@@ -133,3 +137,109 @@ def test_fuzz_target_reraises_skip_exception(SkipException):
     target._enter_fixtures()
     with pytest.raises(SkipException):
         target.run_one()
+
+
+def test_stops_shrinking_at_the_timeout(monkeypatch):
+    monkeypatch.setattr(hypofuzz, "SHRINK_TIMEOUT", -math.inf)
+
+    @given(st.integers())
+    def test_a(n):
+        assert n != 123456
+
+    db = HypofuzzDatabase(InMemoryExampleDatabase())
+    target = FuzzTarget.from_hypothesis_test(test_a, database=db)
+    target._enter_fixtures()
+    target.run_one()
+    target.provider._choices_queue.clear()
+    target.provider._enqueue(QueuePriority.COVERING, (123456,))
+    target.run_one()
+    target._exit_fixtures()
+
+    failures = db.failures(state=FailureState.SHRUNK)
+    assert list(failures.fetch(target.database_key)) == [(123456,)]
+
+
+def test_error_after_interrupt_is_not_a_fatal_failure():
+    @given(st.integers())
+    def test_a(n):
+        pass
+
+    def interrupted(data):
+        try:
+            raise KeyboardInterrupt
+        finally:
+            raise ValueError("while cleaning up")
+
+    db = HypofuzzDatabase(InMemoryExampleDatabase())
+    target = FuzzTarget.from_hypothesis_test(test_a, database=db)
+    target._enter_fixtures()
+    target.state._execute_once_for_engine = interrupted
+    with pytest.raises(KeyboardInterrupt):
+        target.run_one()
+    assert not target.failed_fatally
+    assert db.fatal_failures.fetch(target.database_key) is None
+
+
+def test_unittest_lifecycle():
+    code = """
+    from unittest import TestCase
+
+    calls = []
+
+    class Test(TestCase):
+        @classmethod
+        def setUpClass(cls):
+            calls.append("setUpClass")
+
+        @classmethod
+        def tearDownClass(cls):
+            calls.append("tearDownClass")
+
+        def setUp(self):
+            calls.append("setUp")
+
+        def tearDown(self):
+            calls.append("tearDown")
+
+        @given(st.integers())
+        def test_a(self, n):
+            pass
+
+    @given(st.integers())
+    def test_b(n):
+        pass
+    """
+    a, b = collect(code).fuzz_targets
+    calls = a.test_fn.__globals__["calls"]
+    worker = FuzzWorker(pytest_args=[], shared_state={})
+
+    worker._switch_to_target(a)
+    a.run_one()
+    assert calls == ["setUpClass", "setUp"]
+    worker._switch_to_target(b)
+    assert calls == ["setUpClass", "setUp", "tearDown", "tearDownClass"]
+
+
+def test_worker_keeps_targets_it_is_told_to_drop():
+    code = """
+    @given(st.integers())
+    def test_a(n):
+        pass
+
+    @given(st.integers())
+    def test_b(n):
+        pass
+    """
+    a, b = collect(code).fuzz_targets
+    worker = FuzzWorker(pytest_args=[], shared_state={})
+    worker.collected_targets = {a.nodeid: a, b.nodeid: b}
+
+    worker._update_targets([a.nodeid, b.nodeid])
+    target = worker.targets[a.nodeid]
+    worker._update_targets([b.nodeid])
+    assert worker.targets.keys() == {b.nodeid}
+    assert worker.dropped_targets == {a.nodeid: target}
+    # if we pick it up again, we carry on from where we were
+    worker._update_targets([a.nodeid, b.nodeid])
+    assert worker.targets[a.nodeid] is target
+    assert not worker.dropped_targets

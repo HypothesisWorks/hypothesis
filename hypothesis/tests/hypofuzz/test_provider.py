@@ -8,13 +8,15 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import dataclasses
 import sys
+import time
 from collections.abc import Iterable, Sequence
 from random import Random
 
 import pytest
 
-from hypothesis import assume, given, settings, strategies as st
+from hypothesis import assume, event, given, settings, strategies as st
 from hypothesis._settings import local_settings
 from hypothesis.control import BuildContext
 from hypothesis.database import InMemoryExampleDatabase
@@ -22,13 +24,19 @@ from hypothesis.extra.hypofuzz import provider
 from hypothesis.extra.hypofuzz.coverage import CoverageCollector
 from hypothesis.extra.hypofuzz.database import (
     ChoicesT,
+    DatabaseEvent,
+    DatabaseEventKey,
     FailureState,
     HypofuzzDatabase,
     Phase,
     test_keys_key,
 )
 from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
-from hypothesis.extra.hypofuzz.provider import HypofuzzProvider, QueuePriority
+from hypothesis.extra.hypofuzz.provider import (
+    HypofuzzProvider,
+    QueuePriority,
+    bucket_features,
+)
 from hypothesis.internal.conjecture.choice import choice_equal, choice_permitted
 from hypothesis.internal.conjecture.data import ConjectureData
 from hypothesis.internal.conjecture.provider_conformance import (
@@ -37,7 +45,9 @@ from hypothesis.internal.conjecture.provider_conformance import (
 )
 from hypothesis.internal.reflection import function_digest
 
+from tests.common.debug import minimal
 from tests.hypofuzz.strategies import nodes
+from tests.hypofuzz.test_database import observations
 
 
 class EmptyCoverageCollector(CoverageCollector):
@@ -457,3 +467,141 @@ def test_observation_and_corpus_stability(monkeypatch):
     _assert_stability({"observation"})
     target.run_one()
     assert not queue
+
+
+def test_bucket_features():
+    features = {
+        "plain": "",
+        "valued": 1,
+        "target": 1000,
+        "target:negative": -3.5,
+        "target:zero": 0,
+        "target:unbounded": float("inf"),
+        "target:label": "not a number",
+        "invalid because of a filter": "",
+        "Retried draw from integers()": "",
+        "Draw 1 and had to be retried": "",
+    }
+    assert bucket_features(features) == {
+        "event:plain",
+        "event:valued:1",
+        "event:target:9.0",
+        "event:target:negative:-1.0",
+        "event:target:zero:0.0",
+        "event:target:unbounded:inf",
+        "event:target:label:not a number",
+    }
+
+
+def test_forgets_fixed_failures_which_stay_fixed():
+    @given(st.integers())
+    def test_a(n):
+        pass
+
+    db = HypofuzzDatabase(InMemoryExampleDatabase())
+    target = FuzzTarget.from_hypothesis_test(test_a, database=db)
+    key = target.database_key
+    observation = minimal(observations())
+    fixed = db.failures(state=FailureState.FIXED)
+    fixed.save(key, (1,), dataclasses.replace(observation, run_start=0.0))
+    fixed.save(key, (2,), dataclasses.replace(observation, run_start=time.time()))
+    # we can't replay a failure without its observation, and leave it alone
+    shrunk = db.failures(state=FailureState.SHRUNK)
+    shrunk.save(key, (3,), observation)
+    db.failure_observations(state=FailureState.SHRUNK).delete(key, (3,), observation)
+    shrunk.save(key, (4,), observation)
+
+    target._enter_fixtures()
+    # the provider loads its queue from the database on the first test case
+    target.run_one()
+    while target.provider._choices_queue:
+        target.run_one()
+
+    # it has been long enough that we give up on the first, but not the second.
+    # The last no longer fails, so we will check on it from time to time.
+    assert set(fixed.fetch(key)) == {(2,), (4,)}
+    assert list(shrunk.fetch(key)) == [(3,)]
+
+
+def test_saves_observation_without_stability_when_over_budget(monkeypatch):
+    @given(st.integers())
+    def test_a(n):
+        pass
+
+    db = HypofuzzDatabase(InMemoryExampleDatabase())
+    target = FuzzTarget.from_hypothesis_test(test_a, database=db)
+    target._enter_fixtures()
+    target.run_one()
+    target.provider._choices_queue.clear()
+    for observation in db.rolling_observations.fetch(target.database_key):
+        db.rolling_observations.delete(target.database_key, observation)
+
+    # as if we have already spent too long on checking stability
+    monkeypatch.setattr(
+        target.provider, "_should_save_rolling_observation", lambda priority: True
+    )
+    target.provider.elapsed_time = 10
+    target.provider._time_in_observation_stability = 5
+    target.run_one()
+
+    (observation,) = db.rolling_observations.fetch(target.database_key)
+    assert observation.stability is None
+
+
+def test_ignores_coverage_which_does_not_reproduce():
+    calls = 0
+
+    @given(st.integers())
+    def test_a(n):
+        nonlocal calls
+        calls += 1
+        event("first call" if calls == 1 else "later call")
+
+    db = HypofuzzDatabase(InMemoryExampleDatabase())
+    target = FuzzTarget.from_hypothesis_test(test_a, database=db)
+    target._enter_fixtures()
+    target.run_one()
+    _assert_priority(target, [QueuePriority.STABILITY])
+    for _ in range(3):
+        target.run_one()
+    assert not target.provider._choices_queue
+
+    assert "event:later call" in target.provider.corpus.behavior_counts
+    assert "event:first call" not in target.provider.corpus.behavior_counts
+
+
+def test_replays_what_other_workers_add_to_the_corpus():
+    @given(st.integers())
+    def test_a(n):
+        pass
+
+    db = HypofuzzDatabase(InMemoryExampleDatabase())
+    target = FuzzTarget.from_hypothesis_test(test_a, database=db)
+    target._enter_fixtures()
+    provider = target.provider
+    # the second run is to check that the first was stable
+    for _ in range(2):
+        target.run_one()
+    (known,) = provider.corpus.corpus
+    for choices in [tuple(known), (12345,)]:
+        provider.on_event(
+            DatabaseEvent("save", target.database_key, DatabaseEventKey.CORPUS, choices)
+        )
+    assert list(provider._inbox) == [(QueuePriority.COVERING, (12345,))]
+
+
+def test_ignores_observation_from_before_the_test_case_started():
+    @given(st.integers())
+    def test_a(n):
+        pass
+
+    db = HypofuzzDatabase(InMemoryExampleDatabase())
+    target = FuzzTarget.from_hypothesis_test(test_a, database=db)
+    target._enter_fixtures()
+    target.run_one()
+    provider = target.provider
+    ninputs = provider.ninputs
+    # as when we are interrupted between two test cases
+    assert provider._state is None
+    provider.after_test_case(provider.most_recent_observation)
+    assert provider.ninputs == ninputs

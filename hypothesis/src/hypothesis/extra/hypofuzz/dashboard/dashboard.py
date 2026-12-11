@@ -21,7 +21,7 @@ from hypercorn.config import Config
 from hypercorn.trio import serve
 from starlette.applications import Starlette
 from starlette.responses import FileResponse, PlainTextResponse
-from starlette.routing import Mount, Route
+from starlette.routing import BaseRoute, Mount, Route
 from starlette.staticfiles import StaticFiles
 from trio import MemoryReceiveChannel
 
@@ -420,20 +420,18 @@ def start_dashboard_process(
     trio.run(run_dashboard, port, host)
 
 
-dist = Path(__file__).parent.parent / "frontend" / "dist"
-routes = [*websocket_routes, *api_routes]
-if (dist / "index.html").exists():
-    routes += [
-        Mount("/assets", StaticFiles(directory=dist / "assets")),
-        Mount("/favicon", StaticFiles(directory=dist / "favicon")),
-        # catchall fallback. react will handle the routing of dynamic urls here,
-        # such as to a node id. This also includes the 404 page.
-        Route("/{path:path}", FileResponse(dist / "index.html")),
-    ]
-else:
+def frontend_routes(dist: Path) -> list[BaseRoute]:
+    if (dist / "index.html").exists():
+        return [
+            Mount("/assets", StaticFiles(directory=dist / "assets")),
+            Mount("/favicon", StaticFiles(directory=dist / "favicon")),
+            # catchall fallback. react will handle the routing of dynamic urls here,
+            # such as to a node id. This also includes the 404 page.
+            Route("/{path:path}", FileResponse(dist / "index.html")),
+        ]
     # Wheels and sdists include the built dashboard, but a source checkout
     # doesn't until `npm run build` has been run in hypothesis/frontend/.
-    routes.append(
+    return [
         Route(
             "/{path:path}",
             PlainTextResponse(
@@ -443,5 +441,12 @@ else:
                 status_code=501,
             ),
         )
-    )
+    ]
+
+
+routes = [
+    *websocket_routes,
+    *api_routes,
+    *frontend_routes(Path(__file__).parent.parent / "frontend" / "dist"),
+]
 app = Starlette(routes=routes)

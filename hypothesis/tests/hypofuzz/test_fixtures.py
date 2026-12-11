@@ -27,7 +27,7 @@ from tests.hypofuzz.common import (
 def _assert_fixtures(test_dir, db_dir):
     db = HypofuzzDatabase(DirectoryBasedExampleDatabase(db_dir))
     with fuzz(test_dir):
-        key = wait_for_test_key(db, timeout=2)
+        key = wait_for_test_key(db)
         wait_for(lambda key=key: len(db.reports.fetch(key)) > 0, interval=0.1)
         assert_no_failures(db, key)
 

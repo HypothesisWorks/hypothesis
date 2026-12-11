@@ -224,6 +224,8 @@ def test_timed_reports_slow_down_over_five_minutes():
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="needs sys.monitoring")
 def test_branch_cache_does_not_outlive_code():
+    if sys.monitoring.get_tool(sys.monitoring.COVERAGE_ID) is not None:
+        pytest.skip("coverage keeps every code object alive")
     # Successive code objects here are likely to have the same id.
     for i in range(20):
         code = compile("if x: x = 2", f"/generated_{i}.py", "exec")

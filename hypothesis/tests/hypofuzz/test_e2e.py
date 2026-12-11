@@ -16,11 +16,16 @@ import sys
 
 import pytest
 
+from hypothesis.database import DirectoryBasedExampleDatabase
+from hypothesis.extra.hypofuzz.database import FailureState, HypofuzzDatabase
+
 from tests.hypofuzz.common import (
     BASIC_TEST_CODE,
+    WAIT,
     check_serves_frontend,
     dashboard,
     setup_test_code,
+    wait_for_test_key,
 )
 
 
@@ -69,7 +74,7 @@ def test_raises_without_debug_ranges(tmp_path):
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=10,
+        timeout=60,
         check=False,
     )
 
@@ -99,7 +104,7 @@ def test_can_detect_in_hypofuzz_run(tmp_path):
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=10,
+        timeout=60,
         check=False,
     )
 
@@ -108,3 +113,50 @@ def test_can_detect_in_hypofuzz_run(tmp_path):
 
     assert process.returncode == 2
     assert "no Hypothesis tests found" in process.stdout
+
+
+def test_exits_once_no_test_is_left_to_fuzz(tmp_path):
+    test_dir, db_dir = setup_test_code(
+        tmp_path,
+        """
+        @given(st.integers())
+        def test_a(n):
+            pytest.skip("not today")
+        """,
+    )
+    # otherwise the hub only checks on its workers once a minute
+    script = """
+from hypothesis.extra.cli import main
+from hypothesis.extra.hypofuzz.hypofuzz import FuzzWorkerHub
+
+FuzzWorkerHub._rebalance_interval = 0.5
+main()
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script]
+        + ["fuzz", "-n", "1", "--no-dashboard", "--", str(test_dir)],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=WAIT,
+    )
+    assert result.returncode == 1
+    assert "Found a failing input for every test!" in result.stderr
+
+    db = HypofuzzDatabase(DirectoryBasedExampleDatabase(db_dir))
+    key = wait_for_test_key(db)
+    # a skip is saved like a failure, and the dashboard shows it as skipped
+    (choices,) = db.failures(state=FailureState.SHRUNK).fetch(key)
+    skip = db.failure_observations(state=FailureState.SHRUNK).fetch(key, choices)
+    assert "Skip" in skip.status_reason
+    assert "not today" in skip.metadata.traceback
+
+
+def test_dashboard_only_exits_if_collection_fails(tmp_path):
+    result = subprocess.run(
+        ["hypothesis", "fuzz", "--dashboard-only", "--", str(tmp_path)],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=WAIT,
+    )
+    assert result.returncode == 1
+    assert "pytest didn't collect any tests" in result.stdout

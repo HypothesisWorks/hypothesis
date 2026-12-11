@@ -92,6 +92,8 @@ jobs:
           # one for each way that HypoFuzz collects coverage
           - check-py311-hypofuzz
           - check-py313-hypofuzz
+          # these tests also collect coverage on 3.14; see the run step below.
+          - check-py314-hypofuzz
           - check-py315-hypofuzz
           - check-release-smoke
           - check-py311-cover
@@ -140,8 +142,8 @@ jobs:
     - name: Run tests
       run: |
         export TASK=${{ matrix.task }}
-        if [[ $TASK == check-py314-niche ]]; then
-          # Collect (sys.monitoring-based) coverage from this job too.
+        if [[ $TASK == check-py314-niche || $TASK == check-py314-hypofuzz ]]; then
+          # Collect (sys.monitoring-based) coverage from these jobs too.
           export COVERAGE_PROCESS_START=${{ github.workspace }}/hypothesis/pyproject.toml
           export COVERAGE_FILE=${{ github.workspace }}/hypothesis/.coverage
         fi
@@ -154,9 +156,9 @@ jobs:
     - name: Upload coverage data
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       # Invoke the magic `always` function to run on both success and failure.
-      # check-django60 and check-py314-niche also collect coverage; see
-      # [testenv:django] in tox.ini and the run step above.
-      if: ${{ always() && (endsWith(matrix.task, '-coverage') || matrix.task == 'check-django60' || matrix.task == 'check-py314-niche') }}
+      # check-django60, check-py314-niche and check-py314-hypofuzz also collect
+      # coverage; see [testenv:django] in tox.ini and the run step above.
+      if: ${{ always() && (endsWith(matrix.task, '-coverage') || matrix.task == 'check-django60' || matrix.task == 'check-py314-niche' || matrix.task == 'check-py314-hypofuzz') }}
       with:
         name: coverage-data-${{ matrix.task }}
         include-hidden-files: true
