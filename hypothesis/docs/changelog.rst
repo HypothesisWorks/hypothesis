@@ -18,6 +18,17 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.170.44:
+
+---------------------
+6.170.44 - 2026-12-11
+---------------------
+
+This patch updates the type annotations for :func:`~hypothesis.extra.numpy.arrays`
+and :func:`~hypothesis.extra.numpy.integer_array_indices` to accept NumPy scalar
+types (such as ``np.int8`` or ``np.float64``) and preserve the concrete scalar
+element type in the returned ``NDArray`` strategy.
+
 .. _v6.170.43:
 
 ---------------------
