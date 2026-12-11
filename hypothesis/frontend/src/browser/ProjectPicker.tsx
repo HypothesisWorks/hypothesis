@@ -19,11 +19,12 @@ function ProjectForm() {
 
   return (
     <div className="card">
-      <div className="card__header">Fuzz a project in your browser</div>
+      <div className="card__header">Fuzz something in your browser</div>
       <div className="card__text">
         <p className="card__text__paragraph">
-          HypoFuzz will download the project, then find and fuzz its Hypothesis tests,
-          right here in this tab. Nothing is sent to a server.
+          We'll load the repo or package, and then find and fuzz any Hypothesis tests.
+          Everything happens in webassembly inside your browser, so it only runs while
+          the tab is open - with progress saved for next time, just like a local run.
         </p>
         <form
           className="project-picker__form"
@@ -78,19 +79,14 @@ function ProjectForm() {
           .
         </p>
         <p className="card__text__paragraph">
-          This works for pure-Python projects, and for those whose compiled dependencies
-          are{" "}
+          Technical limits: must include Hypothesis tests, and be compatible with{" "}
           <a
             href="https://pyodide.org/en/stable/usage/packages-in-pyodide.html"
             target="_top"
           >
-            available in Pyodide
-          </a>
-          . Your progress is saved in this browser, for when you come back.{" "}
-          <a href="https://hypothesis.readthedocs.io/en/latest/hypofuzz/" target="_top">
-            Run HypoFuzz yourself
+            Pyodide
           </a>{" "}
-          for the real thing.
+          - either pure-python or with a wasm build.
         </p>
       </div>
     </div>
