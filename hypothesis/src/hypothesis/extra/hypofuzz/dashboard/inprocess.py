@@ -101,7 +101,12 @@ class InProcessDashboard:
         body = []
 
         async def asgi_receive() -> MutableMapping[str, Any]:
-            return {"type": "http.request", "body": b"", "more_body": False}
+            # none of our routes read the body of a request
+            return {  # pragma: no cover
+                "type": "http.request",
+                "body": b"",
+                "more_body": False,
+            }
 
         async def asgi_send(message: MutableMapping[str, Any]) -> None:
             if message["type"] == "http.response.body":

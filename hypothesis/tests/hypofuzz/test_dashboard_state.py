@@ -22,7 +22,13 @@ import trio
 
 from hypothesis.database import InMemoryExampleDatabase
 from hypothesis.extra.hypofuzz.collection import CollectionResult, collect_tests
-from hypothesis.extra.hypofuzz.dashboard import dashboard, models, patching, websocket
+from hypothesis.extra.hypofuzz.dashboard import (
+    dashboard,
+    models,
+    patching,
+    state,
+    websocket,
+)
 from hypothesis.extra.hypofuzz.dashboard.models import DashboardEventType
 from hypothesis.extra.hypofuzz.dashboard.test import Test
 from hypothesis.extra.hypofuzz.dashboard.websocket import _sample_reports, websockets
@@ -81,16 +87,16 @@ def dash(monkeypatch):
     db = HypofuzzDatabase(InMemoryExampleDatabase())
     not_collected = {"test_b": {"status_reason": "skip"}}
     collected = CollectionResult([target], not_collected)
-    monkeypatch.setattr(dashboard, "COLLECTION_RESULT", collected)
-    monkeypatch.setattr(dashboard, "db", db)
+    monkeypatch.setattr(state, "COLLECTION_RESULT", collected)
+    monkeypatch.setattr(state, "db", db)
     for name in ["TESTS", "TESTS_BY_KEY", "LOADING_STATE"]:
-        monkeypatch.setattr(dashboard, name, {})
+        monkeypatch.setattr(state, name, {})
     yield SimpleNamespace(
         db=db,
         key=target.database_key,
         key_str=target.database_key_str,
         nodeid=target.nodeid,
-        load=lambda: dashboard._load_initial_state(target),
+        load=lambda: state.load_initial_state(target),
     )
     websockets.clear()
 
@@ -125,7 +131,7 @@ def save(key, value, *, database_key=OTHER_KEY):
 )
 def test_ignores_events_it_has_no_use_for(dash, event):
     dash.load()
-    assert dashboard._dashboard_event(event) is None
+    assert state.dashboard_event(event) is None
 
 
 def test_rejects_unknown_event_types(dash):
@@ -133,20 +139,20 @@ def test_rejects_unknown_event_types(dash):
         type="rename", database_key=dash.key, key=DatabaseEventKey.REPORT, value=None
     )
     with pytest.raises(ValueError, match="Unknown database event type"):
-        dashboard._dashboard_event(event)
+        state.dashboard_event(event)
 
 
 def test_tracks_reports_observations_and_failures(dash):
     dash.load()
-    test = dashboard.TESTS[dash.nodeid]
+    test = state.TESTS[dash.nodeid]
     observation = dataclasses.replace(OBSERVATION, property=dash.nodeid)
     report = dataclasses.replace(REPORT, nodeid=dash.nodeid)
 
-    event = dashboard._dashboard_event(save(DatabaseEventKey.REPORT, report))
+    event = state.dashboard_event(save(DatabaseEventKey.REPORT, report))
     assert isinstance(event, models.AddReportsEvent)
     assert len(test.linear_reports) == 1
 
-    event = dashboard._dashboard_event(
+    event = state.dashboard_event(
         save(DatabaseEventKey.FAILURE_UNSHRUNK_OBSERVATION, observation)
     )
     assert isinstance(event, models.AddFailuresEvent)
@@ -156,7 +162,7 @@ def test_tracks_reports_observations_and_failures(dash):
         (DatabaseEventKey.ROLLING_OBSERVATION, "rolling"),
         (DatabaseEventKey.CORPUS_OBSERVATION, "corpus"),
     ]:
-        event = dashboard._dashboard_event(save(key, observation))
+        event = state.dashboard_event(save(key, observation))
         assert isinstance(event, models.AddObservationsEvent)
         assert event.observation_type == kind
     assert test.rolling_observations == [observation]
@@ -165,16 +171,16 @@ def test_tracks_reports_observations_and_failures(dash):
 
 def test_tracks_fatal_failures(dash):
     dash.load()
-    test = dashboard.TESTS[dash.nodeid]
+    test = state.TESTS[dash.nodeid]
     failure = FatalFailure(dash.nodeid, "traceback")
 
-    event = dashboard._dashboard_event(
+    event = state.dashboard_event(
         save(DatabaseEventKey.FAILURE_FATAL, failure, database_key=dash.key)
     )
     assert event == models.SetFatalFailureEvent(dash.nodeid, {"traceback": "traceback"})
     assert test.fatal_failure == failure
 
-    event = dashboard._dashboard_event(
+    event = state.dashboard_event(
         DatabaseEvent(
             type="delete",
             database_key=dash.key,
@@ -197,7 +203,7 @@ def test_rescans_failures_when_one_is_deleted(dash):
         dash.key, (1,), observation
     )
 
-    event = dashboard._dashboard_event(
+    event = state.dashboard_event(
         DatabaseEvent(
             type="delete",
             database_key=dash.key,
@@ -208,7 +214,7 @@ def test_rescans_failures_when_one_is_deleted(dash):
     assert isinstance(event, models.SetFailuresEvent)
     # we show one failure for each distinct error
     assert list(event.failures) == ["reason"]
-    assert dashboard.TESTS[dash.nodeid].failures == {
+    assert state.TESTS[dash.nodeid].failures == {
         "reason": (FailureState.SHRUNK, observation)
     }
 
@@ -255,7 +261,7 @@ def serve(dash, *, save=lambda: None, client):
     port = free_port()
 
     def wait_until_loaded():
-        wait_for(lambda: dashboard.LOADING_STATE.get(dash.key), interval=0.01)
+        wait_for(lambda: state.LOADING_STATE.get(dash.key), interval=0.01)
 
     async def main():
         with trio.fail_after(WAIT):
@@ -295,7 +301,7 @@ def test_dashboard_follows_the_database(dash):
         DashboardEventType.TEST_LOAD_FINISHED,
         DashboardEventType.ADD_REPORTS,
     ]
-    assert len(dashboard.TESTS[dash.nodeid].linear_reports) == 1
+    assert len(state.TESTS[dash.nodeid].linear_reports) == 1
 
 
 def test_serves_api_and_websockets(dash):
@@ -433,9 +439,9 @@ def test_start_dashboard_process(dash, monkeypatch, tmp_path, capsys):
     ((port, host),) = served
     assert host == "localhost"
     assert f"http://localhost:{port}/" in capsys.readouterr().out
-    (target,) = dashboard.COLLECTION_RESULT.fuzz_targets
+    (target,) = state.COLLECTION_RESULT.fuzz_targets
     assert target.nodeid.endswith("::test_a")
-    assert dashboard.db is not dash.db
+    assert state.db is not dash.db
 
     dashboard.start_dashboard_process(port, pytest_args=[str(path)], host="0.0.0.0")
     assert served[1:] == [(port, "0.0.0.0")]

@@ -1210,14 +1210,14 @@ def test_hypofuzz_backend_without_its_dependencies_suggests_the_extra(monkeypatc
     for name in list(sys.modules):
         if name.startswith("hypothesis.extra.hypofuzz."):
             monkeypatch.delitem(sys.modules, name)
-    monkeypatch.setitem(sys.modules, "watchdog", None)
+    monkeypatch.setitem(sys.modules, "pytest", None)
 
     @given(st.integers())
     @settings(backend="hypofuzz", database=InMemoryExampleDatabase())
     def f(n):
         pass
 
-    with pytest.raises(ModuleNotFoundError, match="watchdog") as err:
+    with pytest.raises(ModuleNotFoundError, match="pytest") as err:
         f()
     assert "pip install --upgrade 'hypothesis[fuzz]'" in "".join(err.value.__notes__)
 
