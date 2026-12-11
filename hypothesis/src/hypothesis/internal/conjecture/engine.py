@@ -193,7 +193,18 @@ def _get_provider(backend: str) -> PrimitiveProvider | type[PrimitiveProvider]:
     provider_cls = AVAILABLE_PROVIDERS[backend]
     if isinstance(provider_cls, str):
         module_name, class_name = provider_cls.rsplit(".", 1)
-        provider_cls = getattr(importlib.import_module(module_name), class_name)
+        try:
+            module = importlib.import_module(module_name)
+        except ModuleNotFoundError as err:
+            if backend == "hypofuzz" and not (err.name or "").startswith("hypothesis"):
+                err.add_note(
+                    'The "hypofuzz" backend requires additional dependencies.  '
+                    "Run:\n\n"
+                    "    python -m pip install --upgrade 'hypothesis[fuzz]'\n\n"
+                    "and try again."
+                )
+            raise
+        provider_cls = getattr(module, class_name)
 
     if provider_cls.lifetime == "test_function":
         return provider_cls(None)

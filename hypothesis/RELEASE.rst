@@ -18,5 +18,6 @@ This patch fixes several bugs in :doc:`HypoFuzz </hypofuzz/index>`:
 The ``fuzz`` extra now also requires the oldest versions of :pypi:`hypercorn`,
 :pypi:`starlette` and :pypi:`trio` which the dashboard works with.
 
-Using ``backend="hypofuzz"`` without the ``fuzz`` extra installed now explains
-how to install it.
+Using the ``hypofuzz`` :ref:`backend <alternative-backends>` without its
+dependencies installed now suggests installing ``hypothesis[fuzz]``, and an
+internal error no longer hides the original error when a backend fails to load.
