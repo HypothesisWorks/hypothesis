@@ -232,15 +232,15 @@ class BytesBuilder(CharactersBuilder):
 
 
 @st.composite
-def maybe_pad(draw, regex, strategy, left_pad_strategy, right_pad_strategy):
+def maybe_pad(draw, matcher, strategy, left_pad_strategy, right_pad_strategy):
     """Attempt to insert padding around the result of a regex draw while
     preserving the match."""
     result = draw(strategy)
     left_pad = draw(left_pad_strategy)
-    if left_pad and regex.search(left_pad + result):
+    if left_pad and matcher(left_pad + result):
         result = left_pad + result
     right_pad = draw(right_pad_strategy)
-    if right_pad and regex.search(result + right_pad):
+    if right_pad and matcher(result + right_pad):
         result += right_pad
     return result
 
@@ -270,6 +270,7 @@ def regex_strategy(
     regex: AnyStr | Pattern[AnyStr],
     fullmatch: bool,
     *,
+    match: bool = False,
     alphabet: SearchStrategy | None,
     _temp_jsonschema_hack_no_end_newline: bool = False,
 ) -> SearchStrategy:
@@ -326,7 +327,9 @@ def regex_strategy(
             if _temp_jsonschema_hack_no_end_newline:
                 right_pad = empty
 
-    if parsed[0][0] == sre.AT:
+    if match:
+        left_pad = empty
+    elif parsed[0][0] == sre.AT:
         if parsed[0][1] == sre.AT_BEGINNING_STRING:
             left_pad = empty
         elif parsed[0][1] == sre.AT_BEGINNING:
@@ -335,11 +338,10 @@ def regex_strategy(
             else:
                 left_pad = empty
 
-    base = base_regex_strategy(regex, parsed=parsed, alphabet=alphabet).filter(
-        regex.search
-    )
+    matcher = regex.match if match else regex.search
+    base = base_regex_strategy(regex, parsed=parsed, alphabet=alphabet).filter(matcher)
 
-    return maybe_pad(regex, base, left_pad, right_pad)
+    return maybe_pad(matcher, base, left_pad, right_pad)
 
 
 def _strategy(

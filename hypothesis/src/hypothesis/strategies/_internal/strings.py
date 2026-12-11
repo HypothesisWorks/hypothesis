@@ -346,16 +346,11 @@ def _string_filter_rewrite(self, kind, condition):
     ):
         from hypothesis.strategies._internal.regex import regex_strategy
 
-        if condition.__name__ == "match":
-            # Replace with an easier-to-handle equivalent condition
-            caret, close = ("^(?:", ")") if kind is str else (b"^(?:", b")")
-            pattern = re.compile(caret + pattern.pattern + close, flags=pattern.flags)
-            condition = pattern.search
-
-        if condition.__name__ in ("search", "findall", "fullmatch"):
+        if condition.__name__ in ("match", "search", "findall", "fullmatch"):
             s = regex_strategy(
                 pattern,
                 fullmatch=condition.__name__ == "fullmatch",
+                match=condition.__name__ == "match",
                 alphabet=self.element_strategy if kind is str else None,
             )
             if self.min_size > 0:

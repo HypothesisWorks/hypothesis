@@ -628,6 +628,27 @@ def test_regex_filter_rewriting(data, strategy, pattern, method):
     assert predicate(value)
 
 
+@pytest.mark.parametrize(
+    "strategy, pattern, flags",
+    [
+        (st.text(), "ab+c", re.MULTILINE),
+        (st.text(), "(?i)ab+c", 0),
+        (st.text(), "(?m)ab+c", 0),
+        (st.text(), "ab+c # trailing comment", re.VERBOSE),
+        (st.binary(), b"ab+c", re.MULTILINE),
+        (st.binary(), b"(?i)ab+c", 0),
+        (st.binary(), b"(?m)ab+c", 0),
+        (st.binary(), b"ab+c # trailing comment", re.VERBOSE),
+    ],
+    ids=repr,
+)
+@given(data=st.data())
+def test_regex_match_filter_rewriting_flags(data, strategy, pattern, flags):
+    predicate = re.compile(pattern, flags).match
+    value = data.draw(strategy.filter(predicate))
+    assert predicate(value)
+
+
 @fails_with(TypeError)
 @given(st.text().filter(re.compile("abc").sub))
 def test_error_on_method_which_requires_multiple_args(_):
