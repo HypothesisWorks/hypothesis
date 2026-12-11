@@ -36,6 +36,7 @@ from hypothesis.internal.conjecture.data import ConjectureData
 from hypothesis.internal.conjecture.junkdrawer import equal_values
 from hypothesis.internal.floats import sign_aware_lte
 from hypothesis.internal.invertstring import string_template
+from hypothesis.lowlevel import weighted_booleans
 from hypothesis.strategies._internal.lazy import LazyStrategy, unwrap_strategies
 from hypothesis.strategies._internal.strategies import one_of
 
@@ -76,6 +77,11 @@ def test_integers(data):
 @given(st.data())
 def test_booleans(data):
     check_roundtrip_many(st.booleans(), data)
+
+
+@given(st.data())
+def test_weighted_booleans(data):
+    check_roundtrip_many(weighted_booleans(p=data.draw(st.floats(0, 1))), data)
 
 
 @given(st.data())
@@ -1250,7 +1256,7 @@ def test_filters_pass_holes_through():
     assert strategy._invert(["1"]) == (True, _hole_for(_mapped_chr, "1"), False)
     # .filter(len) is rewritten into a min_size=1 bound, which [] violates
     assert strategy._invert([]) == Impossible(
-        f"len=0 outside [1, inf] for {unwrap_strategies(strategy)!r}"
+        f"len=0 outside [1, None] for {unwrap_strategies(strategy)!r}"
     )
 
 

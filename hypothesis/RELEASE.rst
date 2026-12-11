@@ -1,0 +1,10 @@
+RELEASE_TYPE: minor
+
+This release adds |lowlevel|, a new namespace for "low level" APIs. |lowlevel| is intended for power uses of Hypothesis, and trades off ergonomics and safety for power and control.
+
+To start, |lowlevel| contains the following new APIs:
+
+- |weighted_booleans|, a low-level strategy that generates ``True`` with probability ``p``.
+- |many|, a low-level utility for control over collection sizing.
+
+``hypothesis.lowlevel`` is quite stable in practice, but is subject to a weaker policy than :ref:`our standard deprecation policy <deprecation-policy>`: we may make breaking changes in a major version update with no deprecation period, or in a minor version update after a three-month deprecation period.
