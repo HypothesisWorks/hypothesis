@@ -697,6 +697,10 @@ def test_available_providers_deprecation():
     "strategy", [st.integers(), st.text(), st.floats(), st.booleans(), st.binary()]
 )
 def test_can_generate_from_all_available_providers(backend, strategy):
+    if backend == "hypofuzz":
+        # its dependencies are only installed by the hypothesis[fuzz] extra
+        pytest.importorskip("hypothesis.extra.hypofuzz.provider")
+
     # note: database=InMemoryExampleDatabase() is for compatibility with HypoFuzz
     # here.
     @given(strategy)

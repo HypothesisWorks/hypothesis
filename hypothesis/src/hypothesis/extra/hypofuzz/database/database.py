@@ -66,13 +66,20 @@ def _check_observation(observation: Observation) -> None:
     assert isinstance(observation.metadata, ObservationMetadata)
 
 
-@lru_cache(maxsize=512)
 def corpus_observation_key(
-    key: bytes,
-    # `choices` required to be hashable for @lru_cache
-    choices: HashableIterable[ChoiceT] | bytes,
+    key: bytes, choices: HashableIterable[ChoiceT] | bytes
 ) -> bytes:
-    choices_bytes = choices if isinstance(choices, bytes) else choices_to_bytes(choices)
+    return _corpus_observation_key(key, _choices_bytes(choices))
+
+
+def _choices_bytes(choices: HashableIterable[ChoiceT] | bytes) -> bytes:
+    return choices if isinstance(choices, bytes) else choices_to_bytes(choices)
+
+
+# These are cached on the serialized choices, because comparing two sequences of
+# choices can compare bytes to an int, which is an error under `python -bb`.
+@lru_cache(maxsize=512)
+def _corpus_observation_key(key: bytes, choices_bytes: bytes) -> bytes:
     return (
         key + corpus_key + b"." + hashlib.sha1(choices_bytes).digest() + b".observation"
     )
@@ -99,11 +106,16 @@ def _failure_observation_postfix(*, state: FailureState) -> bytes:
     )
 
 
-@lru_cache(maxsize=512)
 def failure_observation_key(
     key: bytes, choices: HashableIterable[ChoiceT] | bytes, state: FailureState
 ) -> bytes:
-    choices_bytes = choices if isinstance(choices, bytes) else choices_to_bytes(choices)
+    return _failure_observation_key(key, _choices_bytes(choices), state)
+
+
+@lru_cache(maxsize=512)
+def _failure_observation_key(
+    key: bytes, choices_bytes: bytes, state: FailureState
+) -> bytes:
     return (
         key
         + failures_key
