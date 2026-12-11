@@ -119,7 +119,10 @@ export function Layout() {
           {import.meta.env.VITE_USE_DASHBOARD_STATE === "1" && (
             <>
               <div className="sidebar__separator"></div>
-              <a href={"http://hypofuzz.com/pricing"} className="sidebar__link__text">
+              <a
+                href="https://hypothesis.readthedocs.io/en/latest/hypofuzz/quickstart.html"
+                className="sidebar__link__text"
+              >
                 <div className={`sidebar__link sidebar__link--cta`}>
                   <span className="sidebar__link__icon">
                     <FontAwesomeIcon icon={faExternalLink} />

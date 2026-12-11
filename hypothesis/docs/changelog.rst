@@ -2763,7 +2763,7 @@ Thanks to Chris Wesseling for this contribution!
 6.133.2 - 2025-06-03
 --------------------
 
-Internal changes to support `hypofuzz <https://hypofuzz.com>`__.
+Internal changes to support :doc:`HypoFuzz </hypofuzz/index>`.
 
 .. _v6.133.1:
 
@@ -5643,7 +5643,7 @@ Thanks to Cheuk Ting Ho for implementing this!
 If the :envvar:`HYPOTHESIS_NO_PLUGINS` environment variable is set, we'll avoid
 :ref:`loading plugins <entry-points>` such as `the old Pydantic integration
 <https://docs.pydantic.dev/latest/integrations/hypothesis/>`__ or
-`HypoFuzz' CLI options <https://hypofuzz.com/docs/quickstart.html#running-hypothesis-fuzz>`__.
+:ref:`HypoFuzz' CLI options <hypothesis-cli-fuzz>`.
 
 This is probably only useful for our own self-tests, but documented in case it might
 help narrow down any particularly weird bugs in complex environments.
@@ -6025,7 +6025,7 @@ to automatically replace it with ``list(Healthcheck)`` (:issue:`3596`).
 This release adds :class:`~hypothesis.database.GitHubArtifactDatabase`, a new database
 backend that allows developers to access the examples found by a Github Actions CI job.
 This is particularly useful for workflows that involve continuous fuzzing,
-like `HypoFuzz <https://hypofuzz.com/>`__.
+like :doc:`HypoFuzz </hypofuzz/index>`.
 
 Thanks to Agustín Covarrubias for this feature!
 
