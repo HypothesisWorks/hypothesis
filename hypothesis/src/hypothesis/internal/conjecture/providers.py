@@ -128,6 +128,7 @@ INTEGERS_DISTRIBUTION = PiecewiseDistribution(
 AVAILABLE_PROVIDERS: dict[str, str | type["PrimitiveProvider"]] = {
     "hypothesis": "hypothesis.internal.conjecture.providers.HypothesisProvider",
     "hypothesis-urandom": "hypothesis.internal.conjecture.providers.URandomProvider",
+    "hypofuzz": "hypothesis.extra.hypofuzz.provider.HypofuzzProvider",
 }
 # cache the choice_permitted constants for a particular set of constraints.
 CacheKeyT: TypeAlias = tuple[ChoiceTypeT, tuple[Any, ...]]
@@ -629,7 +630,7 @@ class PrimitiveProvider(abc.ABC):
 
         This is used to e.g. warm-start :pypi:`hypothesis-crosshair` with a corpus
         of high-code-coverage inputs discovered by
-        `HypoFuzz <https://hypofuzz.com/>`_.
+        :doc:`HypoFuzz </hypofuzz/index>`.
         """
         return None
 

@@ -201,7 +201,7 @@ class ExampleDatabase(metaclass=_EDMeta):
     .. note::
 
         While no Hypothesis features currently require change listening, change
-        listening is required by `HypoFuzz <https://hypofuzz.com/>`_.
+        listening is required by :doc:`HypoFuzz </hypofuzz/index>`.
 
     Database methods
     ----------------
@@ -515,14 +515,21 @@ class DirectoryBasedExampleDatabase(ExampleDatabase):
                 try:
                     tmppath.rename(path)
                 except OSError as err:  # pragma: no cover
+                    tmppath.unlink()
                     if err.errno == errno.EXDEV:
                         # Can't rename across filesystem boundaries, see e.g.
                         # https://github.com/HypothesisWorks/hypothesis/issues/4335
+                        # Listeners see a new hardlink as a fully-written new file.
+                        nearby = self.path / tmppath.name
                         try:
-                            path.write_bytes(tmppath.read_bytes())
-                        except OSError:
+                            nearby.write_bytes(value)
+                            os.link(nearby, path)
+                        except FileExistsError:
                             pass
-                    tmppath.unlink()
+                        except (AttributeError, OSError):  # e.g. no hardlink support
+                            path.write_bytes(value)
+                        finally:
+                            nearby.unlink(missing_ok=True)
                 assert not tmppath.exists()
         except OSError:  # pragma: no cover
             pass
@@ -615,8 +622,8 @@ class DirectoryBasedExampleDatabase(ExampleDatabase):
 
                 key = hash_to_key.get(key_hash)
                 if key is None:  # pragma: no cover
-                    # we didn't recognize this key. This shouldn't ever happen,
-                    # but some race condition trickery might cause this.
+                    # we didn't recognize this key. Either this is a temporary file,
+                    # or some race condition trickery caused this.
                     return
 
                 try:
@@ -815,7 +822,7 @@ class GitHubArtifactDatabase(ExampleDatabase):
 
     You can use this for sharing example databases between CI runs and developers, allowing
     the latter to get read-only access to the former. This is particularly useful for
-    continuous fuzzing (i.e. with `HypoFuzz <https://hypofuzz.com/>`_),
+    continuous fuzzing (i.e. with :doc:`HypoFuzz </hypofuzz/index>`),
     where the CI system can help find new failing test cases through fuzzing,
     and developers can reproduce them locally without any manual effort.
 

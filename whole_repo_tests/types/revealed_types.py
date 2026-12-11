@@ -159,6 +159,22 @@ NUMPY_REVEALED_TYPES = [
         'arrays(dtype=np.dtype("int32"), shape=1)',
         "ndarray[tuple[Any, ...], dtype[signedinteger[_32Bit]]]",
     ),
+    (
+        "arrays(np.int8, (2, 3))",
+        "ndarray[tuple[Any, ...], dtype[signedinteger[_8Bit]]]",
+    ),
+    (
+        "arrays(np.float64, 3)",
+        "ndarray[tuple[Any, ...], dtype[float64]]",
+    ),
+    (
+        "arrays(np.uint16, 2)",
+        "ndarray[tuple[Any, ...], dtype[unsignedinteger[_16Bit]]]",
+    ),
+    (
+        "arrays(integer_dtypes(sizes=32), 2)",
+        "ndarray[tuple[Any, ...], dtype[signedinteger[_32Bit]]]",
+    ),
     # (
     #     "arrays(dtype=np.dtype(int), shape=1)",
     #     "ndarray[tuple[int, ...], dtype[Union[signedinteger[Union[_32Bit, _64Bit]], bool[bool]]]]",
@@ -270,6 +286,14 @@ NUMPY_REVEALED_TYPES = [
     ),
     (
         'integer_array_indices(shape=(2, 3), dtype=np.dtype("uint8"))',
+        "tuple[ndarray[tuple[Any, ...], dtype[unsignedinteger[_8Bit]]], ...]",
+    ),
+    (
+        "integer_array_indices(shape=(2, 3), dtype=np.int32)",
+        "tuple[ndarray[tuple[Any, ...], dtype[signedinteger[_32Bit]]], ...]",
+    ),
+    (
+        "integer_array_indices(shape=(2, 3), dtype=np.uint8)",
         "tuple[ndarray[tuple[Any, ...], dtype[unsignedinteger[_8Bit]]], ...]",
     ),
     # basic_indices with allow_ellipsis=False (no EllipsisType differences)

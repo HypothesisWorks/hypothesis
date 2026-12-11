@@ -120,12 +120,22 @@ crosshair = ["hypothesis-crosshair>=0.0.33", "crosshair-tool>=0.0.116"]
 zoneinfo = ["tzdata>=2026.6; sys_platform == 'win32' or sys_platform == 'emscripten'"]
 # We only support Django versions with upstream support - see
 # https://www.djangoproject.com/download/#supported-versions
-# We also leave the choice of timezone library to the user, since it
-# might be zoneinfo or pytz depending on version and configuration.
-django = ["django>=5.2"]
+django = ["django>=5.2", "hypothesis[zoneinfo]"]
 watchdog = ["watchdog>=4.0.0"]
+fuzz = [
+    "black>=23.3.0",
+    "click>=7.0",
+    "hypercorn",
+    "libcst>=1.0.0",
+    "psutil>=3.0.0",
+    "pytest>=7.0.0",
+    "rich>=9.0.0",
+    "starlette",
+    "trio",
+    "watchdog>=4.0.0",
+]
 # Avoid changing this by hand. This is automatically updated by update_changelog_and_version
-all = ["black>=20.8b0", "click>=7.0", "crosshair-tool>=0.0.116", "django>=5.2", "dpcontracts>=0.4", "hypothesis-crosshair>=0.0.33", "lark>=0.10.1", "libcst>=0.3.16", "numpy>=1.23.2", "pandas>=1.5", "pytest>=4.6", "python-dateutil>=1.4", "pytz>=2014.1", "redis>=3.0.0", "rich>=9.0.0", "tzdata>=2026.6; sys_platform == 'win32' or sys_platform == 'emscripten'", "watchdog>=4.0.0"]
+all = ["hypothesis[cli,codemods,crosshair,dateutil,django,dpcontracts,fuzz,ghostwriter,lark,numpy,pandas,pytest,pytz,redis,watchdog,zoneinfo]"]
 
 [project.scripts]
 hypothesis = "hypothesis.extra.cli:main"
@@ -143,6 +153,9 @@ include = [
     { path = "src/_hypothesis_pytestplugin.py", format = ["sdist", "wheel"] },
     { path = "src/hypothesis/vendor/tlds-alpha-by-domain.txt", format = ["sdist", "wheel"] },
     { path = "rust/Cargo.lock", format = "sdist" },
+    # The HypoFuzz dashboard, built from frontend/ by `./build.sh build-frontend`.
+    # It's not checked in, so the sdist would otherwise omit it.
+    { path = "src/hypothesis/extra/hypofuzz/frontend/dist/**/*", format = ["sdist", "wheel"] },
 ]
 # maturin doesn't seem to exclude __pycache__ in dists by default
 exclude = [
@@ -185,6 +198,8 @@ skip_covered = true
 omit = [
     # only reachable via an also-excluded branch in strategies/_internal/numbers.py
     "**/_hypothesis_ftz_detector.py",
+    # TODO: HypoFuzz predates our coverage requirement; ratchet this down.
+    "**/hypothesis/extra/hypofuzz/**",
 ]
 exclude_lines = [
     "pragma: no cover",

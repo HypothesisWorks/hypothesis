@@ -121,7 +121,11 @@ def lint():
     # in Claude Code remote sessions.
     if os.getenv("CLAUDE_CODE_REMOTE") != "true":
         pip_tool("zizmor", ".github/")
-    vendored_data = ("tlds-alpha-by-domain.txt", "leap-seconds.txt")
+    vendored_data = (
+        "tlds-alpha-by-domain.txt",
+        "leap-seconds.txt",
+        "package-lock.json",
+    )
     codespell(*(p for p in all_files() if p.name not in vendored_data))
 
     failed = False
@@ -298,7 +302,7 @@ def format(*, format_all=False):
                     if l[:2] == "#!":
                         shebang = l
                         continue
-                elif in_header and l.rstrip() == last_header_line:
+                if in_header and l.rstrip() == last_header_line:
                     in_header = False
                     lines = []
                 else:
@@ -679,6 +683,23 @@ def update_gha_pins():
         )
 
 
+FRONTEND = Path(HYPOTHESIS, "frontend")
+
+
+def npm(*args):
+    subprocess.check_call(["npm", *args], cwd=FRONTEND)
+
+
+def update_frontend_dependencies():
+    # npm-check-updates is pinned in package-lock.json like everything else, and
+    # we don't let any package run install scripts in this privileged job.
+    npm("ci", "--ignore-scripts")
+    subprocess.check_call(
+        ["npx", "--no-install", "npm-check-updates", "--upgrade"], cwd=FRONTEND
+    )
+    npm("install", "--ignore-scripts")
+
+
 def update_uv():
     subprocess.run(["uv", "self", "update"], check=True)
 
@@ -738,6 +759,7 @@ def upgrade_requirements():
     update_pyodide_versions()
     update_django_versions()
     update_gha_pins()
+    update_frontend_dependencies()
     # Reformat every file, not just changed ones: upgrading the formatters in
     # tools.txt can change how they format files we didn't otherwise touch, and
     # we want those changes in this PR rather than leaking into a later one.
@@ -899,6 +921,7 @@ for key, version in PYTHONS.items():
         "rest",
         "nocover",
         "niche",
+        "hypofuzz",
         "custom",
     ):
         TASKS[f"check-{name}-{subtask}"] = python_tests(
@@ -982,6 +1005,20 @@ def setup_pyodide():
     pyodide = os.path.join(os.path.dirname(python), "pyodide")
     subprocess.check_call([pyodide, "xbuildenv", "install", PYODIDE_VERSION])
     return pyodide
+
+
+@task()
+def build_frontend():
+    npm("ci")
+    npm("run", "build")
+
+
+@task()
+def check_frontend():
+    npm("ci")
+    npm("run", "format:check")
+    npm("run", "test")
+    npm("run", "build")
 
 
 @task()

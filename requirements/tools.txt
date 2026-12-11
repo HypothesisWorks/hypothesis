@@ -21,7 +21,10 @@ ast-serialize==0.13.1
 asttokens==3.0.2
     # via stack-data
 attrs==26.1.0
-    # via -r requirements/tools.in
+    # via
+    #   -r requirements/tools.in
+    #   outcome
+    #   trio
 autoflake==2.4.0
     # via shed
 babel==2.19.0
@@ -73,10 +76,12 @@ django==6.1.4
 docutils==0.23.1
     # via
     #   pelican
+    #   pybtex-docutils
     #   readme-renderer
     #   restructuredtext-lint
     #   sphinx
     #   sphinx-jsonschema
+    #   sphinxcontrib-bibtex
 dpcontracts==0.6.0
     # via -r requirements/tools.in
 execnet==2.1.2
@@ -93,13 +98,25 @@ filelock==4.3.3
 furo==2025.12.19
     # via -r requirements/tools.in
 h11==0.16.0
-    # via uvicorn
+    # via
+    #   hypercorn
+    #   uvicorn
+    #   wsproto
+h2==4.4.1
+    # via hypercorn
+hpack==4.2.0
+    # via h2
+hypercorn==0.18.0
+    # via -r requirements/tools.in
+hyperframe==6.1.0
+    # via h2
 id==1.6.1
     # via twine
 idna==3.21
     # via
     #   anyio
     #   requests
+    #   trio
 imagesize==2.0.1
     # via sphinx
 iniconfig==2.3.1
@@ -132,6 +149,8 @@ keyring==25.7.0
     # via twine
 lark==1.3.1
     # via -r requirements/tools.in
+latexcodec==3.0.1
+    # via pybtex
 libcst==1.9.0
     # via
     #   -r requirements/tools.in
@@ -172,6 +191,8 @@ numpy==2.4.6
     #   pandas-stubs
 ordered-set==4.1.0
     # via pelican
+outcome==1.3.0.post0
+    # via trio
 packaging==26.4
     # via
     #   black
@@ -209,14 +230,24 @@ pluggy==1.7.0
     # via
     #   pytest
     #   tox
+priority==2.0.0
+    # via hypercorn
 prompt-toolkit==3.0.53
     # via ipython
 psutil==7.2.2
-    # via ipython
+    # via
+    #   -r requirements/tools.in
+    #   ipython
 ptyprocess==0.7.0
     # via pexpect
 pure-eval==0.2.4
     # via stack-data
+pybtex==0.26.1
+    # via
+    #   pybtex-docutils
+    #   sphinxcontrib-bibtex
+pybtex-docutils==1.0.3
+    # via sphinxcontrib-bibtex
 pycparser==3.12
     # via cffi
 pyflakes==4.1.0
@@ -264,6 +295,7 @@ pyupgrade==3.22.0
 pyyaml==6.0.4
     # via
     #   libcst
+    #   pybtex
     #   sphinx-jsonschema
 readme-renderer==46.0
     # via twine
@@ -292,12 +324,15 @@ secretstorage==3.5.0
     # via keyring
 shed==2024.1.1
     # via -r requirements/tools.in
+sniffio==1.3.1
+    # via trio
 snowballstemmer==3.2.1
     # via sphinx
 sortedcontainers==2.4.0
     # via
     #   hypothesis (hypothesis/pyproject.toml)
     #   sortedcontainers-stubs
+    #   trio
 sortedcontainers-stubs==2.4.3
     # via -r requirements/tools.in
 soupsieve==4.1.4
@@ -309,6 +344,7 @@ sphinx==9.2.0
     #   sphinx-autobuild
     #   sphinx-basic-ng
     #   sphinx-codeautolink
+    #   sphinxcontrib-bibtex
 sphinx-autobuild==2025.8.25
     # via -r requirements/tools.in
 sphinx-basic-ng==1.0.0b2
@@ -321,6 +357,8 @@ sphinx-selective-exclude==1.0.3
     # via -r requirements/tools.in
 sphinxcontrib-applehelp==2.0.0
     # via sphinx
+sphinxcontrib-bibtex==2.7.0
+    # via -r requirements/tools.in
 sphinxcontrib-devhelp==2.0.0
     # via sphinx
 sphinxcontrib-htmlhelp==2.1.0
@@ -336,7 +374,9 @@ sqlparse==0.6.1
 stack-data==0.6.3
     # via ipython
 starlette==1.10.0
-    # via sphinx-autobuild
+    # via
+    #   -r requirements/tools.in
+    #   sphinx-autobuild
 syrupy==7.0.3
     # via -r requirements/test.in
 tokenize-rt==6.2.0
@@ -355,6 +395,8 @@ traitlets==5.16.1
     # via
     #   ipython
     #   matplotlib-inline
+trio==0.35.0
+    # via -r requirements/tools.in
 twine==7.0.0
     # via -r requirements/tools.in
 types-cffi==2.1.0.20261122
@@ -404,6 +446,8 @@ websockets==17.4
     # via sphinx-autobuild
 wheel==0.48.0
     # via pip-tools
+wsproto==1.3.2
+    # via hypercorn
 zizmor==1.33.1
     # via -r requirements/tools.in
 

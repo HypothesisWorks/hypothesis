@@ -240,3 +240,5 @@
 .. |choice sequences| replace:: :term:`choice sequences <choice sequence>`
 
 .. |pytest.mark.parametrize| replace:: :ref:`pytest.mark.parametrize <pytest:pytest.mark.parametrize ref>`
+
+.. |in_hypofuzz_run| replace:: :func:`~hypothesis.extra.hypofuzz.in_hypofuzz_run`

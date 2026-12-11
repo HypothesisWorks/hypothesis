@@ -18,6 +18,64 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.171.0:
+
+--------------------
+6.171.0 - 2026-12-11
+--------------------
+
+This release merges :doc:`HypoFuzz </hypofuzz/index>`, our coverage-guided
+fuzzer and dashboard for Hypothesis tests, into Hypothesis itself.
+To use it, ``pip install "hypothesis[fuzz]"`` and run ``hypothesis fuzz``.
+
+HypoFuzz is now released under the MPL-2.0, like the rest of Hypothesis.
+You no longer need the standalone ``hypofuzz`` package, and if it is still
+installed Hypothesis will ignore its plugin.
+
+.. _v6.170.44:
+
+---------------------
+6.170.44 - 2026-12-11
+---------------------
+
+This patch updates the type annotations for :func:`~hypothesis.extra.numpy.arrays`
+and :func:`~hypothesis.extra.numpy.integer_array_indices` to accept NumPy scalar
+types (such as ``np.int8`` or ``np.float64``) and preserve the concrete scalar
+element type in the returned ``NDArray`` strategy.
+
+.. _v6.170.43:
+
+---------------------
+6.170.43 - 2026-12-11
+---------------------
+
+This patch fixes a race condition where listeners on a
+|DirectoryBasedExampleDatabase| could receive an incomplete key or value, if the
+database was on a different filesystem from the temporary directory.
+
+.. _v6.170.42:
+
+---------------------
+6.170.42 - 2026-12-11
+---------------------
+
+The ``django`` extra now also installs the ``zoneinfo`` extra, so
+``pip install hypothesis[django]`` pulls in :pypi:`tzdata` on platforms
+which need it (:issue:`4849`).
+
+Thanks to robin11030o for this contribution!
+
+.. _v6.170.41:
+
+---------------------
+6.170.41 - 2026-12-10
+---------------------
+
+This patch fixes a bug where tests could generate different examples on each run
+under the :obj:`~hypothesis.settings.derandomize` setting, if they constructed
+strategies while running - for example calling :func:`~hypothesis.strategies.sampled_from`
+on objects created during the test (:issue:`4958`).
+
 .. _v6.170.40:
 
 ---------------------

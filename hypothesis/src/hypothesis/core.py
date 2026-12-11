@@ -333,9 +333,9 @@ class example:
 
         .. note::
 
-            `HypoFuzz <https://hypofuzz.com/>`_ uses |example.via| to tag examples
+            :doc:`HypoFuzz </hypofuzz/index>` uses |example.via| to tag examples
             in the patch of its high-coverage set of explicit inputs, on
-            `the patches page <https://hypofuzz.com/example-dashboard/#/patches>`_.
+            the patches page of its dashboard.
         """
         if not isinstance(whence, str):
             raise InvalidArgument(".via() must be passed a string")
@@ -1868,7 +1868,7 @@ class HypothesisHandle:
         .. tip::
 
             | Want an integrated workflow for your team's local tests, CI, and continuous fuzzing?
-            | Use `HypoFuzz <https://hypofuzz.com/>`__ to fuzz your whole test suite, and find more bugs with the same tests!
+            | Use :doc:`HypoFuzz </hypofuzz/index>` to fuzz your whole test suite, and find more bugs with the same tests!
 
         .. seealso::
 

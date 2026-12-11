@@ -23,6 +23,7 @@ The following lists the available extras in Hypothesis and their documentation.
 * :ref:`hypothesis[cli] <hypothesis-cli>`
 * :ref:`hypothesis[codemods] <codemods>`
 * :ref:`hypothesis[django] <hypothesis-django>`
+* :doc:`hypothesis[fuzz] </hypofuzz/index>`
 * :ref:`hypothesis[numpy] <hypothesis-numpy>`
 * :ref:`hypothesis[lark] <hypothesis-lark>`
 * :ref:`hypothesis[pytz] <hypothesis-pytz>`

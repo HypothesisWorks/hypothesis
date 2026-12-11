@@ -464,7 +464,12 @@ G = TypeVar("G", bound="np.generic")
 
 @overload
 def arrays(
-    dtype: Union["np.dtype[G]", st.SearchStrategy["np.dtype[G]"]],
+    dtype: Union[
+        "np.dtype[G]",
+        "type[G]",
+        st.SearchStrategy["np.dtype[G]"],
+        st.SearchStrategy["type[G]"],
+    ],
     shape: int | st.SearchStrategy[int] | Shape | st.SearchStrategy[Shape],
     *,
     elements: st.SearchStrategy[Any] | Mapping[str, Any] | None = None,
@@ -1261,7 +1266,7 @@ def integer_array_indices(
     shape: Shape,
     *,
     result_shape: st.SearchStrategy[Shape] = array_shapes(),
-    dtype: "np.dtype[I]",
+    dtype: "np.dtype[I] | type[I]",
 ) -> "st.SearchStrategy[tuple[NDArray[I], ...]]": ...
 
 
@@ -1270,7 +1275,7 @@ def integer_array_indices(
     shape: Shape,
     *,
     result_shape: st.SearchStrategy[Shape] = array_shapes(),
-    dtype: "np.dtype[I] | np.dtype[np.signedinteger[Any] | np.bool[bool]]" = np.dtype(
+    dtype: "np.dtype[I] | type[I] | np.dtype[np.signedinteger[Any] | np.bool[bool]]" = np.dtype(
         int
     ),
 ) -> "st.SearchStrategy[tuple[NDArray[I], ...]]":

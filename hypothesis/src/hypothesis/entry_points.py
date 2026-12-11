@@ -26,6 +26,11 @@ def run() -> None:
     for entry in importlib.metadata.entry_points(
         group="hypothesis"
     ):  # pragma: no cover
+        if entry.module.partition(".")[0] == "hypofuzz":
+            # HypoFuzz is now part of Hypothesis, as hypothesis.extra.hypofuzz.
+            # Ignore the plugin from its standalone releases, which would
+            # otherwise replace our `hypothesis fuzz` command and backend.
+            continue
         hook = entry.load()
         if callable(hook):
             hook()
