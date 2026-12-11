@@ -115,6 +115,7 @@ def test_inprocess_dashboard(tmp_path):
         cwd=tmp_path,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=120,
         check=True,
     )
