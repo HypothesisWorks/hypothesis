@@ -19,11 +19,23 @@ each source, and choose between sources by Thompson sampling: draw a rate from
 each posterior, and use the source with the highest draw.  A source is thereby
 chosen exactly as often as it is likely to be the best one, which spends time
 on uncertain sources only in proportion to what we might gain.
+
+Switching is not free - fixtures are torn down and set up, a solver has to
+start - so we commit to each choice for long enough to keep the cost of
+switching small, and then only switch if the gain would pay for it.
 """
 
 from collections.abc import Sequence
 from random import Random
 from typing import TypeVar
+
+# We always behave as if a switch costs at least this fraction of the time we
+# then commit to, because not everything it costs us can be measured: caches go
+# cold, and neither option gets a long enough run to judge it by.
+MIN_SWITCH_COST = 0.1
+# How long we commit to an option for, as a multiple of what it cost to switch
+# to it, so that we spend at most a twentieth of our time on switching.
+COMMITMENT = 20
 
 T = TypeVar("T")
 
@@ -83,10 +95,40 @@ class BehaviorRate:
 
 
 def thompson_sample(
-    options: Sequence[T], rates: Sequence[BehaviorRate], random: Random
+    options: Sequence[T],
+    samples: Sequence[float],
+    *,
+    switch_costs: Sequence[float],
+    horizon: float,
 ) -> T:
-    """Choose the option whose rate is highest, in one draw from the posteriors."""
+    """Choose the option which we expect to discover the most behaviors over the
+    next ``horizon`` seconds, given a draw from the posterior over the rate of
+    each and how many of those seconds we would lose by switching to it.
+
+    Charging for the switch is what gives our choices hysteresis: we stay with
+    what we are doing unless something else is better by enough to pay for
+    the change, however noisy the draws are.
+    """
     assert options
-    assert len(options) == len(rates)
-    samples = [rate.sample(random) for rate in rates]
-    return options[samples.index(max(samples))]
+    assert len(options) == len(samples) == len(switch_costs)
+    values = [
+        sample * max(horizon - cost, 0.0)
+        for sample, cost in zip(samples, switch_costs, strict=True)
+    ]
+    return options[values.index(max(values))]
+
+
+class SwitchCost:
+    """A running estimate of how many seconds it costs us to switch to
+    something, as an exponentially weighted average of what it has cost."""
+
+    def __init__(self, initial: float = 0.0) -> None:
+        self.seconds = initial
+        self._observed = False
+
+    def update(self, seconds: float) -> None:
+        if self._observed:
+            self.seconds += 0.2 * (seconds - self.seconds)
+        else:
+            self.seconds = seconds
+            self._observed = True

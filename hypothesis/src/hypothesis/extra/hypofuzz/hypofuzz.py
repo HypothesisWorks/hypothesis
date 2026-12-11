@@ -47,7 +47,13 @@ from hypothesis.core import (
 from hypothesis.database import ListenerEventT
 from hypothesis.errors import BackendCannotProceed, StopTest
 from hypothesis.extra.hypofuzz import detection
-from hypothesis.extra.hypofuzz.bayes import BehaviorRate, thompson_sample
+from hypothesis.extra.hypofuzz.bayes import (
+    COMMITMENT,
+    MIN_SWITCH_COST,
+    BehaviorRate,
+    SwitchCost,
+    thompson_sample,
+)
 from hypothesis.extra.hypofuzz.collection import collect_tests
 from hypothesis.extra.hypofuzz.corpus import (
     get_shrinker,
@@ -96,6 +102,9 @@ SHRINK_TIMEOUT = 60 * 60
 SOLVER_SESSION_TIMEOUT = 5.0
 # How many corpus inputs to warm-start each solver session with.
 SOLVER_WARM_START = 3
+# The least time in seconds for which we fuzz a target before considering
+# another, however cheap it is to switch.
+MIN_TARGET_COMMITMENT = 0.25
 
 
 class HitShrinkTimeoutError(Exception):
@@ -200,6 +209,7 @@ class FuzzTarget:
             "search": BehaviorRate(prior_seconds=SOLVER_SESSION_TIMEOUT),
         }
         self._observed = dict.fromkeys(self.rates, (0, 0.0))
+        self._source = "fuzz"
         # we always start with some fuzzing, to have evidence about its rate.
         self._choose_source_at = SOLVER_SESSION_TIMEOUT
         self._seeds: Iterator[dict[str, Any]] | None = None
@@ -479,12 +489,26 @@ class FuzzTarget:
         self._choose_source_at = self.provider.elapsed_time + SOLVER_SESSION_TIMEOUT
 
         self._update_rates()
-        source = thompson_sample(
-            sources, [self.rates[source] for source in sources], self.random
+        assert self.solver is not None
+        # Starting a solver session takes a while, but going back to fuzzing
+        # is free. Either way we're reluctant to change what we're doing.
+        minimum = MIN_SWITCH_COST * SOLVER_SESSION_TIMEOUT
+        startup = max(self.solver.startup.seconds, minimum)
+        self._source = source = thompson_sample(
+            sources,
+            [self.rates[source].sample(self.random) for source in sources],
+            switch_costs=[
+                (
+                    0.0
+                    if source == self._source
+                    else (minimum if source == "fuzz" else startup)
+                )
+                for source in sources
+            ],
+            horizon=SOLVER_SESSION_TIMEOUT,
         )
         if source == "fuzz":
             return
-        assert self.solver is not None
         strategies = self.wrapped_test.hypothesis._given_kwargs  # type: ignore
         if source == "search":
             example = self._unsearched_seeds.popleft()
@@ -671,6 +695,10 @@ class FuzzWorker:
         self.dropped_targets: dict[str, FuzzTarget] = {}
 
         self._current_target: FuzzTarget | None = None
+        # how long it takes to tear down one target's fixtures and set up
+        # another's, and when we'll next consider doing so.
+        self._switch_cost = SwitchCost()
+        self._choose_target_at = -math.inf
         self.db: HypofuzzDatabase | None = None
         self.worker_identity: WorkerIdentity | None = None
         self.event_dispatch: dict[bytes, list[FuzzTarget]] = defaultdict(list)
@@ -763,6 +791,7 @@ class FuzzWorker:
         if target == self._current_target:
             return
 
+        start = time.perf_counter()
         if self._current_target is not None:
             # first, clean up any fixtures from the old target.
             previous, self._current_target = self._current_target, None
@@ -783,6 +812,29 @@ class FuzzWorker:
                 target._exit_fixtures()
             raise
         self._current_target = target
+        self._switch_cost.update(time.perf_counter() - start)
+
+    def _choose_target(self) -> FuzzTarget:
+        """Choose the target which we expect to discover the most behaviors, if
+        we fuzz it for long enough to make switching to it worthwhile."""
+        targets = self.valid_targets
+        current = self._current_target
+        now = time.perf_counter()
+        if current in targets and now < self._choose_target_at:
+            assert current is not None
+            return current
+
+        horizon = max(MIN_TARGET_COMMITMENT, COMMITMENT * self._switch_cost.seconds)
+        switch_cost = max(self._switch_cost.seconds, MIN_SWITCH_COST * horizon)
+        self._choose_target_at = now + horizon
+        return thompson_sample(
+            targets,
+            [target.sample_rate(self.random) for target in targets],
+            switch_costs=[
+                0.0 if target is current else switch_cost for target in targets
+            ],
+            horizon=horizon,
+        )
 
     def start(self) -> None:
         self.setup()
@@ -832,13 +884,7 @@ class FuzzWorker:
         # exceeds n_tests, we still want to keep all workers alive, because the
         # hub will assign the same test to multiple workers simultaneously.
         if self.valid_targets:
-            # choose the next target to fuzz by Thompson sampling: the one which
-            # is discovering behaviors fastest, in a draw from our posterior over
-            # each target's rate.
-            target = max(
-                self.valid_targets,
-                key=lambda target: target.sample_rate(self.random),
-            )
+            target = self._choose_target()
 
             try:
                 self._switch_to_target(target)

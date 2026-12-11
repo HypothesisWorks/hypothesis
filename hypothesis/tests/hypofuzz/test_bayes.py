@@ -13,7 +13,11 @@ from random import Random
 import pytest
 
 from hypothesis import given, strategies as st
-from hypothesis.extra.hypofuzz.bayes import BehaviorRate, thompson_sample
+from hypothesis.extra.hypofuzz.bayes import (
+    BehaviorRate,
+    SwitchCost,
+    thompson_sample,
+)
 
 observations = st.lists(
     st.tuples(st.integers(0, 100), st.floats(0, 1000)), min_size=1, max_size=20
@@ -63,25 +67,61 @@ def test_samples_are_positive_rates(observed, random):
     assert rate.sample(random) >= 0
 
 
-def test_thompson_sampling_prefers_the_better_source_but_explores():
-    random = Random(0)
-    good = BehaviorRate()
-    good.update(behaviors=40, seconds=20)
-    bad = BehaviorRate()
-    bad.update(behaviors=10, seconds=20)
-    chosen = [
-        thompson_sample(["good", "bad"], [good, bad], random) for _ in range(1000)
+def choose(rates, random, *, incumbent=None, cost=0.0, n=1000):
+    names = list(rates)
+    return [
+        thompson_sample(
+            names,
+            [rates[name].sample(random) for name in names],
+            switch_costs=[0.0 if name == incumbent else cost for name in names],
+            horizon=10,
+        )
+        for _ in range(n)
     ]
-    assert 900 < chosen.count("good") < 1000
+
+
+def observed(*, behaviors, seconds):
+    rate = BehaviorRate()
+    rate.update(behaviors=behaviors, seconds=seconds)
+    return rate
+
+
+def test_thompson_sampling_prefers_the_better_source_but_explores():
+    rates = {
+        "good": observed(behaviors=40, seconds=20),
+        "bad": observed(behaviors=10, seconds=20),
+    }
+    assert 900 < choose(rates, Random(0)).count("good") < 1000
 
 
 def test_thompson_sampling_tries_sources_we_know_little_about():
-    random = Random(0)
-    known = BehaviorRate()
-    known.update(behaviors=20, seconds=200)
-    unknown = BehaviorRate()
-    chosen = [
-        thompson_sample(["known", "unknown"], [known, unknown], random)
-        for _ in range(1000)
-    ]
-    assert chosen.count("unknown") > 500
+    rates = {"known": observed(behaviors=20, seconds=200), "unknown": BehaviorRate()}
+    assert choose(rates, Random(0)).count("unknown") > 500
+
+
+def test_switch_cost_keeps_us_on_the_incumbent():
+    rates = {
+        "a": observed(behaviors=20, seconds=20),
+        "b": observed(behaviors=20, seconds=20),
+    }
+    free = choose(rates, Random(0), incumbent="a")
+    assert 400 < free.count("a") < 600
+    costly = choose(rates, Random(0), incumbent="a", cost=3)
+    assert costly.count("a") > free.count("a") + 100
+    # but not when the alternative is much better
+    rates["b"] = observed(behaviors=200, seconds=20)
+    assert choose(rates, Random(0), incumbent="a", cost=3).count("b") > 990
+
+
+def test_never_switch_if_it_would_take_the_whole_horizon():
+    rates = {"a": observed(behaviors=1, seconds=100), "b": BehaviorRate()}
+    assert set(choose(rates, Random(0), incumbent="a", cost=10)) == {"a"}
+
+
+def test_switch_cost_is_a_running_average():
+    cost = SwitchCost(initial=5)
+    assert cost.seconds == 5
+    cost.update(1)
+    assert cost.seconds == 1
+    cost.update(2)
+    assert cost.seconds == pytest.approx(1.2)

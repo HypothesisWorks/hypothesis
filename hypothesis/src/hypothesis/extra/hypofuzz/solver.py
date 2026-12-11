@@ -30,6 +30,7 @@ from typing import Any
 from hypothesis import HealthCheck, Phase, Verbosity, given, settings
 from hypothesis.control import current_build_context
 from hypothesis.core import StateForActualGivenExecution, process_arguments_to_given
+from hypothesis.extra.hypofuzz.bayes import SwitchCost
 from hypothesis.extra.hypofuzz.database import ChoicesT
 from hypothesis.internal.conjecture.data import ConjectureData
 from hypothesis.internal.conjecture.engine import ConjectureRunner
@@ -114,6 +115,8 @@ class Solver:
         # the time spent in explore() and in search() respectively
         self.explore_time = 0.0
         self.search_time = 0.0
+        # how long a session takes to reach its first input from the solver
+        self.startup = SwitchCost()
 
     def run(
         self,
@@ -135,6 +138,8 @@ class Solver:
             if generating:
                 if runner.using_hypothesis_backend:
                     raise _SessionOver
+                if not started:
+                    self.startup.update(time.perf_counter() - start)
                 started.append(data)
             test_fn(data)
 

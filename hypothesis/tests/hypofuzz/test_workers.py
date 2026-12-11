@@ -241,23 +241,6 @@ class Hub(dict):
         return self.worker_state.get("valid_nodeids") == []
 
 
-class Dice:
-    """Alternates between the uniform and the weighted choice of target."""
-
-    def __init__(self):
-        self.rolls = 0
-
-    def random(self):
-        self.rolls += 1
-        return self.rolls % 2
-
-    def choice(self, targets):
-        return targets[0]
-
-    def choices(self, targets, *, weights, k):
-        return [targets[-1]]
-
-
 def test_worker_loop(tmp_path, monkeypatch):
     path = write_test_for_this_process(tmp_path, WORKER_LOOP_CODE)
     monkeypatch.chdir(tmp_path)
@@ -274,7 +257,6 @@ def test_worker_loop(tmp_path, monkeypatch):
         pytest_args=[path.name],
         shared_state={"hub_state": hub_state, "worker_state": worker_state},
     )
-    worker.random = Dice()
     with local_settings(settings(database=InMemoryExampleDatabase())):
         worker.start()
 
