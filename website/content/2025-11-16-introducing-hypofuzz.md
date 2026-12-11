@@ -12,6 +12,7 @@ Getting called just like a traditional unit test is great for interactive develo
 
 <div class="cta-buttons">
   <a href="https://hypothesis.readthedocs.io/en/latest/hypofuzz/quickstart.html" class="cta-button">Quickstart</a>
+  <a href="/demo/hypofuzz/" class="cta-button">Online demo</a>
 </div>
 
 

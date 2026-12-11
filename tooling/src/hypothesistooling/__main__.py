@@ -608,6 +608,16 @@ def update_pyodide_versions():
         )
     this_file.write_text(config, encoding="utf-8")
 
+    # the dashboard loads this Pyodide when it runs HypoFuzz in the browser
+    env_file = FRONTEND / ".env.browser"
+    config = env_file.read_text(encoding="utf-8")
+    config = re.sub(
+        f"VITE_PYODIDE_VERSION={vers_re}",
+        f"VITE_PYODIDE_VERSION={pyodide_version}",
+        config,
+    )
+    env_file.write_text(config, encoding="utf-8")
+
     ci_file = ROOT / ".github/workflows/release.yml"
     config = ci_file.read_text(encoding="utf-8")
     for name, var in [
@@ -802,11 +812,16 @@ def documentation():
 
 @task()
 def website():
+    # pelicanconf.py includes the HypoFuzz demo, as built here, in the site
+    build_browser_dashboard()
     subprocess.check_call([sys.executable, "-m", "pelican"], cwd=ROOT / "website")
 
 
 @task()
 def live_website():
+    # Building the demo is slow, so reuse whatever we built last time.
+    if not (FRONTEND / "dist-browser" / "index.html").exists():
+        build_browser_dashboard()
     subprocess.call(
         [sys.executable, "-m", "pelican", "--autoreload", "--listen"],
         cwd=ROOT / "website",
@@ -1012,6 +1027,28 @@ def setup_pyodide():
 def build_frontend():
     npm("ci")
     npm("run", "build")
+
+
+@task()
+def build_browser_dashboard():
+    """Build a static site which runs HypoFuzz, and its dashboard, entirely in
+    the browser. The result is in hypothesis/frontend/dist-browser."""
+    pyodide = setup_pyodide()
+    out = FRONTEND / "dist-browser"
+    with tempfile.TemporaryDirectory() as wheel_dir:
+        subprocess.check_call(
+            [pyodide, "build", "hypothesis", "--outdir", wheel_dir],
+            cwd=ROOT,
+            env={**os.environ, **rust_build_env(profile="release")},
+        )
+        (wheel,) = Path(wheel_dir).glob("*.whl")
+        npm("ci")
+        subprocess.check_call(
+            ["npm", "run", "build:browser"],
+            cwd=FRONTEND,
+            env={**os.environ, "VITE_HYPOTHESIS_WHEEL": wheel.name},
+        )
+        shutil.copy(wheel, out)
 
 
 @task()

@@ -104,6 +104,27 @@ def _worker() -> None:
         _queue.task_done()
 
 
+def compute_pending_patches() -> None:
+    """Compute the patches for everything in the queue, from this thread.
+
+    This is for when there is no patching thread to do it in the background.
+    """
+    pending: dict[tuple[str, ObservationTypeT], Any] = {}
+    while True:
+        try:
+            test_function, nodeid, observation, observation_type = _queue.get_nowait()
+        except Empty:
+            break
+        EXAMPLES[nodeid][observation_type].add(observation.representation)
+        pending[nodeid, observation_type] = test_function
+        _queue.task_done()
+
+    for (nodeid, observation_type), test_function in pending.items():
+        PATCHES[nodeid][observation_type] = make_patch(
+            test_function, EXAMPLES[nodeid][observation_type], observation_type
+        )
+
+
 def start_patching_thread() -> None:
     global _thread
     assert _thread is None

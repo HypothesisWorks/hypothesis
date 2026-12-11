@@ -6,6 +6,7 @@ import React, {
   useRef,
   useState,
 } from "react"
+import { getBackend, USE_PYODIDE } from "src/browser/backend"
 import { ProgressBar } from "src/components/ProgressBar"
 import { useNotification } from "src/context/NotificationProvider"
 import { NOT_PRESENT_STRING, PRESENT_STRING } from "src/tyche/Tyche"
@@ -379,17 +380,8 @@ export function DataProvider({ children }: DataProviderProps) {
         return () => worker.terminate()
       }
 
-      const url = new URL(
-        `ws${window.location.protocol === "https:" ? "s" : ""}://${window.location.host}/ws`,
-      )
-      if (nodeid) {
-        url.searchParams.set("nodeid", nodeid)
-      }
-
-      const ws = new WebSocket(url)
-
-      ws.onmessage = event => {
-        const data = JSON.parse(event.data, fuzzjsonReviver)
+      const onMessage = (message: string) => {
+        const data = JSON.parse(message, fuzzjsonReviver)
         const type = Number(data.type)
         const count_tests = Number(data.count_tests)
         const count_tests_loaded = Number(data.count_tests_loaded)
@@ -521,6 +513,21 @@ export function DataProvider({ children }: DataProviderProps) {
         }
       }
 
+      // when hypofuzz is running in this tab, we get the same messages from it
+      // directly, rather than over a websocket.
+      if (USE_PYODIDE) {
+        return getBackend().connect(nodeid, onMessage)
+      }
+
+      const url = new URL(
+        `ws${window.location.protocol === "https:" ? "s" : ""}://${window.location.host}/ws`,
+      )
+      if (nodeid) {
+        url.searchParams.set("nodeid", nodeid)
+      }
+
+      const ws = new WebSocket(url)
+      ws.onmessage = event => onMessage(event.data)
       setSocket(ws)
 
       return () => {
