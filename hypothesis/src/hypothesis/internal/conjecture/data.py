@@ -779,7 +779,7 @@ class ConjectureData:
                     "PrimitiveProvider.observability to return an "
                     "ObservabilityConfig instead, with your callback in "
                     "its callbacks.",
-                    since="RELEASEDAY",
+                    since="2026-12-11",
                     has_codemod=False,
                 )
                 # cast is safe because on_observation is only ever delivered
