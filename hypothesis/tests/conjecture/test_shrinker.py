@@ -24,9 +24,12 @@ from hypothesis.internal.conjecture.data import ChoiceNode, ConjectureData, Stat
 from hypothesis.internal.conjecture.datatree import compute_max_children
 from hypothesis.internal.conjecture.engine import ConjectureRunner
 from hypothesis.internal.conjecture.shrinker import (
+    ElementNode,
     Shrinker,
     ShrinkPass,
     StopShrinking,
+    collapse_nodes,
+    expand_node,
     sort_key,
     sort_key_lt,
 )
@@ -778,19 +781,11 @@ def test_redistribute_numeric_pairs_type_combinations(
     )
 
 
-@pytest.mark.parametrize(
-    "start, expected",
-    [
-        (("1" * 5, "1" * 5), ("0" * 5, "0" * 5)),
-        (("1222344", "1222344"), ("0" * 7, "0" * 7)),
-    ],
-)
-@pytest.mark.parametrize("gap", [0, 1, 2, 3])
-def test_lower_duplicated_characters_across_choices(start, expected, gap):
+@pytest.mark.parametrize("gap", [0, 1, 3, 10])
+def test_minimize_duplicated_elements_across_choices(gap):
     # the draws from `gap` are irrelevant and only test that we can still shrink
-    # duplicated characters from nearby choices even when the choices are not
-    # consecutive.
-    @shrinking_from([start[0], *([0] * gap), start[1]])
+    # duplicated characters from different choices when they are far apart.
+    @shrinking_from(["a5b", *([0] * gap), "5c5"])
     def shrinker(data: ConjectureData):
         s1 = data.draw(st.text())
 
@@ -798,11 +793,212 @@ def test_lower_duplicated_characters_across_choices(start, expected, gap):
             data.draw(st.integers())
 
         s2 = data.draw(st.text())
-        if s1 == s2:
+        if len(s1) == len(s2) == 3 and s1[1] == s2[0] == s2[2]:
             data.mark_interesting(interesting_origin())
 
-    shrinker.fixate_shrink_passes([ShrinkPass(shrinker.lower_duplicated_characters)])
-    assert shrinker.choices == (expected[0],) + (0,) * gap + (expected[1],)
+    shrinker.fixate_shrink_passes([ShrinkPass(shrinker.minimize_duplicated_choices)])
+    assert shrinker.choices == ("a0b", *([0] * gap), "0c0")
+
+
+def test_duplicated_elements_are_not_grouped_with_integers():
+    @shrinking_from([5, b"\x05\x05"])
+    def shrinker(data: ConjectureData):
+        n = data.draw_integer(0, 10)
+        b = data.draw_bytes(2, 2)
+        if n == 5 and b[0] == b[1] > 0:
+            data.mark_interesting(interesting_origin())
+
+    shrinker.fixate_shrink_passes([ShrinkPass(shrinker.minimize_duplicated_choices)])
+    assert shrinker.choices == (5, b"\x01\x01")
+
+
+@pytest.mark.parametrize("kind", ["string", "bytes"])
+def test_node_programs_delete_elements(kind):
+    initial = "abcdefghijklm" * 20
+    target = "h" if kind == "string" else b"h"
+
+    @shrinking_from([initial if kind == "string" else initial.encode()])
+    def shrinker(data: ConjectureData):
+        if kind == "string":
+            value = data.draw_string(IntervalSet.from_string("abcdefghijklm"))
+        else:
+            value = data.draw_bytes()
+        if target in value:
+            data.mark_interesting(interesting_origin())
+
+    passes = [shrinker.node_program("X" * i) for i in (3, 2, 1)]
+    shrinker.fixate_shrink_passes(passes)
+    assert shrinker.choices == (target,)
+
+
+def test_node_programs_are_adaptive_for_elements():
+    @shrinking_from(["a" * 1000 + "b"])
+    def shrinker(data: ConjectureData):
+        if "b" in data.draw_string(IntervalSet.from_string("ab")):
+            data.mark_interesting(interesting_origin())
+
+    shrinker.fixate_shrink_passes([shrinker.node_program("X")])
+
+    assert shrinker.choices == ("b",)
+    assert shrinker.calls <= 60
+
+
+def test_node_programs_do_not_delete_elements_below_min_size():
+    @shrinking_from(["abc"])
+    def shrinker(data: ConjectureData):
+        data.draw_string(IntervalSet.from_string("abc"), min_size=3)
+        data.mark_interesting(interesting_origin())
+
+    passes = [shrinker.node_program("X" * i) for i in (2, 1)]
+    shrinker.fixate_shrink_passes(passes)
+    assert shrinker.choices == ("abc",)
+    assert shrinker.calls == 1
+
+
+def test_node_programs_delete_nodes_along_with_their_elements():
+    @shrinking_from([True, "abc", True, "abc", False])
+    def shrinker(data: ConjectureData):
+        values = []
+        while data.draw_boolean():
+            values.append(data.draw_string(IntervalSet.from_string("abc"), min_size=3))
+        if values:
+            data.mark_interesting(interesting_origin())
+
+    shrinker.fixate_shrink_passes([shrinker.node_program("XX")])
+    assert shrinker.choices == (True, "abc", False)
+
+
+def test_minimize_individual_choices_minimizes_elements():
+    @shrinking_from(["wxyz", b"wxyz"])
+    def shrinker(data: ConjectureData):
+        s = data.draw_string(IntervalSet.from_string("abcdefghijklmnopqrstuvwxyz"))
+        b = data.draw_bytes()
+        if len(s) == len(b) == 4 and s[1] >= "c" and b[2] >= 5:
+            data.mark_interesting(interesting_origin())
+
+    shrinker.fixate_shrink_passes([ShrinkPass(shrinker.minimize_individual_choices)])
+    assert shrinker.choices == ("acaa", b"\x00\x00\x05\x00")
+
+
+def test_minimize_individual_choices_tries_simplest_collection():
+    @shrinking_from(["wxyz"])
+    def shrinker(data: ConjectureData):
+        data.draw_string(IntervalSet.from_string("wxyz"))
+        data.mark_interesting(interesting_origin())
+
+    shrinker.fixate_shrink_passes([ShrinkPass(shrinker.minimize_individual_choices)])
+    assert shrinker.choices == ("",)
+    assert shrinker.calls == 2
+
+
+@pytest.mark.parametrize(
+    "initial, expected", [("xyz", "0"), (b"xyz", b"\x00")], ids=["string", "bytes"]
+)
+def test_minimize_duplicated_collections(initial, expected):
+    @shrinking_from([initial, initial])
+    def shrinker(data: ConjectureData):
+        draw = data.draw_string if isinstance(initial, str) else data.draw_bytes
+        args = (IntervalSet.from_string("0xyz"),) if isinstance(initial, str) else ()
+        v1 = draw(*args)
+        v2 = draw(*args)
+        if v1 == v2 and v1:
+            data.mark_interesting(interesting_origin())
+
+    shrinker.fixate_shrink_passes([ShrinkPass(shrinker.minimize_duplicated_choices)])
+    assert shrinker.choices == (expected, expected)
+
+
+def test_redistribute_numeric_pairs_between_elements():
+    @shrinking_from([b"\x05\x06\x07"])
+    def shrinker(data: ConjectureData):
+        b = data.draw_bytes()
+        if len(b) == 3 and sum(b) == 18:
+            data.mark_interesting(interesting_origin())
+
+    shrinker.fixate_shrink_passes([ShrinkPass(shrinker.redistribute_numeric_pairs)])
+    assert shrinker.choices == (b"\x00\x00\x12",)
+
+
+def test_lower_integers_together_with_elements():
+    @shrinking_from([7, "h", b"\x05\x06"])
+    def shrinker(data: ConjectureData):
+        n = data.draw_integer(0, 100)
+        s = data.draw_string(IntervalSet.from_string("abcdefghijklmnopqrstuvwxyz"))
+        b = data.draw_bytes()
+        if len(s) == 1 and ord(s) - ord("a") == n and len(b) == 2 and b[1] == b[0] + 1:
+            data.mark_interesting(interesting_origin())
+
+    shrinker.fixate_shrink_passes([ShrinkPass(shrinker.lower_integers_together)])
+    assert shrinker.choices == (0, "a", b"\x00\x01")
+
+
+@pytest.mark.parametrize(
+    "initial, expected", [("dcba", "abcd"), (b"\x04\x03\x02\x01", b"\x01\x02\x03\x04")]
+)
+def test_reorder_elements(initial, expected):
+    @shrinking_from([initial])
+    def shrinker(data: ConjectureData):
+        if isinstance(initial, str):
+            value = data.draw_string(IntervalSet.from_string("abcd"))
+        else:
+            value = data.draw_bytes()
+        if sorted(value) == sorted(initial):
+            data.mark_interesting(interesting_origin())
+
+    shrinker.fixate_shrink_passes([ShrinkPass(shrinker.reorder_elements)])
+    assert shrinker.choices == (expected,)
+
+
+def test_does_not_shrink_elements_of_forced_nodes():
+    @shrinking_from(["abc", b"abc"])
+    def shrinker(data: ConjectureData):
+        data.draw_string(IntervalSet.from_string("abc"), forced="abc")
+        data.draw_bytes(forced=b"abc")
+        data.mark_interesting(interesting_origin())
+
+    assert shrinker.expanded_nodes is shrinker.nodes
+    shrinker.shrink()
+    assert shrinker.calls == 1
+
+
+@given(st.lists(nodes()))
+def test_collapse_nodes_inverts_expand_node(nodes):
+    expanded = [n for node in nodes for n in expand_node(node)]
+    collapsed = collapse_nodes(expanded)
+    assert len(collapsed) == len(nodes)
+    assert all(n1 is n2 for n1, n2 in zip(collapsed, nodes, strict=True))
+
+    # and we get an equal node if we have to rebuild it from its elements
+    copied = [n.copy() if isinstance(n, ElementNode) else n for n in expanded]
+    assert collapse_nodes(copied) == nodes
+    reset = [
+        n.copy(with_value=n.value) if isinstance(n, ElementNode) else n
+        for n in expanded
+    ]
+    assert collapse_nodes(reset) == nodes
+
+
+def test_collapse_nodes_drops_elements_without_their_parent():
+    integer, string, bytestring = nodes_inline(1, "abc", b"abc")
+    expanded = [n for node in (integer, string, bytestring) for n in expand_node(node)]
+    assert [type(n) for n in expanded] == [
+        ChoiceNode,
+        *[ElementNode] * 3,
+        ChoiceNode,
+        *[ElementNode] * 3,
+        ChoiceNode,
+    ]
+    # deleting the string leaves its elements behind, and they do not become
+    # part of the bytestring.
+    assert collapse_nodes(expanded[:4] + expanded[5:]) == [integer, bytestring]
+    assert collapse_nodes(expanded[:-1]) == [integer, string]
+
+
+def test_collapse_nodes_rejects_invalid_elements():
+    for node in nodes_inline("abc", b"abc"):
+        *elements, node = expand_node(node)
+        for value in (-1, elements[0].constraints["max_value"] + 1):
+            assert collapse_nodes([elements[0].copy(with_value=value), node]) is None
 
 
 def test_shrinking_one_of_with_same_shape():
