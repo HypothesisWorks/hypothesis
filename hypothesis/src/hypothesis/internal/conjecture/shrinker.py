@@ -273,6 +273,20 @@ def collapse_nodes(nodes: Sequence[ChoiceNode]) -> list[ChoiceNode] | None:
     return result
 
 
+def find_run(i: int, consider: Callable[[int], bool]) -> int:
+    """Adaptively make some change to a run of items ending at index ``i``.
+
+    ``consider(start)`` should try making the change to every item from
+    ``start`` to ``i`` inclusive in one go, and return whether that worked.
+    We assume that if it works for a run then it also works for any shorter
+    one. This returns the length of the longest run we found, having made
+    ``O(log(n))`` calls for a run of length ``n`` - so a shrink pass which
+    makes the same kind of change at each of many places should use this
+    rather than taking a step for each of them.
+    """
+    return find_integer(lambda k: k <= i + 1 and consider(i - k + 1))
+
+
 @dataclass(slots=True, frozen=False)
 class ShrinkPass:
     function: Any
@@ -1778,7 +1792,8 @@ class Shrinker:
         The codepoint shrinker is binary-search based, so it can get stuck on
         a high codepoint whose simpler equivalents aren't reached by halving
         / shifting / masking. This pass directly tries the natural simpler
-        forms one character at a time.
+        forms of one character, and if that works then of a run of the
+        characters before it.
         """
         node = chooser.choose(
             self.nodes,
@@ -1792,14 +1807,31 @@ class Shrinker:
             range(len(node.value)),
             lambda j: bool(_natural_simpler_chars(node.value[j], intervals)),
         )
-        for replacement in _natural_simpler_chars(node.value[i], intervals):
-            new_value = node.value[:i] + replacement + node.value[i + 1 :]
-            if self.consider_new_nodes(
+
+        def consider(value):
+            return self.consider_new_nodes(
                 self.nodes[: node.index]
-                + (node.copy(with_value=new_value),)
+                + (node.copy(with_value=value),)
                 + self.nodes[node.index + 1 :]
-            ):
-                return
+            )
+
+        for replacement in _natural_simpler_chars(node.value[i], intervals):
+            value = node.value[:i] + replacement + node.value[i + 1 :]
+            if consider(value):
+                break
+        else:
+            return
+
+        # That worked, so adaptively try the simplest replacement for each of
+        # the characters before this one as well, all at once.
+        def normalize(start):
+            simpler = "".join(
+                next(iter(_natural_simpler_chars(c, intervals)), c)
+                for c in value[start:i]
+            )
+            return consider(value[:start] + simpler + value[i:])
+
+        find_run(i, normalize)
 
     def widen_to_span_with_recorded_value(self, chooser):
         """Replace a strategy's choices with a ValueHole carrying the value it
@@ -1936,12 +1968,9 @@ class Shrinker:
 
         if self.shrink_target is not prev:
 
-            def trivial(k):
-                spans = self.spans_by_label.get(label, ())
-                if k > n + 1 or n >= len(spans):
-                    return False
+            def trivial(start):
                 nodes = list(self.nodes)
-                for span in spans[n - k + 1 : n + 1]:
+                for span in self.spans_by_label.get(label, ())[start : n + 1]:
                     for j in range(span.start, span.end):
                         node = nodes[j]
                         if not node.trivial:
@@ -1952,7 +1981,7 @@ class Shrinker:
                             )
                 return self.consider_new_nodes(nodes)
 
-            find_integer(trivial)
+            find_run(n, trivial)
             return
 
         if isinstance(attempt, ConjectureResult) and i < len(attempt.spans):
@@ -1968,12 +1997,15 @@ class Shrinker:
         node = chooser.choose(
             nodes, lambda n: isinstance(n, ElementNode) and not n.trivial
         )
-        i = node.index
-        find_integer(
-            lambda k: k <= node.offset + 1
-            and self.consider_replacements(
-                [(j, nodes[j].copy(with_value=0)) for j in range(i - k + 1, i + 1)]
-            )
+        first = node.index - node.offset
+        find_run(
+            node.offset,
+            lambda start: self.consider_replacements(
+                [
+                    (j, nodes[j].copy(with_value=0))
+                    for j in range(first + start, node.index + 1)
+                ]
+            ),
         )
 
     def minimize_individual_choices(self, chooser):

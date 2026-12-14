@@ -913,6 +913,18 @@ def test_try_trivial_elements_is_adaptive(initial):
     assert shrinker.calls <= 30
 
 
+def test_normalize_unicode_chars_is_adaptive():
+    @shrinking_from(["\xe9" * 1000])
+    def shrinker(data: ConjectureData):
+        value = data.draw_string(IntervalSet.from_string("e\xe9"))
+        if len(value) == 1000 and value[0] == "\xe9":
+            data.mark_interesting(interesting_origin())
+
+    shrinker.fixate_shrink_passes([ShrinkPass(shrinker.normalize_unicode_chars)])
+    assert shrinker.choices == ("\xe9" + "e" * 999,)
+    assert shrinker.calls <= 30
+
+
 def test_minimize_individual_choices_tries_simplest_collection():
     @shrinking_from(["wxyz"])
     def shrinker(data: ConjectureData):
