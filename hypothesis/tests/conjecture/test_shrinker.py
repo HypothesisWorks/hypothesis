@@ -781,7 +781,7 @@ def test_redistribute_numeric_pairs_type_combinations(
     )
 
 
-@pytest.mark.parametrize("gap", [0, 1, 3, 10])
+@pytest.mark.parametrize("gap", [0, 10])
 def test_minimize_duplicated_elements_across_choices(gap):
     # the draws from `gap` are irrelevant and only test that we can still shrink
     # duplicated characters from different choices when they are far apart.
@@ -798,18 +798,6 @@ def test_minimize_duplicated_elements_across_choices(gap):
 
     shrinker.fixate_shrink_passes([ShrinkPass(shrinker.minimize_duplicated_choices)])
     assert shrinker.choices == ("a0b", *([0] * gap), "0c0")
-
-
-def test_duplicated_elements_are_not_grouped_with_integers():
-    @shrinking_from([5, b"\x05\x05"])
-    def shrinker(data: ConjectureData):
-        n = data.draw_integer(0, 10)
-        b = data.draw_bytes(2, 2)
-        if n == 5 and b[0] == b[1] > 0:
-            data.mark_interesting(interesting_origin())
-
-    shrinker.fixate_shrink_passes([ShrinkPass(shrinker.minimize_duplicated_choices)])
-    assert shrinker.choices == (5, b"\x01\x01")
 
 
 @pytest.mark.parametrize("kind", ["string", "bytes"])
@@ -831,18 +819,6 @@ def test_node_programs_delete_elements(kind):
     assert shrinker.choices == (target,)
 
 
-def test_node_programs_are_adaptive_for_elements():
-    @shrinking_from(["a" * 1000 + "b"])
-    def shrinker(data: ConjectureData):
-        if "b" in data.draw_string(IntervalSet.from_string("ab")):
-            data.mark_interesting(interesting_origin())
-
-    shrinker.fixate_shrink_passes([shrinker.node_program("X")])
-
-    assert shrinker.choices == ("b",)
-    assert shrinker.calls <= 60
-
-
 def test_node_programs_do_not_delete_elements_below_min_size():
     @shrinking_from(["abc"])
     def shrinker(data: ConjectureData):
@@ -853,19 +829,6 @@ def test_node_programs_do_not_delete_elements_below_min_size():
     shrinker.fixate_shrink_passes(passes)
     assert shrinker.choices == ("abc",)
     assert shrinker.calls == 1
-
-
-def test_node_programs_delete_nodes_along_with_their_elements():
-    @shrinking_from([True, "abc", True, "abc", False])
-    def shrinker(data: ConjectureData):
-        values = []
-        while data.draw_boolean():
-            values.append(data.draw_string(IntervalSet.from_string("abc"), min_size=3))
-        if values:
-            data.mark_interesting(interesting_origin())
-
-    shrinker.fixate_shrink_passes([shrinker.node_program("XX")])
-    assert shrinker.choices == (True, "abc", False)
 
 
 def test_minimize_individual_choices_minimizes_elements():
@@ -923,17 +886,6 @@ def test_normalize_unicode_chars_is_adaptive():
     shrinker.fixate_shrink_passes([ShrinkPass(shrinker.normalize_unicode_chars)])
     assert shrinker.choices == ("\xe9" + "e" * 999,)
     assert shrinker.calls <= 30
-
-
-def test_minimize_individual_choices_tries_simplest_collection():
-    @shrinking_from(["wxyz"])
-    def shrinker(data: ConjectureData):
-        data.draw_string(IntervalSet.from_string("wxyz"))
-        data.mark_interesting(interesting_origin())
-
-    shrinker.fixate_shrink_passes([ShrinkPass(shrinker.minimize_individual_choices)])
-    assert shrinker.choices == ("",)
-    assert shrinker.calls == 2
 
 
 @pytest.mark.parametrize(

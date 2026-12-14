@@ -2018,12 +2018,13 @@ class Shrinker:
         if has_elements(node):
             # The elements of this node are minimized as choices in their own
             # right, so here we only try the simplest values for all of them.
-            if not self.try_shrinking_nodes(
+            self.try_shrinking_nodes(
                 [node], choice_from_index(0, node.type, node.constraints)
-            ):
-                self.consider_replacements(
-                    [(i, e.copy(with_value=0)) for i, e in self.elements(node)]
-                )
+            )
+            # (if that worked then there are no elements left, and this is free)
+            self.consider_replacements(
+                [(i, e.copy(with_value=0)) for i, e in self.elements(node)]
+            )
             return
 
         self.minimize_nodes([node])
