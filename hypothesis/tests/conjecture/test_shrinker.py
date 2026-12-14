@@ -880,6 +880,39 @@ def test_minimize_individual_choices_minimizes_elements():
     assert shrinker.choices == ("acaa", b"\x00\x00\x05\x00")
 
 
+def test_try_trivial_spans_is_adaptive():
+    @shrinking_from([5] * 1000)
+    def shrinker(data: ConjectureData):
+        values = []
+        for _ in range(1000):
+            data.start_span(SOME_LABEL)
+            values.append(data.draw_integer(0, 10))
+            data.stop_span()
+        if values[0] == 5:
+            data.mark_interesting(interesting_origin())
+
+    shrinker.fixate_shrink_passes([ShrinkPass(shrinker.try_trivial_spans)])
+    assert shrinker.choices == (5, *[0] * 999)
+    assert shrinker.calls <= 30
+
+
+@pytest.mark.parametrize("initial", ["z" * 1000, b"z" * 1000], ids=["string", "bytes"])
+def test_try_trivial_elements_is_adaptive(initial):
+    @shrinking_from([initial])
+    def shrinker(data: ConjectureData):
+        if isinstance(initial, str):
+            value = data.draw_string(IntervalSet.from_string("0z"))
+        else:
+            value = data.draw_bytes()
+        if len(value) == 1000 and value[0] == initial[0]:
+            data.mark_interesting(interesting_origin())
+
+    shrinker.fixate_shrink_passes([ShrinkPass(shrinker.try_trivial_elements)])
+    expected = "z" + "0" * 999 if isinstance(initial, str) else b"z" + bytes(999)
+    assert shrinker.choices == (expected,)
+    assert shrinker.calls <= 30
+
+
 def test_minimize_individual_choices_tries_simplest_collection():
     @shrinking_from(["wxyz"])
     def shrinker(data: ConjectureData):

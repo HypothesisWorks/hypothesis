@@ -10,6 +10,7 @@
 
 import math
 import unicodedata
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
@@ -492,6 +493,7 @@ class Shrinker:
 
         self.shrink_passes: list[ShrinkPass] = [
             ShrinkPass(self.try_trivial_spans),
+            ShrinkPass(self.try_trivial_elements),
             self.node_program("X" * 5),
             self.node_program("X" * 4),
             self.node_program("X" * 3),
@@ -870,22 +872,6 @@ class Shrinker:
         its work.
         """
         self.reduce_each_alternative()
-        self.try_trivial_elements()
-
-    def try_trivial_elements(self):
-        """Try replacing every element of every string and bytestring with the
-        simplest one, leaving the sizes alone.
-
-        This would happen anyway, but when it works on the first attempt it
-        saves us from trying to delete each of the elements in turn before we
-        get around to minimizing them, and all too often only the sizes matter.
-        """
-        self.consider_expanded_nodes(
-            [
-                node.copy(with_value=0) if isinstance(node, ElementNode) else node
-                for node in self.expanded_nodes
-            ]
-        )
 
     @derived_value  # type: ignore
     def spans_starting_at(self):
@@ -1922,11 +1908,16 @@ class Shrinker:
             raise NotImplementedError
 
     def try_trivial_spans(self, chooser):
+        """Try replacing every choice in a span with the simplest one. If that
+        works, adaptively try to do the same for the spans before it with the
+        same label - e.g. the preceding elements of a list - all at once."""
         i = chooser.choose(range(len(self.spans)))
 
         prev = self.shrink_target
         nodes = self.shrink_target.nodes
         span = self.spans[i]
+        label = span.label
+        n = bisect_left(self.spans_by_label[label], i, key=lambda s: s.index)
         prefix = nodes[: span.start]
         replacement = tuple(
             [
@@ -1944,12 +1935,46 @@ class Shrinker:
         attempt = self.cached_test_function(prefix + replacement + suffix)[1]
 
         if self.shrink_target is not prev:
+
+            def trivial(k):
+                spans = self.spans_by_label.get(label, ())
+                if k > n + 1 or n >= len(spans):
+                    return False
+                nodes = list(self.nodes)
+                for span in spans[n - k + 1 : n + 1]:
+                    for j in range(span.start, span.end):
+                        node = nodes[j]
+                        if not node.trivial:
+                            nodes[j] = node.copy(
+                                with_value=choice_from_index(
+                                    0, node.type, node.constraints
+                                )
+                            )
+                return self.consider_new_nodes(nodes)
+
+            find_integer(trivial)
             return
 
         if isinstance(attempt, ConjectureResult) and i < len(attempt.spans):
             new_span = attempt.spans[i]
             new_replacement = attempt.nodes[new_span.start : new_span.end]
             self.consider_new_nodes(prefix + new_replacement + suffix)
+
+    def try_trivial_elements(self, chooser):
+        """Like try_trivial_spans, for the elements of strings and bytestrings:
+        try the simplest value for an element, and then adaptively for as many
+        as possible of the elements before it."""
+        nodes = self.expanded_nodes
+        node = chooser.choose(
+            nodes, lambda n: isinstance(n, ElementNode) and not n.trivial
+        )
+        i = node.index
+        find_integer(
+            lambda k: k <= node.offset + 1
+            and self.consider_replacements(
+                [(j, nodes[j].copy(with_value=0)) for j in range(i - k + 1, i + 1)]
+            )
+        )
 
     def minimize_individual_choices(self, chooser):
         """Attempt to minimize each choice in sequence.
