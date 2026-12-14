@@ -250,6 +250,22 @@ def test_local_modules_ignores_test_modules(path, monkeypatch):
     assert not is_local_module_file.__wrapped__(path)
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/path/to/site-packages/module.py",
+        "C:\\path\\to\\site-packages\\module.py",
+    ],
+)
+def test_local_modules_ignores_site_packages(path, monkeypatch):
+    # installed packages are rejected by their path alone, with either separator
+    def from_path(path):
+        raise AssertionError("resolved a site-packages path")
+
+    monkeypatch.setattr(ModuleLocation, "from_path", from_path)
+    assert not is_local_module_file.__wrapped__(path)
+
+
 @skipif_threading
 @pytest.mark.skipif(PYPY, reason="no memory error on pypy")
 def test_ignores_ast_parse_error(tmp_path):
