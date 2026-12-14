@@ -273,20 +273,6 @@ def collapse_nodes(nodes: Sequence[ChoiceNode]) -> list[ChoiceNode] | None:
     return result
 
 
-def find_run(i: int, consider: Callable[[int], bool]) -> int:
-    """Adaptively make some change to a run of items ending at index ``i``.
-
-    ``consider(start)`` should try making the change to every item from
-    ``start`` to ``i`` inclusive in one go, and return whether that worked.
-    We assume that if it works for a run then it also works for any shorter
-    one. This returns the length of the longest run we found, having made
-    ``O(log(n))`` calls for a run of length ``n`` - so a shrink pass which
-    makes the same kind of change at each of many places should use this
-    rather than taking a step for each of them.
-    """
-    return find_integer(lambda k: k <= i + 1 and consider(i - k + 1))
-
-
 @dataclass(slots=True, frozen=False)
 class ShrinkPass:
     function: Any
@@ -1831,7 +1817,7 @@ class Shrinker:
             )
             return consider(value[:start] + simpler + value[i:])
 
-        find_run(i, normalize)
+        find_integer(lambda k: k <= i + 1 and normalize(i - k + 1))
 
     def widen_to_span_with_recorded_value(self, chooser):
         """Replace a strategy's choices with a ValueHole carrying the value it
@@ -1981,7 +1967,7 @@ class Shrinker:
                             )
                 return self.consider_new_nodes(nodes)
 
-            find_run(n, trivial)
+            find_integer(lambda k: k <= n + 1 and trivial(n - k + 1))
             return
 
         if isinstance(attempt, ConjectureResult) and i < len(attempt.spans):
@@ -1997,15 +1983,12 @@ class Shrinker:
         node = chooser.choose(
             nodes, lambda n: isinstance(n, ElementNode) and not n.trivial
         )
-        first = node.index - node.offset
-        find_run(
-            node.offset,
-            lambda start: self.consider_replacements(
-                [
-                    (j, nodes[j].copy(with_value=0))
-                    for j in range(first + start, node.index + 1)
-                ]
-            ),
+        i = node.index
+        find_integer(
+            lambda k: k <= node.offset + 1
+            and self.consider_replacements(
+                [(j, nodes[j].copy(with_value=0)) for j in range(i - k + 1, i + 1)]
+            )
         )
 
     def minimize_individual_choices(self, chooser):
