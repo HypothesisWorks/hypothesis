@@ -25,6 +25,7 @@ from random import Random
 import pytest
 
 import hypothesis.internal.observability
+import hypothesis.observability
 from hypothesis import (
     HealthCheck,
     assume,
@@ -39,7 +40,7 @@ from hypothesis import (
     target,
 )
 from hypothesis.database import InMemoryExampleDatabase
-from hypothesis.errors import StopTest, Unsatisfiable
+from hypothesis.errors import InvalidArgument, StopTest, Unsatisfiable
 from hypothesis.internal.compat import PYPY
 from hypothesis.internal.conjecture.choice import ChoiceNode, choices_key
 from hypothesis.internal.conjecture.data import ConjectureData, Span
@@ -54,11 +55,11 @@ from hypothesis.internal.observability import (
     TestCaseObservation,
     _callbacks,
     _callbacks_all_threads,
-    _deliver_to_file,
     _evict_old_observations,
     add_observability_callback,
     choices_to_json,
     deliver_observation,
+    deliver_to_file,
     make_testcase,
     nodes_to_json,
     observability_enabled,
@@ -888,7 +889,57 @@ def test_current_observability_config():
             assert ObservabilityConfig.current() == ObservabilityConfig(
                 coverage=hypothesis.internal.observability.OBSERVABILITY_COLLECT_COVERAGE,
                 choices=hypothesis.internal.observability.OBSERVABILITY_CHOICES,
+                callbacks=(),
             )
+
+
+def test_settings_observability_validation():
+    assert settings(observability=True).observability == ObservabilityConfig()
+    assert settings(observability=False).observability is None
+    assert settings(observability=None).observability is None
+
+    config = ObservabilityConfig(coverage=False, callbacks=(print,))
+    assert settings(observability=config).observability == config
+
+    with pytest.raises(InvalidArgument):
+        settings(observability="an invalid value")
+    with pytest.raises(InvalidArgument):
+        # requires at least one callback when used in settings
+        settings(observability=ObservabilityConfig(callbacks=()))
+
+
+def test_public_observability_module():
+    public = hypothesis.observability
+    internal = hypothesis.internal.observability
+    assert public.__all__
+    for name in public.__all__:
+        assert getattr(public, name) is getattr(internal, name)
+
+
+def test_settings_observability_delivers_to_callbacks():
+    observations = []
+
+    @settings(
+        observability=ObservabilityConfig(
+            coverage=False, choices=True, callbacks=(observations.append,)
+        ),
+        database=None,
+        max_examples=5,
+    )
+    @given(st.integers())
+    def f(n):
+        pass
+
+    f()
+
+    testcases = [o for o in observations if o.type == "test_case"]
+    assert testcases
+    # choices=True collects the choice sequence; coverage=False disables coverage
+    assert all(o.metadata.choice_nodes is not None for o in testcases)
+    assert all(o.coverage is None for o in testcases)
+    assert [o.title for o in observations if o.type == "info"] == [
+        "Hypothesis Statistics"
+    ]
 
 
 @skipif_threading
@@ -1071,7 +1122,7 @@ def test_deliver_to_file_from_many_threads(observed_dir):
     def deliver():
         thread_id = threading.get_ident()
         for i in range(n_observations):
-            _deliver_to_file(_info_observation(f"{thread_id}-{i}"), thread_id)
+            deliver_to_file(_info_observation(f"{thread_id}-{i}"))
 
     run_concurrently(deliver, n=n_threads)
 
@@ -1110,7 +1161,7 @@ def test_deliver_to_file_writes_observations_enqueued_while_finishing(
     # so the writer must notice the new observation and write it too.
     def deliver_from_another_thread():
         t = threading.Thread(
-            target=_deliver_to_file, args=(_info_observation("second"), 0)
+            target=deliver_to_file, args=(_info_observation("second"),)
         )
         t.start()
         t.join()
@@ -1122,7 +1173,7 @@ def test_deliver_to_file_writes_observations_enqueued_while_finishing(
         {path: (_LockWithReleaseHook(deliver_from_another_thread), deque())},
     )
 
-    _deliver_to_file(_info_observation("first"), 0)
+    deliver_to_file(_info_observation("first"))
 
     assert _delivered_titles(observed_dir) == ["first", "second"]
 
