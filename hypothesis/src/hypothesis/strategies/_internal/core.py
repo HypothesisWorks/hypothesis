@@ -109,7 +109,12 @@ from hypothesis.internal.conjecture.utils import (
     identity,
 )
 from hypothesis.internal.entropy import get_seeder_and_restorer
-from hypothesis.internal.floats import float_of
+from hypothesis.internal.floats import (
+    float_of,
+    next_down,
+    next_up,
+    width_smallest_normals,
+)
 from hypothesis.internal.reflection import (
     define_function_signature,
     get_pretty_function_description,
@@ -2284,6 +2289,16 @@ def complex_numbers(
             # https://numpy.org/doc/stable/reference/arrays.scalars.html#complex-floating-point-types
         )
     component_width = width // 2
+    # A max_magnitude larger than the largest finite component is equivalent
+    # to that component, and such a finite min_magnitude cannot be satisfied.
+    component_max = next_down(math.inf, component_width)
+    # (no finite float is too large at width=128, so don't ask a symbolic one)
+    if width < 128 and component_max < min_magnitude < math.inf:
+        raise InvalidArgument(
+            f"{min_magnitude=} is too large for a complex number of {width=}"
+        )
+    if max_magnitude is not None:
+        max_magnitude = min(max_magnitude, component_max)
     allow_kw = {
         "allow_nan": allow_nan,
         "allow_infinity": allow_infinity,
@@ -2314,19 +2329,25 @@ def complex_numbers(
             zi = draw(floats(**allow_kw))
             rmax = None
         else:
-            zi = draw(
-                floats(
-                    -float_of(max_magnitude, component_width),
-                    float_of(max_magnitude, component_width),
-                    **allow_kw,
-                )
-            )
+            imax = float_of(max_magnitude, component_width)
+            if imax > max_magnitude:
+                imax = next_down(imax, component_width)
+            zi = draw(floats(-imax, imax, **allow_kw))
             rmax = float_of(cathetus(max_magnitude, zi), component_width)
         # Draw the real part from the allowed range given the imaginary part
         if min_magnitude == 0 or math.fabs(zi) >= min_magnitude:
             zr = draw(floats(None if rmax is None else -rmax, rmax, **allow_kw))
         else:
-            rmin = float_of(cathetus(min_magnitude, zi), component_width)
+            exact_rmin = cathetus(min_magnitude, zi)
+            rmin = float_of(min(exact_rmin, component_max), component_width)
+            # Rounding to the component width must not take us below the
+            # minimum magnitude, and in particular not to zero.
+            if rmin < exact_rmin:
+                rmin = next_up(rmin, component_width)
+            if not allow_subnormal:
+                rmin = max(rmin, width_smallest_normals(component_width))
+            if rmax is not None:
+                rmin = min(rmin, rmax)
             zr = draw(floats(rmin, rmax, **allow_kw))
         # Order of conditions carefully tuned so that for a given pair of
         # magnitude arguments, we always either draw or do not draw the bool
