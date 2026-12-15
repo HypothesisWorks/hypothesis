@@ -298,7 +298,7 @@ def _gets_first_item(fn: Callable) -> bool:
     # Introspection for either `itemgetter(0)`, or `lambda x: x[0]`
     if isinstance(fn, FunctionType):
         s = get_pretty_function_description(fn)
-        return bool(re.fullmatch(s, r"lambda ([a-z]+): \1\[0\]"))
+        return bool(re.fullmatch(r"lambda ([a-z]+): \1\[0\]", s))
     return isinstance(fn, operator.itemgetter) and repr(fn) == "operator.itemgetter(0)"
 
 
