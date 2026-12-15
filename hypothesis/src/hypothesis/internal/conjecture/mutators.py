@@ -8,15 +8,25 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Edits to a test case which follow its structure."""
+"""Edits to a test case which follow its structure.
+
+Each function here takes the choices of a test case and its spans, and returns
+the choices of a similar test case, or None if it has nothing to edit. Because
+we only cut and paste at span boundaries, the choices after an edit usually keep
+their meaning. Labels are only a best guess as to whether two spans are
+equivalent, and an edit can violate a constraint, so the result is not certain
+to replay as written. It is a perfectly acceptable choice sequence to try.
+"""
 
 from random import Random
-from typing import TypeAlias
 
-from hypothesis.internal.conjecture.choice import ChoiceT
+from hypothesis.internal.conjecture.choice import (
+    ChoicesHolesT,
+    ChoicesT,
+    ChoiceT,
+    Hole,
+)
 from hypothesis.internal.conjecture.data import Spans
-
-ChoicesT: TypeAlias = tuple[ChoiceT, ...]
 
 
 def duplicate_span(choices: ChoicesT, spans: Spans, random: Random) -> ChoicesT | None:
@@ -121,3 +131,156 @@ def duplicate_span(choices: ChoicesT, spans: Spans, random: Random) -> ChoicesT 
             + replacement
             + choices[end2:]
         )
+
+
+def replace_span(
+    choices: ChoicesT,
+    spans: Spans,
+    donor_choices: ChoicesT,
+    donor_spans: Spans,
+    random: Random,
+) -> ChoicesT | None:
+    """Replace a span with one from another test case which has the same label."""
+    if len(spans) < 2:
+        return None
+    # the first span is the whole test case
+    target = spans[random.randrange(1, len(spans))]
+    donors = [span for span in donor_spans if span.label == target.label]
+    if not donors:
+        return None
+    donor = random.choice(donors)
+    return (
+        choices[: target.start]
+        + donor_choices[donor.start : donor.end]
+        + choices[target.end :]
+    )
+
+
+def _continues(choices: ChoicesT, spans: Spans, index: int) -> bool | None:
+    """The boolean which this span itself starts by drawing, if there is one."""
+    span = spans[index]
+    starts = [spans[child].start for child in spans.children[index]]
+    if span.start == span.end or span.start in starts:
+        return None
+    value = choices[span.start]
+    return value if isinstance(value, bool) else None
+
+
+def _sequences(choices: ChoicesT, spans: Spans) -> list[list[int]]:
+    """The spans of each sequence, such as the elements of a list or the steps
+    of a state machine.
+
+    We can't see what a span was for, so we look for the shape which those
+    have: sibling spans with the same label, none of them a strategy's draw,
+    where each starts by choosing whether there is another, and only the last
+    chooses that there isn't.
+    """
+    sequences = []
+    for children in spans.children:
+        run: list[int] = []
+        for child in [*children, None]:
+            if child is not None and (
+                not run or spans[child].label == spans[run[-1]].label
+            ):
+                run.append(child)
+                continue
+            flags = [_continues(choices, spans, span) for span in run]
+            if (
+                len(run) > 1
+                and spans.draws.isdisjoint(run)
+                and None not in flags
+                and flags[-1] is not flags[0]
+                and len(set(flags[:-1])) == 1
+            ):
+                sequences.append(run)
+            run = [] if child is None else [child]
+    return sequences
+
+
+def randomize_span(
+    choices: ChoicesT, spans: Spans, random: Random
+) -> ChoicesHolesT | None:
+    """Replace a strategy's draw with a hole, so that it is drawn afresh."""
+    # Other spans mark part of what a strategy does, and a different part would
+    # often need different choices after it, such as when one decides whether
+    # to continue a list or to retry a filter.
+    targets = []
+    for parent, children in enumerate(spans.children):
+        extent = (spans[parent].start, spans[parent].end)
+        targets += [
+            spans[child]
+            for child in children
+            if child in spans.draws
+            # redrawing the whole test case wouldn't be an edit
+            and 0 < spans[child].end - spans[child].start < len(choices)
+            # this would be the same as redrawing its parent
+            and not (
+                parent in spans.draws
+                and (spans[child].start, spans[child].end) == extent
+            )
+        ]
+    if not targets:
+        return None
+    target = random.choice(targets)
+    return (*choices[: target.start], Hole.for_span(target), *choices[target.end :])
+
+
+def _outermost_draws(spans: Spans, index: int) -> list[int]:
+    """The strategy draws within this span which aren't part of another."""
+    result = []
+    for child in spans.children[index]:
+        result += [child] if child in spans.draws else _outermost_draws(spans, child)
+    return result
+
+
+def _fresh_item(choices: ChoicesT, spans: Spans, item: int) -> ChoicesHolesT:
+    """Like this item, except that each strategy's draw within it is a hole.
+    That keeps what makes it an item, such as the choice to continue a list."""
+    result: list[ChoiceT | Hole] = []
+    at = spans[item].start
+    for child in _outermost_draws(spans, item):
+        span = spans[child]
+        if span.start < span.end:
+            result.extend(choices[at : span.start])
+            result.append(Hole.for_span(span))
+            at = span.end
+    return (*result, *choices[at : spans[item].end])
+
+
+def _some_items(
+    spans: Spans, items: list[int], random: Random, *, at_most: int
+) -> tuple[int, int]:
+    """The start and end of a few adjacent items. We favor short slices, which
+    are more likely to keep whatever the rest of the test case relies on."""
+    length = random.randint(1, random.randint(1, at_most))
+    first = random.randint(0, len(items) - length)
+    return spans[items[first]].start, spans[items[first + length - 1]].end
+
+
+def edit_sequence(
+    choices: ChoicesT, spans: Spans, random: Random
+) -> ChoicesHolesT | None:
+    """Delete or repeat some adjacent items of a sequence, insert an item to be
+    drawn afresh, or occasionally move some items."""
+    if not (sequences := _sequences(choices, spans)):
+        return None
+    # the last span only ends the sequence, so it stays where it is
+    items = random.choice(sequences)[:-1]
+    boundaries = [spans[items[0]].start] + [spans[item].end for item in items]
+    # Order matters less often than which items there are, so we rarely move.
+    if len(items) > 1 and random.random() < 0.1:
+        start, end = _some_items(spans, items, random, at_most=len(items) - 1)
+        to = random.choice([b for b in boundaries if not start <= b <= end])
+        if to < start:
+            return choices[:to] + choices[start:end] + choices[to:start] + choices[end:]
+        return choices[:start] + choices[end:to] + choices[start:end] + choices[to:]
+
+    edit = random.choice(("delete", "repeat", "insert"))
+    if edit == "insert":
+        to = random.choice(boundaries)
+        fresh = _fresh_item(choices, spans, random.choice(items))
+        return (*choices[:to], *fresh, *choices[to:])
+    start, end = _some_items(spans, items, random, at_most=len(items))
+    if edit == "delete":
+        return choices[:start] + choices[end:]
+    return choices[:end] + choices[start:]
