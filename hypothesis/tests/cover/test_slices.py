@@ -102,3 +102,31 @@ def test_size_is_equal_0():
     assert_all_examples(
         st.slices(0), lambda x: x.step != 0 and x.start is None and x.stop is None
     )
+
+
+@use_several_sizes
+def test_slices_are_only_empty_if_start_equals_stop(size):
+    def check(x):
+        start, stop, _ = x.indices(size)
+        return len(range(size)[x]) > 0 or start == stop
+
+    assert_all_examples(st.slices(size), check)
+
+
+@pytest.mark.parametrize("size", [2, 5, 10])
+def test_can_slice_forwards_from_a_nonzero_start_to_the_end(size):
+    find_any(
+        st.slices(size),
+        lambda x: x.start is not None
+        and x.stop is None
+        and (x.step or 1) > 0
+        and 0 < len(range(size)[x]) < size,
+    )
+
+
+@pytest.mark.parametrize("size", [2, 5, 10])
+def test_can_slice_backwards_from_the_end(size):
+    find_any(
+        st.slices(size),
+        lambda x: x.start is None and x.stop is not None and (x.step or 1) < 0,
+    )
