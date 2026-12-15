@@ -1042,9 +1042,12 @@ class StateForActualGivenExecution:
                 ):
                     if not is_final:
                         current_deadline = (current_deadline // 4) * 5
-                    if runtime >= current_deadline.total_seconds():
+                    # Rules and invariants are timed separately for observability,
+                    # but are part of the test for the purposes of the deadline.
+                    elapsed = runtime + in_stateful
+                    if elapsed >= current_deadline.total_seconds():
                         raise DeadlineExceeded(
-                            datetime.timedelta(seconds=runtime), self.settings.deadline
+                            datetime.timedelta(seconds=elapsed), self.settings.deadline
                         )
                 return result
 

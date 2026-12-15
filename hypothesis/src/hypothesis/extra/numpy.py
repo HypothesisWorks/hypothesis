@@ -288,8 +288,13 @@ class ArrayStrategy(st.SearchStrategy):
                 f"{result.dtype!r} - possible mismatch of time units in dtypes?"
             ) from err
 
+        stored = result[idx]
+        if self.dtype.kind in "fc" and not isinstance(val, np.generic):
+            # NumPy 2 casts a Python scalar to the dtype of the array scalar it
+            # is compared to, which would hide any loss of precision.
+            stored = stored.item()
         try:
-            elem_changed = self._check_elements and val != result[idx] and val == val
+            elem_changed = self._check_elements and val != stored and val == val
         except Exception as err:  # pragma: no cover
             # This branch only exists to help debug weird behaviour in Numpy,
             # such as the string problems we had a while back.

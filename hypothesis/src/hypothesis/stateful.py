@@ -19,12 +19,12 @@ execution to date.
 import collections
 import dataclasses
 import inspect
+import time
 import unittest
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from io import StringIO
-from time import perf_counter
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -193,7 +193,7 @@ def get_state_machine_test(
                     # See https://github.com/HypothesisWorks/hypothesis/issues/3618
                     must_stop = True
 
-                start_draw = perf_counter()
+                start_draw = time.perf_counter()
                 start_gc = gc_cumulative_time()
                 if cd.draw_boolean(p=2**-16, forced=must_stop):
                     break
@@ -215,7 +215,9 @@ def get_state_machine_test(
                 draw_label = f"generate:rule:{rule.function.__name__}"
                 cd.draw_times.setdefault(draw_label, 0.0)
                 in_gctime = gc_cumulative_time() - start_gc
-                cd.draw_times[draw_label] += perf_counter() - start_draw - in_gctime
+                cd.draw_times[draw_label] += (
+                    time.perf_counter() - start_draw - in_gctime
+                )
 
                 # Pretty-print the values this rule was called with *before* calling
                 # _add_results_to_targets, to avoid printing arguments which are also
@@ -239,11 +241,13 @@ def get_state_machine_test(
                             data[k] = [machine.names_to_values[item.name] for item in v]
 
                     label = f"execute:rule:{rule.function.__name__}"
-                    start = perf_counter()
+                    start = time.perf_counter()
                     start_gc = gc_cumulative_time()
                     result = rule.function(machine, **data)
                     in_gctime = gc_cumulative_time() - start_gc
-                    cd._stateful_run_times[label] += perf_counter() - start - in_gctime
+                    cd._stateful_run_times[label] += (
+                        time.perf_counter() - start - in_gctime
+                    )
 
                     if rule.targets:
                         if isinstance(result, MultipleResults):
@@ -528,9 +532,9 @@ class RuleBasedStateMachine(metaclass=StateMachineMeta):
                 or current_build_context().data.observability
             ):
                 output(f"state.{name}()")
-            start = perf_counter()
+            start = time.perf_counter()
             result = invar.function(self)
-            runtimes[f"execute:invariant:{name}"] += perf_counter() - start
+            runtimes[f"execute:invariant:{name}"] += time.perf_counter() - start
             if result is not None:
                 fail_health_check(
                     settings,

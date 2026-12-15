@@ -871,6 +871,22 @@ def test_choice_index_and_value_are_inverses(choice_type_and_constraints):
             float_constr(next_down(-0.0), next_up(0.0)),
             [next_down(-0.0), -0.0, 0.0, next_up(0.0)],
         ),
+        # the largest value of each size is where float error in the logarithm
+        # is most likely to give the wrong size.
+        (
+            "bytes",
+            {"min_size": 0, "max_size": 100},
+            [b"\xff" * n for n in range(20)],
+        ),
+        (
+            "string",
+            {
+                "min_size": 0,
+                "max_size": 100,
+                "intervals": IntervalSet.from_string("ab"),
+            },
+            ["b" * n for n in range(60)],
+        ),
     ],
 )
 def test_choice_index_and_value_are_inverses_explicit(

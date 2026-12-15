@@ -307,7 +307,7 @@ def _index_to_size(index: int, alphabet_size: int) -> int:
     # if this computation is close enough that it could have been affected by
     # floating point errors, use a much slower integer-only logarithm instead,
     # which is guaranteed to be precise.
-    if 0 < math.ceil(size) - size < 1e-7:
+    if abs(size - round(size)) < 1e-7:
         s = 0
         while total >= alphabet_size:
             total //= alphabet_size
