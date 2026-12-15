@@ -299,7 +299,9 @@ def regex_strategy(
         assert alphabet is not None
         base_padding_strategy: SearchStrategy = st.text(alphabet=alphabet)
         empty: SearchStrategy = st.just("")
-        newline: SearchStrategy = st.just("\n")
+        newline: SearchStrategy = (
+            st.nothing() if chars_not_in_alphabet(alphabet, "\n") else st.just("\n")
+        )
     else:
         base_padding_strategy = st.binary()
         empty = st.just(b"")

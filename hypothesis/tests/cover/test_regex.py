@@ -684,3 +684,9 @@ Failing test case: test(
 """
 
     assert "\n".join(err.value.__notes__).strip() == expected.strip()
+
+
+@pytest.mark.parametrize("pattern", ["a$", re.compile("^a", re.MULTILINE)])
+def test_padding_newlines_respect_alphabet(pattern):
+    assert_all_examples(st.from_regex(pattern, alphabet="a"), lambda s: "\n" not in s)
+    find_any(st.from_regex(pattern, alphabet="a\n"), lambda s: "\n" in s)
