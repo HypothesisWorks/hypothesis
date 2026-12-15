@@ -913,3 +913,10 @@ def test_directory_db_removes_empty_dirs(tmp_path):
     db.delete(b"k1", b"v2")
     assert not db._key_path(b"k1").exists()
     assert set(db.fetch(db._metakeys_name)) == set()
+
+
+@pytest.mark.parametrize(
+    "choices", [(b"abcdefgh", "hello"), (12345678901234567890,), ("a" * 50,)]
+)
+def test_choices_from_bytes_rejects_truncated_input(choices):
+    assert choices_from_bytes(choices_to_bytes(choices)[:-3]) is None

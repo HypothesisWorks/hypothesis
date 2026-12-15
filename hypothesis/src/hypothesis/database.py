@@ -1349,6 +1349,8 @@ def _choices_from_bytes(buffer: bytes, /) -> tuple[ChoiceT, ...]:
             parts.append(chunk.decode(errors="surrogatepass"))
     return tuple(parts)
 
+        if len(chunk) != size:
+            raise ValueError("truncated choice")
 
 def choices_from_bytes(buffer: bytes, /) -> tuple[ChoiceT, ...] | None:
     """
