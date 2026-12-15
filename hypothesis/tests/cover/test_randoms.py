@@ -520,3 +520,62 @@ def test_reseeding_does_not_replay_results_for_other_arguments(rnd):
     rnd.seed(0)
     assert 100 <= rnd.randint(100, 200) <= 200
     assert len(rnd.sample(range(10), 5)) == 5
+
+
+@given(st.randoms(use_true_random=False))
+def test_choices_never_returns_elements_with_zero_weight(rnd):
+    assert set(rnd.choices([1, 2, 3], weights=[1, 0, 2], k=20)) <= {1, 3}
+    assert set(rnd.choices([1, 2, 3], cum_weights=[1, 1, 2], k=20)) <= {1, 3}
+
+
+@given(st.randoms(use_true_random=False))
+def test_choices_with_different_weights_are_not_replayed(rnd):
+    rnd.seed(0)
+    assert rnd.choices([1, 2], weights=[1, 0], k=3) == [1, 1, 1]
+    rnd.seed(0)
+    assert rnd.choices([1, 2], weights=[0, 1], k=3) == [2, 2, 2]
+
+
+@pytest.mark.parametrize(
+    "kwargs, error",
+    [
+        ({"weights": [0, 0]}, ValueError),
+        ({"weights": [1]}, ValueError),
+        ({"weights": [1, 1], "cum_weights": [1, 2]}, TypeError),
+    ],
+)
+@given(rnd=st.randoms(use_true_random=False))
+def test_choices_validates_weights(rnd, kwargs, error):
+    with pytest.raises(error):
+        rnd.choices([1, 2], **kwargs)
+
+
+@given(st.randoms(use_true_random=False))
+def test_sample_respects_counts(rnd):
+    assert sorted(rnd.sample("ab", 3, counts=[2, 2])) in (list("aab"), list("abb"))
+    assert rnd.sample("abc", 3, counts=[0, 3, 0]) == list("bbb")
+    rnd.seed(0)
+    assert rnd.sample("ab", 2, counts=[2, 0]) == list("aa")
+    rnd.seed(0)
+    assert rnd.sample("ab", 2, counts=[0, 2]) == list("bb")
+
+
+@pytest.mark.parametrize("counts", [[0, 0], [1]])
+@given(rnd=st.randoms(use_true_random=False))
+def test_sample_validates_counts(rnd, counts):
+    with pytest.raises(ValueError):
+        rnd.sample("ab", 1, counts=counts)
+
+
+@given(st.randoms(use_true_random=False))
+def test_results_are_in_the_range_of_each_distribution(rnd):
+    assert 0 <= rnd.uniform(1.0, 0.0) <= 1
+    assert 0 <= rnd.triangular(1.0, 0.0) <= 1
+    assert rnd.gauss(5.0, 0.0) == 5.0
+    assert rnd.normalvariate(5.0, 0.0) == 5.0
+    assert rnd.lognormvariate(0.0, 0.0) == 1.0
+    assert 0 <= rnd.lognormvariate(0.0, 1.0) < math.inf
+    assert 1 <= rnd.paretovariate(2.0) < math.inf
+    assert 0 < rnd.paretovariate(-2.0) <= 1
+    assert 0 <= rnd.expovariate(1.0) < math.inf
+    assert -math.inf < rnd.expovariate(-1.0) <= 0

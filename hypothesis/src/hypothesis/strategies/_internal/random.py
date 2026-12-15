@@ -11,7 +11,9 @@
 import abc
 import inspect
 import math
+from bisect import bisect
 from dataclasses import dataclass, field
+from itertools import accumulate, pairwise
 from random import Random
 from typing import Any
 
@@ -21,7 +23,7 @@ from hypothesis.internal.conjecture.data import ConjectureData
 from hypothesis.internal.reflection import define_function_signature
 from hypothesis.reporting import report
 from hypothesis.strategies._internal.core import lists, permutations, sampled_from
-from hypothesis.strategies._internal.numbers import floats, integers
+from hypothesis.strategies._internal.numbers import floats
 from hypothesis.strategies._internal.strategies import SearchStrategy
 
 
@@ -175,6 +177,32 @@ def check_seed(a: object) -> None:
         )
 
 
+def weighted_indices(population, weights, cum_weights):
+    """The indices which choices() could return, i.e. those with a nonzero weight."""
+    if weights is None and cum_weights is None:
+        return range(len(population))
+    if weights is not None and cum_weights is not None:
+        raise TypeError("Cannot specify both weights and cumulative weights")
+    if cum_weights is None:
+        cum_weights = list(accumulate(weights))
+    if len(cum_weights) != len(population):
+        raise ValueError("The number of weights does not match the population")
+    if not cum_weights or cum_weights[-1] <= 0:
+        raise ValueError("Total of weights must be greater than zero")
+    return tuple(
+        i for i, (prev, w) in enumerate(pairwise([0, *cum_weights])) if w > prev
+    )
+
+
+def cumulative_counts(population, counts):
+    cum_counts = list(accumulate(counts))
+    if len(cum_counts) != len(population):
+        raise ValueError("The number of counts does not match the population")
+    if not cum_counts or cum_counts[-1] <= 0:
+        raise ValueError("Total of counts must be greater than zero")
+    return cum_counts
+
+
 def normalize_zero(f: float) -> float:
     if f == 0.0:
         return 0.0
@@ -217,13 +245,24 @@ class ArtificialRandom(HypothesisRandom):
 
     def _hypothesis_do_random(self, method, kwargs):
         if method == "choices":
-            key = (method, len(kwargs["population"]), kwargs.get("k"))
+            indices = weighted_indices(
+                kwargs["population"], kwargs["weights"], kwargs["cum_weights"]
+            )
+            key = (method, len(kwargs["population"]), tuple(indices), kwargs["k"])
         elif method == "choice":
             key = (method, len(kwargs["seq"]))
         elif method == "shuffle":
             key = (method, len(kwargs["x"]))
         elif method == "sample":
-            key = (method, len(kwargs["population"]), kwargs["k"])
+            cum_counts = None
+            if kwargs["counts"] is not None:
+                cum_counts = cumulative_counts(kwargs["population"], kwargs["counts"])
+            key = (
+                method,
+                len(kwargs["population"]),
+                None if cum_counts is None else tuple(cum_counts),
+                kwargs["k"],
+            )
         else:
             key = (method, *sorted(kwargs.items()))
 
@@ -249,14 +288,15 @@ class ArtificialRandom(HypothesisRandom):
         elif method == "uniform":
             a = normalize_zero(kwargs["a"])
             b = normalize_zero(kwargs["b"])
-            result = self.__data.draw(floats(a, b))
+            result = self.__data.draw(floats(min(a, b), max(a, b)))
         elif method in ("weibullvariate", "gammavariate"):
             result = self.__data.draw(floats(min_value=0.0, allow_infinity=False))
         elif method in ("gauss", "normalvariate"):
-            mu = kwargs["mu"]
-            result = mu + self.__data.draw(
-                floats(allow_nan=False, allow_infinity=False)
-            )
+            result = kwargs["mu"]
+            if kwargs["sigma"] != 0:
+                result += self.__data.draw(
+                    floats(allow_nan=False, allow_infinity=False)
+                )
         elif method == "vonmisesvariate":
             result = self.__data.draw(floats(0, 2 * math.pi))
         elif method == "randrange":
@@ -323,32 +363,28 @@ class ArtificialRandom(HypothesisRandom):
                 if len(population) == 0:
                     raise IndexError("Cannot choose from an empty sequence")
                 result = self.__data.draw(
-                    lists(
-                        integers(0, len(population) - 1),
-                        min_size=k,
-                        max_size=k,
-                    )
+                    lists(sampled_from(indices), min_size=k, max_size=k)
                 )
         elif method == "sample":
             k = kwargs["k"]
-            seq = kwargs["population"]
+            n = len(kwargs["population"]) if cum_counts is None else cum_counts[-1]
 
-            if k > len(seq) or k < 0:
-                raise ValueError(
-                    f"Sample size {k} not in expected range 0 <= k <= {len(seq)}"
-                )
+            if k > n or k < 0:
+                raise ValueError(f"Sample size {k} not in expected range 0 <= k <= {n}")
 
             if k == 0:
                 result = []
             else:
                 result = self.__data.draw(
                     lists(
-                        sampled_from(range(len(seq))),
+                        sampled_from(range(n)),
                         min_size=k,
                         max_size=k,
                         unique=True,
                     )
                 )
+                if cum_counts is not None:
+                    result = [bisect(cum_counts, i) for i in result]
 
         elif method == "getrandbits":
             n = kwargs["n"]
@@ -358,6 +394,7 @@ class ArtificialRandom(HypothesisRandom):
         elif method == "triangular":
             low = normalize_zero(kwargs["low"])
             high = normalize_zero(kwargs["high"])
+            low, high = min(low, high), max(low, high)
             mode = normalize_zero(kwargs["mode"])
             if mode is None:
                 result = self.__data.draw(floats(low, high))
@@ -365,8 +402,20 @@ class ArtificialRandom(HypothesisRandom):
                 result = self.__data.draw(floats(mode, high))
             else:
                 result = self.__data.draw(floats(low, mode))
-        elif method in ("paretovariate", "expovariate", "lognormvariate"):
-            result = self.__data.draw(floats(min_value=0.0))
+        elif method == "paretovariate":
+            if kwargs["alpha"] > 0:
+                result = self.__data.draw(floats(min_value=1.0, allow_infinity=False))
+            else:
+                result = self.__data.draw(floats(0.0, 1.0, exclude_min=True))
+        elif method == "expovariate":
+            result = self.__data.draw(floats(min_value=0.0, allow_infinity=False))
+            if kwargs["lambd"] < 0:
+                result = -result
+        elif method == "lognormvariate":
+            if kwargs["sigma"] == 0:
+                result = math.exp(kwargs["mu"])
+            else:
+                result = self.__data.draw(floats(min_value=0.0, allow_infinity=False))
         elif method == "shuffle":
             result = self.__data.draw(permutations(range(len(kwargs["x"]))))
         elif method == "randbytes":
