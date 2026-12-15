@@ -44,7 +44,7 @@ def make_float_clamper(
     from hypothesis.internal.conjecture.choice import choice_permitted
 
     assert sign_aware_lte(min_value, max_value)
-    range_size = min(max_value - min_value, float_info.max)
+    range_size = max_value - min_value
 
     def float_clamper(f: float) -> float:
         if choice_permitted(
@@ -57,21 +57,34 @@ def make_float_clamper(
             },
         ):
             return f
-        # Outside bounds; pick a new value, sampled from the allowed range,
-        # using the mantissa bits.
-        mant = float_to_int(abs(f)) & mantissa_mask
-        f = min_value + range_size * (mant / mantissa_mask)
+        if range_size < float_info.max:
+            # Outside bounds; pick a new value, sampled from the allowed range,
+            # using the mantissa bits.
+            mant = float_to_int(abs(f)) & mantissa_mask
+            f = min_value + range_size * (mant / mantissa_mask)
+        else:
+            # The range is too large to sample from linearly, which would give
+            # almost exclusively enormous or infinite values. Offset the bound
+            # nearest zero by the magnitude instead.
+            magnitude = 0.0 if math.isnan(f) else abs(f)
+            if math.isinf(min_value) and math.isinf(max_value):
+                f = clamp(min_value, 0.0, max_value)
+            elif abs(min_value) <= abs(max_value):
+                f = min_value + magnitude
+            else:
+                f = max_value - magnitude
+        f = clamp(min_value, f, max_value)
 
         # if we resampled into the space disallowed by smallest_nonzero_magnitude,
-        # default to smallest_nonzero_magnitude.
+        # use whichever of +-smallest_nonzero_magnitude is in bounds. If neither
+        # is, then the only permitted values are zeros.
         if 0 < abs(f) < smallest_nonzero_magnitude:
-            f = smallest_nonzero_magnitude
-            # we must have either -smallest_nonzero_magnitude <= min_value or
-            # smallest_nonzero_magnitude >= max_value, or no values would be
-            # possible. If smallest_nonzero_magnitude is not valid (because it's
-            # larger than max_value), then -smallest_nonzero_magnitude must be valid.
-            if smallest_nonzero_magnitude > max_value:
-                f *= -1
+            if smallest_nonzero_magnitude <= max_value:
+                f = smallest_nonzero_magnitude
+            elif -smallest_nonzero_magnitude >= min_value:
+                f = -smallest_nonzero_magnitude
+            else:
+                f = 0.0
 
         # Re-enforce the bounds (just in case of floating point arithmetic error)
         return clamp(min_value, f, max_value)
