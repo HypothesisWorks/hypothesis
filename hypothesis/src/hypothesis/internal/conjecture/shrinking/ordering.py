@@ -70,7 +70,11 @@ class Ordering(Shrinker):
         fixed and the elements around it are sorted..
         """
         for i in range(1, len(self.current) - 1):
-            if self.current[i - 1] <= self.current[i] <= self.current[i + 1]:
+            if (
+                self.key(self.current[i - 1])
+                <= self.key(self.current[i])
+                <= self.key(self.current[i + 1])
+            ):
                 # The `continue` line is optimised out of the bytecode on
                 # CPython >= 3.7 (https://bugs.python.org/issue2506) and on
                 # PyPy, and so coverage cannot tell that it has been taken.
@@ -81,7 +85,9 @@ class Ordering(Shrinker):
                     return False
                 assert a <= i < b
                 split = i - a
-                values = sorted(self.current[a:i] + self.current[i + 1 : b])
+                values = sorted(
+                    self.current[a:i] + self.current[i + 1 : b], key=self.key
+                )
                 return self.consider(
                     list(self.current[:a])
                     + values[:split]
