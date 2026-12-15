@@ -1027,3 +1027,25 @@ def test_filter_by_split_excludes_whitespace_only_strings(base, method):
 )
 def test_filter_by_isascii_allows_empty_string(base, method):
     find_any(base.filter(method), lambda x: not x)
+
+
+def is_negative_zero(x):
+    return x == 0 and math.copysign(1, x) < 0
+
+
+def is_positive_zero(x):
+    return x == 0 and math.copysign(1, x) > 0
+
+
+def test_float_filter_rewriting_respects_sign_of_zero_bounds():
+    s = st.floats(min_value=0.0).filter(lambda x: -0.0 <= x <= 1)
+    assert_all_examples(s, lambda x: not is_negative_zero(x))
+    s = st.floats(max_value=-0.0).filter(lambda x: -1 <= x <= 0.0)
+    assert_all_examples(s, lambda x: not is_positive_zero(x))
+
+
+def test_float_filter_rewriting_treats_zeros_as_equal():
+    find_any(st.floats().filter(lambda x: x >= 0), is_negative_zero)
+    find_any(st.floats().filter(lambda x: x <= -0.0), is_positive_zero)
+    assert_all_examples(st.floats().filter(lambda x: x > -0.0), lambda x: x != 0)
+    assert_all_examples(st.floats().filter(lambda x: x < 0.0), lambda x: x != 0)

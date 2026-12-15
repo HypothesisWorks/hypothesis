@@ -245,8 +245,12 @@ class FloatStrategy(SearchStrategy[float]):
         constraints, pred = get_float_predicate_bounds(condition)
         if not constraints:
             return super().filter(pred)
-        min_bound = max(constraints.get("min_value", -math.inf), self.min_value)
-        max_bound = min(constraints.get("max_value", math.inf), self.max_value)
+        min_bound = constraints.get("min_value", -math.inf)
+        if sign_aware_lte(min_bound, self.min_value):
+            min_bound = self.min_value
+        max_bound = constraints.get("max_value", math.inf)
+        if sign_aware_lte(self.max_value, max_bound):
+            max_bound = self.max_value
 
         # Adjustments for allow_subnormal=False, if any need to be made
         if -self.smallest_nonzero_magnitude < min_bound < 0:
@@ -258,7 +262,7 @@ class FloatStrategy(SearchStrategy[float]):
         elif 0 < max_bound < self.smallest_nonzero_magnitude:
             max_bound = 0.0
 
-        if min_bound > max_bound:
+        if not sign_aware_lte(min_bound, max_bound):
             return nothing()
         if (
             min_bound > self.min_value

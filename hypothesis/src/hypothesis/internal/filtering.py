@@ -339,7 +339,11 @@ def get_float_predicate_bounds(predicate: Predicate) -> ConstructivePredicate:
             min_value == constraints["min_value"]
             and constraints.get("exclude_min", False)
         ):
-            constraints["min_value"] = next_up(constraints["min_value"])
+            constraints["min_value"] = next_up(
+                abs(constraints["min_value"])
+                if constraints["min_value"] == 0
+                else constraints["min_value"]
+            )
 
     if "max_value" in constraints:
         max_value = constraints["max_value"]
@@ -348,7 +352,18 @@ def get_float_predicate_bounds(predicate: Predicate) -> ConstructivePredicate:
             max_value == constraints["max_value"]
             and constraints.get("exclude_max", False)
         ):
-            constraints["max_value"] = next_down(constraints["max_value"])
+            constraints["max_value"] = next_down(
+                -abs(constraints["max_value"])
+                if constraints["max_value"] == 0
+                else constraints["max_value"]
+            )
+
+    # Comparisons treat the two zeros as equal, but our bounds are sign-aware,
+    # so an inclusive bound of zero has to include both.
+    if constraints.get("min_value") == 0:
+        constraints["min_value"] = -0.0
+    if constraints.get("max_value") == 0:
+        constraints["max_value"] = 0.0
 
     constraints = {
         k: v for k, v in constraints.items() if k in {"min_value", "max_value"}
