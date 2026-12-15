@@ -82,10 +82,12 @@ class ObservationMetadata:
     os_getpid: int
     imported_at: float
     data_status: "Status"
+    # of a failure: the lines which were always and only run by failing test cases
+    explanation: str | None = None
 
     @classmethod
     def from_hypothesis(
-        cls, metadata: HypothesisObservationMetadata
+        cls, metadata: HypothesisObservationMetadata, explanation: str | None = None
     ) -> "ObservationMetadata":
         return cls(
             traceback=metadata.traceback,
@@ -96,6 +98,7 @@ class ObservationMetadata:
             os_getpid=metadata.os_getpid,
             imported_at=metadata.imported_at,
             data_status=metadata.data_status,
+            explanation=explanation,
         )
 
 
@@ -120,7 +123,10 @@ class Observation:
 
     @classmethod
     def from_hypothesis(
-        cls, observation: TestCaseObservation, stability: Stability | None = None
+        cls,
+        observation: TestCaseObservation,
+        stability: Stability | None = None,
+        explanation: str | None = None,
     ) -> "Observation":
         return cls(
             type=observation.type,
@@ -131,7 +137,9 @@ class Observation:
             how_generated=observation.how_generated,
             features=convert_to_fuzzjson(observation.features),
             timing=observation.timing,
-            metadata=ObservationMetadata.from_hypothesis(observation.metadata),
+            metadata=ObservationMetadata.from_hypothesis(
+                observation.metadata, explanation
+            ),
             property=observation.property,
             run_start=observation.run_start,
             stability=stability,

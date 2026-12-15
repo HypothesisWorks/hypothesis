@@ -13,6 +13,7 @@ import contextlib
 import inspect
 import json
 import math
+import sys
 import textwrap
 import threading
 import warnings
@@ -41,15 +42,15 @@ from hypothesis import (
 )
 from hypothesis.database import InMemoryExampleDatabase
 from hypothesis.errors import InvalidArgument, StopTest, Unsatisfiable
-from hypothesis.internal.compat import PYPY
+from hypothesis.internal.branches import Tracer
 from hypothesis.internal.conjecture.choice import ChoiceNode, choices_key
 from hypothesis.internal.conjecture.data import ConjectureData, Span
-from hypothesis.internal.coverage import IN_COVERAGE_TESTS
 from hypothesis.internal.escalation import InterestingOrigin
 from hypothesis.internal.floats import SIGNALING_NAN, float_to_int, int_to_float
 from hypothesis.internal.intervalsets import IntervalSet
 from hypothesis.internal.observability import (
     TESTCASE_CALLBACKS,
+    Coverage,
     InfoObservation,
     ObservabilityConfig,
     TestCaseObservation,
@@ -85,6 +86,10 @@ from tests.common.utils import (
     xfail_on_crosshair,
 )
 from tests.conjecture.common import choices, integer_constr, nodes
+
+needs_tracer = pytest.mark.skipif(
+    not Tracer.can_trace(), reason="PyPy, or coverage has sys.settrace before 3.12"
+)
 
 
 @seed("deterministic so we don't miss some combination of features")
@@ -145,9 +150,7 @@ def test_capture_unnamed_arguments():
         ], test_case
 
 
-@pytest.mark.skipif(
-    PYPY or IN_COVERAGE_TESTS, reason="coverage requires sys.settrace pre-3.12"
-)
+@needs_tracer
 def test_failure_includes_explain_phase_comments():
     @given(st.integers(), st.integers())
     @settings(database=None)
@@ -437,9 +440,7 @@ def test_last_rejected_filter_location_fallbacks():
         assert gave_up.metadata.status_reason_location == expected
 
 
-@pytest.mark.skipif(
-    PYPY or IN_COVERAGE_TESTS, reason="coverage requires sys.settrace pre-3.12"
-)
+@needs_tracer
 def test_minimal_failing_observation():
     @given(st.integers(), st.integers())
     @settings(database=None)
@@ -478,9 +479,58 @@ def test_minimal_failing_observation():
     assert observation.arguments == {"x": 1, "y": 0}
 
 
-@pytest.mark.skipif(
-    PYPY or IN_COVERAGE_TESTS, reason="coverage requires sys.settrace pre-3.12"
-)
+@needs_tracer
+def test_every_test_case_reports_the_lines_it_ran():
+    lines = {}
+
+    # bounded, because observations report very large integers as floats
+    @given(st.integers(-1000, 1000))
+    @settings(database=None, max_examples=20)
+    def test(n):
+        for _ in range(3):
+            if n % 2:
+                lines[1] = sys._getframe().f_lineno
+            else:
+                lines[0] = sys._getframe().f_lineno
+
+    with capture_observations() as observations:
+        test()
+
+    testcases = [tc for tc in observations if tc.type == "test_case"]
+    assert len(testcases) == 20
+    assert {tc.arguments["n"] % 2 for tc in testcases} == {0, 1}
+    for tc in testcases:
+        odd = tc.arguments["n"] % 2
+        assert lines[odd] in tc.coverage[__file__]
+        assert lines[1 - odd] not in tc.coverage[__file__]
+
+
+@needs_tracer
+def test_explains_a_failure_while_reporting_lines():
+    failing_line = None
+
+    @given(st.integers())
+    @settings(database=None)
+    def test(n):
+        nonlocal failing_line
+        if n > 100:
+            failing_line = sys._getframe().f_lineno
+            raise AssertionError
+
+    with capture_observations() as observations, pytest.raises(AssertionError) as err:
+        test()
+
+    assert f"{__file__}:{failing_line}" in "\n".join(err.value.__notes__)
+    failed = [
+        tc
+        for tc in observations
+        if tc.type == "test_case" and tc.status == "failed" and tc.coverage
+    ]
+    assert failed
+    assert all(failing_line in tc.coverage[__file__] for tc in failed)
+
+
+@needs_tracer
 def test_all_failing_observations_have_reproduction_decorator():
     @given(st.integers())
     def test_fails(x):
@@ -849,6 +899,8 @@ def test_observability_config_union():
     a = ObservabilityConfig(coverage=False, choices=True, callbacks=(f,))
     b = ObservabilityConfig(coverage=True, choices=False, callbacks=(f, g))
     union = ObservabilityConfig(coverage=True, choices=True, callbacks=(f, g))
+    both = ObservabilityConfig(coverage=Coverage.BRANCHES) | ObservabilityConfig()
+    assert both.coverage == Coverage.LINES | Coverage.BRANCHES
 
     assert a | None == a
     assert None | a == a

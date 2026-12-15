@@ -27,7 +27,6 @@ from hypothesis import settings
 from hypothesis.control import current_build_context
 from hypothesis.database import BackgroundWriteDatabase
 from hypothesis.extra.hypofuzz.corpus import Behavior, Choices, Corpus
-from hypothesis.extra.hypofuzz.coverage import Branch, CoverageCollector
 from hypothesis.extra.hypofuzz.database import (
     ChoicesT,
     DatabaseEvent,
@@ -43,6 +42,7 @@ from hypothesis.extra.hypofuzz.database import (
 )
 from hypothesis.extra.hypofuzz.detection import in_hypofuzz_run
 from hypothesis.extra.hypofuzz.utils import lerp, process_uuid
+from hypothesis.internal.branches import TOOL_ID, Branch, Tracer
 from hypothesis.internal.conjecture.choice import (
     ChoiceConstraintsT,
     ChoicesHolesT,
@@ -58,6 +58,7 @@ from hypothesis.internal.conjecture.providers import (
 from hypothesis.internal.escalation import current_pytest_item
 from hypothesis.internal.intervalsets import IntervalSet
 from hypothesis.internal.observability import (
+    Coverage,
     InfoObservation,
     ObservabilityConfig,
     TestCaseObservation,
@@ -164,12 +165,9 @@ class HypofuzzProvider(PrimitiveProvider):
         self,
         conjecturedata: ConjectureData | None,
         /,
-        # allow test-time override of the coverage collector.
-        collector: CoverageCollector | None = None,
         database_key: bytes | None = None,
     ) -> None:
         super().__init__(conjecturedata)
-        self.collector = collector
 
         # These two attributes are incremented for every input executed,
         # regardless of origin. This tracks the *total* effort expended by this
@@ -250,6 +248,15 @@ class HypofuzzProvider(PrimitiveProvider):
                 "also pass @settings(database=InMemoryExampleDatabase()), which "
                 "will silence this error (but not persist discovered behaviors "
                 "across runs)."
+            )
+        if not Tracer.can_trace():
+            self._errored_in_startup = True
+            raise RuntimeError(
+                '@settings(backend="hypofuzz") cannot collect the branch coverage '
+                "which tells it when an input does something new. This happens "
+                "if another tool is using sys.monitoring tool id "
+                f"{TOOL_ID}, and before Python 3.12 on PyPy, or if a debugger or "
+                "coverage tool is using sys.settrace."
             )
         if in_hypofuzz_run():
             # we wouldn't have collected this test otherwise
@@ -394,18 +401,12 @@ class HypofuzzProvider(PrimitiveProvider):
 
     @contextmanager
     def per_test_case_context_manager(self) -> Generator[None, None, None]:
-        # note that this only collects coverage during test execution, not
-        # prep_args_kwargs_from_strategies. If we want to collect coverage during
-        # input generation, we'll need a separate hypothesis-side hook.
+        # Hypothesis collects the branches for us, because we ask for them in
+        # self.observability, and we read them from the observation in
+        # after_test_case. That is called by _on_observation, since we want to
+        # wait until we know a few things about how the execution went.
         self.before_test_case()
-        try:
-            with self.collector or CoverageCollector() as collector:
-                yield
-        finally:
-            assert self._state is not None
-            self._state.branches = frozenset(collector.branches)
-            # after_test_case is called by _on_observation, since we want to wait
-            # until we know a few things about how the execution went
+        yield
 
     def _test_case_choices(
         self,
@@ -509,9 +510,11 @@ class HypofuzzProvider(PrimitiveProvider):
 
     @property
     def observability(self) -> ObservabilityConfig:
-        # we need the choice sequence, and collect coverage ourselves.
+        # we need the choice sequence, and the branches which each test case covers.
         return ObservabilityConfig(
-            coverage=False, choices=True, callbacks=(self._on_observation,)
+            coverage=Coverage.BRANCHES,
+            choices=True,
+            callbacks=(self._on_observation,),
         )
 
     def _on_observation(
@@ -609,6 +612,7 @@ class HypofuzzProvider(PrimitiveProvider):
             return
 
         assert self._state is not None
+        self._state.branches = observation.metadata.coverage_branches
         assert self._state.branches is not None
         assert self.corpus is not None
         assert self.database_key is not None

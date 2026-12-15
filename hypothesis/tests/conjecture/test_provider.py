@@ -43,6 +43,7 @@ from hypothesis.errors import (
     InvalidArgument,
     Unsatisfiable,
 )
+from hypothesis.internal.branches import Tracer
 from hypothesis.internal.compat import WINDOWS, int_to_bytes
 from hypothesis.internal.conjecture.data import ConjectureData, PrimitiveProvider
 from hypothesis.internal.conjecture.engine import ConjectureRunner
@@ -706,6 +707,8 @@ def test_can_generate_from_all_available_providers(backend, strategy):
     if backend == "hypofuzz":
         # its dependencies are only installed by the hypothesis[fuzz] extra
         pytest.importorskip("hypothesis.extra.hypofuzz.provider")
+        if not Tracer.can_trace():
+            pytest.skip("HypoFuzz needs to collect coverage")
 
     # note: database=InMemoryExampleDatabase() is for compatibility with HypoFuzz
     # here.
@@ -1210,14 +1213,14 @@ def test_hypofuzz_backend_without_its_dependencies_suggests_the_extra(monkeypatc
     for name in list(sys.modules):
         if name.startswith("hypothesis.extra.hypofuzz."):
             monkeypatch.delitem(sys.modules, name)
-    monkeypatch.setitem(sys.modules, "pytest", None)
+    monkeypatch.setitem(sys.modules, "sortedcontainers", None)
 
     @given(st.integers())
     @settings(backend="hypofuzz", database=InMemoryExampleDatabase())
     def f(n):
         pass
 
-    with pytest.raises(ModuleNotFoundError, match="pytest") as err:
+    with pytest.raises(ModuleNotFoundError, match="sortedcontainers") as err:
         f()
     assert "pip install --upgrade 'hypothesis[fuzz]'" in "".join(err.value.__notes__)
 

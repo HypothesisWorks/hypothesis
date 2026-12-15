@@ -24,7 +24,7 @@ import traceback
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext, redirect_stdout
-from functools import cache
+from functools import cache, partial
 from multiprocessing import Manager, Process
 from pathlib import Path
 from random import Random
@@ -49,9 +49,6 @@ from hypothesis.errors import StopTest
 from hypothesis.extra.hypofuzz import detection
 from hypothesis.extra.hypofuzz.bayes import behaviors_per_second, softmax
 from hypothesis.extra.hypofuzz.collection import collect_tests
-from hypothesis.extra.hypofuzz.corpus import (
-    get_shrinker,
-)
 from hypothesis.extra.hypofuzz.database import (
     ChoicesT,
     DatabaseEvent,
@@ -67,12 +64,15 @@ from hypothesis.extra.hypofuzz.database import (
 )
 from hypothesis.extra.hypofuzz.provider import HypofuzzProvider
 from hypothesis.extra.hypofuzz.utils import process_uuid
+from hypothesis.internal.branches import Tracer
 from hypothesis.internal.conjecture.data import (
     ConjectureData,
+    ConjectureResult,
     Status,
     _Overrun,
 )
-from hypothesis.internal.conjecture.engine import RunIsComplete
+from hypothesis.internal.conjecture.engine import ConjectureRunner, RunIsComplete
+from hypothesis.internal.conjecture.shrinker import Shrinker, sort_key
 from hypothesis.internal.escalation import InterestingOrigin, current_pytest_item
 from hypothesis.internal.observability import (
     InfoObservation,
@@ -84,6 +84,7 @@ from hypothesis.internal.reflection import (
     get_pretty_function_description,
     get_signature,
 )
+from hypothesis.internal.scrutineer import explanatory_lines
 
 # 1 hour
 SHRINK_TIMEOUT = 60 * 60
@@ -93,11 +94,10 @@ class HitShrinkTimeoutError(Exception):
     pass
 
 
-class HypofuzzStateForActualGivenExecution(StateForActualGivenExecution):
-    def _should_trace(self) -> bool:
-        # we're handling our own coverage collection, both for observability and
-        # for failing examples (explain phase).
-        return False
+def _failed_with(
+    origin: InterestingOrigin, data: ConjectureData | ConjectureResult
+) -> bool:
+    return data.status is Status.INTERESTING and data.interesting_origin == origin
 
 
 class FailedFatally(Exception):
@@ -167,7 +167,7 @@ class FuzzTarget:
             )
 
         self.random = Random()
-        self.state: HypofuzzStateForActualGivenExecution | None = None
+        self.state: StateForActualGivenExecution | None = None
         self.provider = HypofuzzProvider(None, database_key=database_key)
         self.stop_shrinking_at = math.inf
         self.failed_fatally = False
@@ -233,7 +233,7 @@ class FuzzTarget:
 
     def _new_state(
         self, *, extra_kwargs: dict[str, Any] | None = None
-    ) -> HypofuzzStateForActualGivenExecution:
+    ) -> StateForActualGivenExecution:
         arguments: list[Any] = []
 
         if (
@@ -260,7 +260,7 @@ class FuzzTarget:
         except Exception as e:
             self._fail_fatally(e)
 
-        return HypofuzzStateForActualGivenExecution(
+        return StateForActualGivenExecution(
             stuff,
             self.test_fn,
             settings(
@@ -393,66 +393,80 @@ class FuzzTarget:
 
         if result.status is Status.INTERESTING:
             assert not isinstance(result, _Overrun)
-            assert result.interesting_origin is not None
-            # Shrink to our minimal failing example, since we'll stop after this.
+            self._shrink_failures(result)
 
-            # _start_phase here is a horrible horrible hack, reporting and phase
-            # logic needs to be extracted / unified somehow
-            self.provider._start_phase(Phase.SHRINK)
-            shrinker = get_shrinker(
-                # the shrinker creates its own data without our provider, so
-                # these executions are not observed.
-                self._execute_once,
-                initial=result,
-                predicate=lambda d: d.status is Status.INTERESTING,
-                random=self.random,
-                explain=True,
-            )
-            self.stop_shrinking_at = self.provider.elapsed_time + SHRINK_TIMEOUT
-            with contextlib.suppress(HitShrinkTimeoutError, RunIsComplete):
-                shrinker.shrink()
-            self.stop_shrinking_at = math.inf
+    def _shrink_failures(self, found: ConjectureResult) -> None:
+        """Shrink each distinct failure, including any we find along the way,
+        and save an explained observation of each, since we'll stop after this."""
+        assert self.state is not None
+        assert found.interesting_origin is not None
+        # _start_phase here is a horrible horrible hack, reporting and phase
+        # logic needs to be extracted / unified somehow
+        self.provider._start_phase(Phase.SHRINK)
+        # The runner creates its own data without our provider, so these
+        # executions are not observed. Nor do we give it our database: we write
+        # failures there ourselves.
+        runner = ConjectureRunner(
+            self._execute_once, random=self.random, settings=settings(deadline=None)
+        )
+        shrinkers: dict[InterestingOrigin, Shrinker] = {}
+        self.stop_shrinking_at = self.provider.elapsed_time + SHRINK_TIMEOUT
+        with contextlib.suppress(HitShrinkTimeoutError, RunIsComplete):
+            # so that the runner knows about this failure, if it isn't flaky
+            runner.cached_test_function(found.choices)
+            while todo := runner.interesting_test_cases.keys() - shrinkers.keys():
+                origin = min(
+                    todo, key=lambda o: sort_key(runner.interesting_test_cases[o].nodes)
+                )
+                shrinkers[origin] = runner.new_shrinker(
+                    runner.interesting_test_cases[origin],
+                    partial(_failed_with, origin),
+                )
+                shrinkers[origin].shrink()
+        self.stop_shrinking_at = math.inf
 
-            data = ConjectureData.for_choices(shrinker.shrink_target.choices)
-            # make sure to carry over explain-phase comments
-            data.span_comments = shrinker.shrink_target.span_comments
-
-            self.provider._start_phase(Phase.FAILED)
-            observation = None
-
-            def on_observation(
-                passed_observation: TestCaseObservation | InfoObservation,
-            ) -> None:
-                assert passed_observation.type == "test_case"
-                assert passed_observation.property == self.nodeid
-                nonlocal observation
-                observation = passed_observation
-
-            # re-execute the final shrunk failing example under observability,
-            # so we get the shrunk observation to save
+        self.provider._start_phase(Phase.FAILED)
+        # If we were out of time before we began, we still have what we found.
+        failures = runner.interesting_test_cases or {found.interesting_origin: found}
+        for origin, target in failures.items():
+            # Run each failure again, for an observation to save, and for the
+            # order in which it runs its lines, which the explanation needs.
+            if origin in shrinkers:  # unless we ran out of time first
+                target = shrinkers[origin].shrink_target
+            data = ConjectureData.for_choices(target.choices)
+            data.span_comments = target.span_comments
+            observations: list[TestCaseObservation | InfoObservation] = []
+            # We collect lines from this ourselves, so it needn't trace anything.
             data.observability = dataclasses.replace(
-                self.provider.observability, callbacks=(on_observation,)
+                self.provider.observability,
+                coverage=False,
+                callbacks=(observations.append,),
             )
-            self._execute_once(data)
-            self.save_report()
-            if data.status is not Status.INTERESTING:
-                # The test is flaky. Keep the unshrunk failure, which has a traceback.
-                return
-
-            # move this failure from the unshrunk to the shrunk key. It was
-            # saved as unshrunk under the choices which first failed. We save
-            # before deleting, so that the failure is never missing if we are
-            # stopped part way or the dashboard reads in between.
-            assert observation is not None
+            with Tracer(lines=True, all_files=True) as tracer:
+                self._execute_once(data)
+            if data.interesting_origin != origin:
+                # The test is flaky. If this was the failure we found first, we
+                # keep that unshrunk, since it has a traceback.
+                continue
+            explanation = explanatory_lines(
+                self.state.explain_traces, origin, tracer.lines, self.state.settings
+            )
+            # We save before deleting, so that the failure is never missing if
+            # we are stopped part way or the dashboard reads in between.
+            observation = observations[-1]
+            assert isinstance(observation, TestCaseObservation)
             self.database.failures(state=FailureState.SHRUNK).save(
                 self.database_key,
                 data.choices,
-                Observation.from_hypothesis(observation),
+                Observation.from_hypothesis(
+                    observation, explanation="\n".join(explanation) or None
+                ),
             )
-            self.database.failures(state=FailureState.UNSHRUNK).delete(
-                self.database_key,
-                result.choices,
-            )
+            if origin == found.interesting_origin:
+                self.database.failures(state=FailureState.UNSHRUNK).delete(
+                    self.database_key, found.choices
+                )
+        self.save_report()
 
     def _execute_once(self, data: ConjectureData) -> None:
         # Who observes this test case is up to data.observability. Data from

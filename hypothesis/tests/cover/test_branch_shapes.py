@@ -12,7 +12,8 @@ import sys
 
 import pytest
 
-from hypothesis.extra.hypofuzz.coverage import CoverageCollector
+from hypothesis.internal.branches import HAS_MONITORING, Tracer
+from hypothesis.internal.compat import PYPY
 
 # ruff: noqa: PLW0120, E701
 
@@ -25,7 +26,7 @@ noop = None
 #  ((source_line, source_column), (destination_line, destination_column))
 
 pytestmark = pytest.mark.skipif(
-    sys.version_info < (3, 12), reason="sys.monitoring new in 3.12"
+    not HAS_MONITORING or PYPY, reason="these are the branches of CPython's bytecode"
 )
 
 
@@ -41,7 +42,7 @@ class Collector:
     def __init__(self, f):
         self.offset = f.__code__.co_firstlineno
         self.filename = f.__code__.co_filename
-        self.context = CoverageCollector()
+        self.context = Tracer(branches=True)
 
     @property
     def branches(self) -> set[tuple[tuple[int, int], tuple[int, int]]]:
@@ -358,3 +359,29 @@ def test_and():
     with Collector(f) as collector:
         f(True)
     assert collector.branches == {((1, 12), (1, 12))}
+
+
+def test_hot_branches_are_collected_again_in_each_test_case():
+    # From Python 3.14, the tracer stops listening to a branch once it has been
+    # taken twice in a test case, and has to start again for the next one.
+    def f(n):
+        total = 0
+        for i in range(n):
+            if i % 2:
+                total += 1
+            else:
+                total -= 1
+        return total
+
+    seen = []
+    for _ in range(3):
+        with Collector(f) as collector:
+            f(100)
+        seen.append(collector.branches)
+    assert len(seen[0]) >= 4
+    assert seen[0] == seen[1] == seen[2]
+
+    # and a branch which is first taken in a later test case is still seen
+    with Collector(f) as collector:
+        f(0)
+    assert collector.branches < seen[0]

@@ -28,6 +28,7 @@ from hypothesis.extra.hypofuzz.database import (
 class DashboardObservationMetadata(TypedDict):
     traceback: str | None
     reproduction_decorator: str | None
+    explanation: str | None
 
 
 class DashboardObservation(TypedDict):
@@ -189,6 +190,7 @@ def dashboard_observation(observation: Observation) -> DashboardObservation:
         "metadata": {
             "traceback": observation.metadata.traceback,
             "reproduction_decorator": observation.metadata.reproduction_decorator,
+            "explanation": observation.metadata.explanation,
         },
         "property": observation.property,
         "run_start": observation.run_start,

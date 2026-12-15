@@ -736,9 +736,10 @@ class Shrinker:
             # Run our experiments
             n_same_failures = 0
             note = "or any other generated value"
-            # TODO: is 100 same-failures out of 500 attempts a good heuristic?
-            for n_attempt in range(500 + len(candidates)):  # pragma: no branch
-                # no-branch here because we don't coverage-test the abort-at-500 logic.
+            # If this part fails every time we redraw it, then with 99% confidence
+            # fewer than one in eleven of the values we'd generate for it pass.
+            for n_attempt in range(250 + len(candidates)):  # pragma: no branch
+                # no-branch here because we don't coverage-test the abort-at-250 logic.
 
                 if n_attempt - 10 - len(candidates) > n_same_failures * 5:
                     # stop early if we're seeing mostly invalid test cases
@@ -774,7 +775,7 @@ class Shrinker:
                     break  # pragma: no cover
                 if self.__predicate(result):  # pragma: no branch
                     n_same_failures += 1
-                    if n_same_failures >= 100:
+                    if n_same_failures >= 50:
                         self.shrink_target.span_comments[span_index] = note
                         break
 
@@ -789,8 +790,8 @@ class Shrinker:
             for k, v in chunks.items()
             if k in self.shrink_target.span_comments
         )
-        for _ in range(500):  # pragma: no branch
-            # no-branch here because we don't coverage-test the abort-at-500 logic.
+        for _ in range(250):  # pragma: no branch
+            # no-branch here because we don't coverage-test the abort-at-250 logic.
             new_choices: list[ChoiceT] = []
             prev_end = 0
             for (start, end), ls in chunks_by_start_index:
@@ -811,7 +812,7 @@ class Shrinker:
                 break  # Test passed, this param can't vary freely.
             if self.__predicate(result):  # pragma: no branch
                 n_same_failures_together += 1
-                if n_same_failures_together >= 100:
+                if n_same_failures_together >= 50:
                     self.shrink_target.span_comments[None] = (
                         "The test always failed when commented parts were varied together."
                     )

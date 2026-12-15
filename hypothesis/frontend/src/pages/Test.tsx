@@ -71,6 +71,14 @@ function FailureCard({ failure }: { failure: Failure }) {
             {failure.observation.metadata.get("traceback")}
           </code>
         </pre>
+        {failure.observation.metadata.get("explanation") && (
+          <>
+            <div className="failure__item__subtitle">Explanation</div>
+            <pre>
+              <code>{failure.observation.metadata.get("explanation")}</code>
+            </pre>
+          </>
+        )}
         <div className="failure__item__subtitle">Reproduction</div>
         <pre>
           <code className="language-python">

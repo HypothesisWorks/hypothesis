@@ -25,7 +25,6 @@ from hypothesis.database import (
     DirectoryBasedExampleDatabase,
     InMemoryExampleDatabase,
 )
-from hypothesis.extra.hypofuzz import coverage
 from hypothesis.extra.hypofuzz.database import (
     DatabaseEvent,
     DatabaseEventKey,
@@ -87,11 +86,6 @@ def test_replays_sequences_with_forced_choices(test):
     for _ in range(20):
         choices = run(target)
         assert run(target, choices) == choices
-
-
-def test_traces_packages_installed_outside_a_virtualenv():
-    assert coverage.should_trace(str(coverage.stdlib_path / "site-packages" / "a.py"))
-    assert not coverage.should_trace(os.__file__)
 
 
 def run_hub(tmp_path, body, *, seconds):
@@ -220,21 +214,6 @@ def test_retries_in_recursive_strategies_are_not_behaviors():
 def test_timed_reports_slow_down_over_five_minutes():
     assert _should_save_timed_report(20, last_saved_at=12)
     assert not _should_save_timed_report(359, last_saved_at=300)
-
-
-@pytest.mark.skipif(sys.version_info < (3, 12), reason="needs sys.monitoring")
-def test_branch_cache_does_not_outlive_code():
-    if sys.monitoring.get_tool(sys.monitoring.COVERAGE_ID) is not None:
-        pytest.skip("coverage keeps every code object alive")
-    # Successive code objects here are likely to have the same id.
-    for i in range(20):
-        code = compile("if x: x = 2", f"/generated_{i}.py", "exec")
-        with coverage.CoverageCollector() as collector:
-            exec(code, {"x": 1})
-        assert code.co_filename in {b.start.filename for b in collector.branches}
-        key = id(code)
-        del code
-        assert key not in coverage._BRANCHES_BY_OFFSET
 
 
 def switch_to_first_of(code):

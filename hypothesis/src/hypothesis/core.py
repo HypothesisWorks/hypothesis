@@ -73,8 +73,8 @@ from hypothesis.errors import (
     Unsatisfiable,
     UnsatisfiedAssumption,
 )
+from hypothesis.internal.branches import TOOL_ID, Tracer
 from hypothesis.internal.compat import (
-    PYPY,
     add_note,
     bad_django_TestCase,
     get_type_hints,
@@ -108,6 +108,7 @@ from hypothesis.internal.escalation import (
 )
 from hypothesis.internal.healthcheck import fail_health_check
 from hypothesis.internal.observability import (
+    Coverage,
     InfoObservation,
     InfoObservationType,
     ObservabilityConfig,
@@ -128,9 +129,7 @@ from hypothesis.internal.reflection import (
     repr_call,
 )
 from hypothesis.internal.scrutineer import (
-    MONITORING_TOOL_ID,
     Trace,
-    Tracer,
     explanatory_lines,
     tractable_coverage_report,
 )
@@ -978,18 +977,16 @@ class StateForActualGivenExecution:
             current_pytest_item.value, "nodeid", None
         ) or get_pretty_function_description(self.wrapped_test)
 
-    def _should_trace(self):
-        # ObservabilityConfig.current() reads the monkeypatchable globals in
-        # the observability module at call time, so monkeypatching
-        # OBSERVABILITY_COLLECT_COVERAGE continues to work here.
-        config = ObservabilityConfig.current()
-        _trace_obs = config is not None and bool(config.coverage)
-        _trace_failure = (
+    def _should_explain(self):
+        return (
             self.failed_normally
             and not self.failed_due_to_deadline
             and {Phase.shrink, Phase.explain}.issubset(self.settings.phases)
         )
-        return _trace_obs or _trace_failure
+
+    def _should_trace(self):
+        config = ObservabilityConfig.current()
+        return (config is not None and bool(config.coverage)) or self._should_explain()
 
     def _proxied_test(self, *, timed: bool) -> Callable:
         # Building a signature-preserving proxy is expensive, so we do it once
@@ -1262,14 +1259,24 @@ class StateForActualGivenExecution:
         """
         trace: Trace = frozenset()
         backend_cannot_proceed = False
+        # Once the test has failed, we want the lines which each test case runs
+        # in any file, to work out which of them only failing test cases run.
+        explain = self._should_explain()
+        coverage = Coverage(data.observability.coverage if data.observability else 0)
+        tracer = Tracer(
+            lines=explain or Coverage.LINES in coverage,
+            all_files=explain,
+            branches=Coverage.BRANCHES in coverage,
+        )
         try:
-            with Tracer(should_trace=self._should_trace()) as tracer:
+            with tracer:
                 try:
                     result = self.execute_once(data)
-                    if data.status == Status.VALID and tracer.branches:
-                        self.explain_traces[None].add(tracer.branches)
+                    if data.status == Status.VALID and (lines := tracer.lines):
+                        self.explain_traces[None].add(frozenset(lines))
                 finally:
-                    trace = tracer.branches
+                    if explain:
+                        trace = frozenset(tracer.lines)
             if result is not None:
                 fail_health_check(
                     self.settings,
@@ -1430,7 +1437,12 @@ class StateForActualGivenExecution:
                     representation=self._string_repr,
                     arguments=data._observability_args,
                     timing=self._timing_features,
-                    coverage=tractable_coverage_report(trace) or None,
+                    coverage=tractable_coverage_report(tracer.lines) or None,
+                    coverage_branches=(
+                        frozenset(tracer.branches)
+                        if Coverage.BRANCHES in coverage
+                        else None
+                    ),
                     phase=phase,
                     backend_metadata=data.provider.observe_test_case(),
                 )
@@ -1546,17 +1558,16 @@ class StateForActualGivenExecution:
                 )
 
         # If we have not traced executions, warn about that now (but only when
-        # we'd expect to do so reliably, i.e. on CPython>=3.12)
+        # we'd expect to do so reliably, i.e. on Python>=3.12)
         if (
             hasattr(sys, "monitoring")
-            and not PYPY
             and self._should_trace()
             and not Tracer.can_trace()
         ):
             warnings.warn(
                 "avoiding tracing test function because tool id "
-                f"{MONITORING_TOOL_ID} is already taken by tool "
-                f"{sys.monitoring.get_tool(MONITORING_TOOL_ID)}.",
+                f"{TOOL_ID} is already taken by tool "
+                f"{sys.monitoring.get_tool(TOOL_ID)}.",
                 HypothesisWarning,
                 stacklevel=3,
             )
@@ -1576,7 +1587,6 @@ class StateForActualGivenExecution:
         if report_lines:
             report_lines.append("")
 
-        explanations = explanatory_lines(self.explain_traces, self.settings)
         for falsifying_test_case in self.falsifying_test_cases:
             fragments = []
 
@@ -1595,8 +1605,11 @@ class StateForActualGivenExecution:
                 exc = falsifying_test_case.expected_exception
                 assert exc is not None
                 expected_traceback = format_exception(exc, get_trimmed_traceback(exc))
+            # The order in which this test case runs its lines tells us which of
+            # those that only failing test cases ran came first.
+            tracer = Tracer(lines=self._should_explain(), all_files=True)
             try:
-                with with_reporter(fragments.append):
+                with with_reporter(fragments.append), tracer:
                     self.execute_once(
                         ran_test_case,
                         print_test_case=True,
@@ -1636,7 +1649,14 @@ class StateForActualGivenExecution:
                 errors_to_report.append(ReportableError(fragments, err))
             except BaseException as e:
                 # If we have anything for explain-mode, this is the time to report.
-                fragments.extend(explanations[falsifying_test_case.interesting_origin])
+                fragments.extend(
+                    explanatory_lines(
+                        self.explain_traces,
+                        falsifying_test_case.interesting_origin,
+                        tracer.lines,
+                        self.settings,
+                    )
+                )
                 error_with_tb = e.with_traceback(get_trimmed_traceback())
                 errors_to_report.append(ReportableError(fragments, error_with_tb))
                 tb = format_exception(e, get_trimmed_traceback(e))
