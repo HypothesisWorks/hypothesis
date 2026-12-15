@@ -61,6 +61,7 @@ from hypothesis.extra.hypofuzz.bayes import (
     thompson_sample,
 )
 from hypothesis.extra.hypofuzz.collection import collect_tests
+from hypothesis.extra.hypofuzz.corpus import Choices
 from hypothesis.extra.hypofuzz.database import (
     ChoicesT,
     DatabaseEvent,
@@ -76,7 +77,7 @@ from hypothesis.extra.hypofuzz.database import (
     WorkerProgress,
     convert_db_key,
 )
-from hypothesis.extra.hypofuzz.provider import HypofuzzProvider
+from hypothesis.extra.hypofuzz.provider import HypofuzzProvider, QueuePriority
 from hypothesis.extra.hypofuzz.solver import Solver, solver_available
 from hypothesis.extra.hypofuzz.utils import (
     environment,
@@ -120,6 +121,23 @@ REFRESH_INTERVAL = 60.0
 MAX_CLOCK_SKEW = 60.0
 # How long in seconds we keep the progress of workers which have stopped
 PROGRESS_EXPIRY = 24 * 60 * 60
+# Until we've run a solver on a test, we guess that it takes this many times as
+# long for each input as fuzzing does, and we first replay only this many
+# corpus inputs into it, to find out.
+SOLVER_SLOWDOWN = 100
+SOLVER_PROBE_SIZE = 3
+
+
+@dataclasses.dataclass(slots=True, frozen=True)
+class Session:
+    """A solver session which a target could run, see FuzzTarget.plan_session."""
+
+    warm_start: Sequence[ChoicesT]
+    # how many seconds of the session we expect not to spend exploring
+    cost: float
+    timeout: float
+    # whether this is only to find out what replaying an input costs
+    probe: bool
 
 
 class HitShrinkTimeoutError(Exception):
@@ -283,6 +301,10 @@ class FuzzTarget:
             if solver_available()
             else None
         )
+        # Our posterior over how quickly the solver discovers behaviors for
+        # this target while it explores, which only this worker knows about.
+        self.solver_rate = BehaviorRate()
+        self._updated_solver_prior = False
 
     def _fail_fatally(self, exception: BaseException) -> NoReturn:
         cause: BaseException | None = exception
@@ -622,6 +644,14 @@ class FuzzTarget:
         """Update our posterior with what we've discovered since last time."""
         by_origin = self.provider.behaviors_by_origin
         self.rate.observe(by_origin[None], self.provider.elapsed_time_mutated)
+        # A session takes its time all at once, but we only see what it found
+        # as we run that, so we wait to have both. Replaying our corpus into
+        # the solver is a cost of switching to it, so this is its rate while
+        # exploring.
+        if self.solver is not None and not self.provider.count_queued:
+            self.solver_rate.observe(
+                by_origin[QueuePriority.SOLVER], self.solver.explore_time
+            )
 
     def update_prior(self, prior: FirstLookPrior) -> None:
         """Update the prior for other targets, if this is our first look at this
@@ -649,6 +679,76 @@ class FuzzTarget:
         ):
             pooled.extend(rate)
         return pooled
+
+    def update_solver_prior(self, prior: FirstLookPrior) -> None:
+        """Update the prior for the solver on other targets, once we know what
+        our first session with it on this one found."""
+        if self.solver_rate.total_seconds and not self._updated_solver_prior:
+            self._updated_solver_prior = True
+            prior.update(
+                behaviors=self.solver_rate.total_behaviors,
+                seconds=self.solver_rate.total_seconds,
+            )
+
+    def pooled_solver_rate(self, prior: FirstLookPrior) -> BehaviorRate:
+        """Our posterior for the solver, given what it did for other targets."""
+        pooled = BehaviorRate(prior_seconds=prior.seconds_per_behavior)
+        pooled.extend(self.solver_rate)
+        return pooled
+
+    def plan_session(self, *, age: float) -> Session | None:
+        """The solver session which we would run now, if we chose to: what we
+        would replay into the solver first, what that costs, and how long we
+        would then commit to it for, having spent ``age`` seconds on this
+        target."""
+        solver, corpus = self.solver, self.provider.corpus
+        if (
+            solver is None
+            or solver.exhausted
+            or solver.broken
+            or corpus is None
+            # we can't judge the solver until we've run what it last found
+            or self.provider.count_queued
+        ):
+            return None
+        solver.expect_inputs_to_take(
+            SOLVER_SLOWDOWN * self.provider.elapsed_time / max(self.provider.ninputs, 1)
+        )
+        # A session starts by replaying the inputs in our corpus into the
+        # solver, so that it explores from the paths we already know. That
+        # generates nothing, and so is what switching to the solver costs.
+        unreplayed = [
+            choices
+            for nodes in corpus.fingerprints.values()
+            if Choices(choices := tuple(n.value for n in nodes)) not in solver.replayed
+        ]
+        if unreplayed and not solver.replay_cost.observed:
+            # Until we know what replaying an input costs we replay just a few
+            # to find out, as soon as we've spent as long on this target as
+            # we guess that will take, and for no longer than we have spent.
+            warm_start = unreplayed[:SOLVER_PROBE_SIZE]
+            cost = solver.switch_cost(len(warm_start))
+            return Session(warm_start, cost, age, True) if age >= cost else None
+        cost = solver.switch_cost(len(unreplayed))
+        # The shortest session which achieves anything explores one input. If
+        # we haven't yet spent even that long on this target then the time
+        # isn't right: too much is still changing to commit for so long.
+        shortest = cost + solver.seconds_per_input
+        if age < shortest:
+            return None
+        timeout = max(commitment(switch_cost=cost, age=age), shortest, MIN_COMMITMENT)
+        return Session(unreplayed, cost, timeout, False)
+
+    def run_session(self, session: Session, *, should_stop: Callable[[], bool]) -> None:
+        """Explore with the solver, and queue what it finds for us to run."""
+        assert self.solver is not None
+        for choices in self.solver.explore(
+            timeout=session.timeout,
+            warm_start=session.warm_start,
+            probe=session.probe,
+            should_stop=should_stop,
+        ):
+            self.provider._enqueue(QueuePriority.SOLVER, choices)
 
     @property
     def replay_cost(self) -> float:
@@ -747,7 +847,10 @@ class FuzzWorker:
         # another's, and when we'll next consider doing so.
         self._switch_cost = Ewma()
         self._prior = FirstLookPrior()
+        self._solver_prior = FirstLookPrior()
         self._choose_target_at = -math.inf
+        # the solver session to run on the target we chose, if that's why
+        self._session: Session | None = None
         # (when to refresh it, target), soonest first
         self._to_refresh: deque[tuple[float, FuzzTarget]] = deque()
         self.db: HypofuzzDatabase | None = None
@@ -822,6 +925,7 @@ class FuzzWorker:
 
         for target in targets:
             target.update_prior(self._prior)
+            target.update_solver_prior(self._solver_prior)
         rates = [target.pooled_rate(self._prior) for target in targets]
 
         switch_cost = self._switch_cost.seconds
@@ -830,10 +934,18 @@ class FuzzWorker:
         else:
             age = sum(rate.total_seconds for rate in rates) / len(rates)
 
+        # Each target is an option, and so is a solver session on it if we
+        # could run one.
+        options: list[tuple[FuzzTarget, Session | None]] = []
         samples = []
         costs = []
         horizons = []
         for target, rate in zip(targets, rates, strict=True):
+            # If we have to switch to something, then what that costs is no
+            # reason to prefer one target to another.
+            switching = (
+                switch_cost if current in targets and target is not current else 0
+            )
             replay_cost = target.replay_cost
             horizon_cost = switch_cost + replay_cost
             # We commit for at least long enough to get something done after the
@@ -844,17 +956,13 @@ class FuzzWorker:
                 commitment(switch_cost=horizon_cost, age=age),
                 horizon_cost + MIN_COMMITMENT,
             )
-            horizons.append(horizon)
             if not rate.total_seconds:
                 # Nobody has fuzzed this version of the code, so replaying the corpus
                 # is how we'd find out what has changed. It's worth the time.
                 replay_cost = 0
-            # If we have to switch to something, then what that costs is no
-            # reason to prefer one target to another.
-            costs.append(
-                replay_cost
-                + (switch_cost if current in targets and target is not current else 0)
-            )
+            options.append((target, None))
+            horizons.append(horizon)
+            costs.append(replay_cost + switching)
             samples.append(
                 rate.sample(self.random)
                 * crowding(
@@ -863,10 +971,32 @@ class FuzzWorker:
                     horizon=horizon,
                 )
             )
-        chosen = thompson_sample(targets, samples, costs=costs, horizons=horizons)
-        horizon = horizons[targets.index(chosen)]
+
+            session = target.plan_session(
+                age=rate.total_seconds + target.solver_rate.total_seconds
+            )
+            if session is None:
+                continue
+            if session.probe:
+                # This tells us what we need to know to plan anything else, so
+                # we run it whatever the rates, but only on a target we're on.
+                if target is current:
+                    self._session = session
+                    self._choose_target_at = now
+                    return target
+                continue
+            options.append((target, session))
+            horizons.append(session.timeout + switching)
+            costs.append(session.cost + switching)
+            samples.append(
+                target.pooled_solver_rate(self._solver_prior).sample(self.random)
+            )
+        chosen, self._session = thompson_sample(
+            options, samples, costs=costs, horizons=horizons
+        )
+        horizon = horizons[options.index((chosen, self._session))]
         self._choose_target_at = perf_counter() + horizon
-        if horizon > chosen.rate.total_seconds:
+        if self._session is None and horizon > chosen.rate.total_seconds:
             # We'll spend longer on this than we have so far, so tell the other
             # workers, to make them less likely to choose it as well.
             chosen.save_progress(committed_seconds=horizon)
@@ -882,10 +1012,8 @@ class FuzzWorker:
 
     def start(self) -> None:
         self.setup()
-        # If the command which started us was killed then it couldn't stop us.
-        parent = multiprocessing.parent_process()
         try:
-            while self.valid_targets and (parent is None or parent.is_alive()):
+            while self.valid_targets and _parent_is_alive():
                 self.step()
         finally:
             # Our process might exit without waiting for threads which are still
@@ -945,6 +1073,18 @@ class FuzzWorker:
 
             try:
                 self._switch_to_target(target)
+                session, self._session = self._session, None
+                if session is not None:
+                    stop_at = deadline
+                    target.run_session(
+                        session,
+                        should_stop=lambda: (
+                            perf_counter() > stop_at or not _parent_is_alive()
+                        ),
+                    )
+                    # What it found is queued, and we choose again as soon as
+                    # we've started on that.
+                    self._choose_target_at = perf_counter()
                 # We come back to check on everything else at least this often, or
                 # sooner if _choose_target only wanted to spend so long on this.
                 deadline = min(deadline, self._choose_target_at)
@@ -994,6 +1134,12 @@ class FuzzWorker:
                 target.skipped_dynamically = True
         else:
             time.sleep(0.1)
+
+
+def _parent_is_alive() -> bool:
+    # If the command which started us was killed then it couldn't stop us.
+    parent = multiprocessing.parent_process()
+    return parent is None or parent.is_alive()
 
 
 def run_workers(pytest_args: Sequence[str], *, n_processes: int) -> None:
