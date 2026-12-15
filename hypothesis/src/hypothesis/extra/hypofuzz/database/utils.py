@@ -10,17 +10,9 @@
 
 from base64 import b64decode, b64encode
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, Literal, Protocol, TypeVar, overload
-
-from hypothesis.internal.conjecture.choice import ChoiceT
-
-if TYPE_CHECKING:
-    from typing import TypeAlias
-
+from typing import Literal, Protocol, TypeVar, overload
 
 T = TypeVar("T", covariant=True)
-
-ChoicesT: "TypeAlias" = tuple[ChoiceT, ...]
 
 
 class HashableIterable(Protocol[T]):

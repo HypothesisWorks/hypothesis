@@ -37,8 +37,13 @@ from hypothesis.extra.hypofuzz.provider import (
     QueuePriority,
     bucket_features,
 )
-from hypothesis.internal.conjecture.choice import choice_equal, choice_permitted
+from hypothesis.internal.conjecture.choice import (
+    Hole,
+    choice_equal,
+    choice_permitted,
+)
 from hypothesis.internal.conjecture.data import ConjectureData
+from hypothesis.internal.conjecture.mutators import randomize_span
 from hypothesis.internal.conjecture.provider_conformance import (
     choice_types_constraints,
     constraints_strategy,
@@ -74,9 +79,11 @@ def _data(
     *,
     random: Random | None = None,
     queue: Iterable[tuple[QueuePriority, ChoicesT]] = (),
+    prefix: ChoicesT = (),
 ) -> ConjectureData:
     data = ConjectureData(
         random=random,
+        prefix=prefix,
         provider=HypofuzzProvider,
         # We're calling provider.per_test_case_manager
         # in test cases, which works fine when running normally through pytest,
@@ -100,7 +107,7 @@ def _data(
         local_settings(settings(database=InMemoryExampleDatabase())),
     ):
         data.provider._startup()
-    # remove the initial ChoiceTemplate(type="simplest") queue
+    # remove the initial queue
     data.provider._choices_queue.clear()
     for priority, choices in queue:
         data.provider._enqueue(priority, choices)
@@ -234,11 +241,42 @@ def test_provider_multiple_executions():
         queue=[(QueuePriority.COVERING, (1,)), (QueuePriority.COVERING, (2,))],
     )
 
+    provider = data.provider
+    with provider.per_test_case_context_manager():
+        assert data.draw_integer() == 1
+
+    # each test case has a ConjectureData of its own
+    provider._cd = data = ConjectureData(random=None, provider=provider)
+    with provider.per_test_case_context_manager():
+        assert data.draw_integer() == 2
+
+
+def test_provider_leaves_what_hypothesis_is_already_replaying():
+    # as when Hypothesis replays a known failure with this backend
+    data = _data(queue=[(QueuePriority.COVERING, (1,))], prefix=(5,))
+    with data.provider.per_test_case_context_manager():
+        assert data.draw_integer() == 5
+    # and its own choices are there for the next test case
+    assert [choices for _, choices, _ in data.provider._choices_queue] == [(1,)]
+
+
+def test_provider_replays_its_own_choices_after_an_empty_prefix():
+    # as when Hypothesis generates with this backend
+    data = _data(queue=[(QueuePriority.COVERING, (1,))], prefix=())
     with data.provider.per_test_case_context_manager():
         assert data.draw_integer() == 1
 
-    with data.provider.per_test_case_context_manager():
-        assert data.draw_integer() == 2
+
+def test_provider_draws_afresh_where_its_choices_do_not_fit():
+    values = set()
+    for seed in range(20):
+        data = _data(
+            random=Random(seed), queue=[(QueuePriority.COVERING, ("a", 200, 3))]
+        )
+        with data.provider.per_test_case_context_manager():
+            values.add((data.draw_integer(0, 100), data.draw_integer(0, 100)))
+            assert data.draw_integer(0, 100) == 3
+    assert len(values) > 10
 
 
 def test_stability_replays_exact_choices():
@@ -405,17 +443,14 @@ def test_increments_since_counts_only_on_mutate():
     target._enter_fixtures()
 
     assert target.provider.since_new_behavior == 0
-    assert target.provider.since_new_fingerprint == 0
 
     target._execute_once(target.new_conjecture_data(choices=[10]))
     _assert_priority(target, [QueuePriority.STABILITY])
     assert target.provider.since_new_behavior == 1
-    assert target.provider.since_new_fingerprint == 1
 
     target.run_one()
     _assert_priority(target, [])
     assert target.provider.since_new_behavior == 0
-    assert target.provider.since_new_fingerprint == 0
 
 
 def test_observation_and_corpus_stability(monkeypatch):
@@ -605,3 +640,68 @@ def test_ignores_observation_from_before_the_test_case_started():
     assert provider._state is None
     provider.after_test_case(provider.most_recent_observation)
     assert provider.ninputs == ninputs
+
+
+def _target_with_holes(monkeypatch):
+    seen = []
+
+    @given(st.lists(st.integers(0, 3)), st.text("ab"))
+    def test_a(ls, s):
+        seen.append((ls, s))
+
+    target = FuzzTarget.from_hypothesis_test(
+        test_a, database=HypofuzzDatabase(InMemoryExampleDatabase())
+    )
+    target._enter_fixtures()
+
+    def run(choices):
+        def test_case_choices():
+            target.provider._start_phase(Phase.GENERATE)
+            return (choices, None, None)
+
+        monkeypatch.setattr(target.provider, "_test_case_choices", test_case_choices)
+        data = target.new_conjecture_data()
+        target._execute_once(data)
+        ran.append(data)
+        return seen[-1]
+
+    ran = []
+    choices = (True, 1, True, 2, False, "ab")
+    assert run(choices) == ([1, 2], "ab")
+    return run, choices, ran[-1].spans
+
+
+def test_fills_a_hole_and_keeps_the_choices_around_it(monkeypatch):
+    run, choices, spans = _target_with_holes(monkeypatch)
+    expected = {
+        (0, 5): lambda ls, s: s == "ab",
+        (1, 2): lambda ls, s: len(ls) == 2 and ls[1] == 2 and s == "ab",
+        (3, 4): lambda ls, s: len(ls) == 2 and ls[0] == 1 and s == "ab",
+        (5, 6): lambda ls, s: ls == [1, 2],
+    }
+    seen = set()
+    for seed in range(100):
+        mutant = randomize_span(choices, spans, Random(seed))
+        (start,) = (i for i, c in enumerate(mutant) if isinstance(c, Hole))
+        end = start + len(choices) - len(mutant) + 1
+        results = [run(mutant) for _ in range(20)]
+        assert len({repr(result) for result in results}) > 1
+        assert all(expected[start, end](*result) for result in results)
+        seen.add((start, end))
+    assert seen == expected.keys()
+
+
+def test_fills_the_holes_of_an_inserted_item(monkeypatch):
+    run, choices, spans = _target_with_holes(monkeypatch)
+    (element,) = {s.label for s in spans if (s.start, s.end) == (1, 2)}
+    mutant = (True, Hole(label=element), *choices)
+    for _ in range(10):
+        ls, s = run(mutant)
+        assert (ls[1:], s) == ([1, 2], "ab")
+
+
+def test_treats_an_unclaimed_hole_as_a_misalignment(monkeypatch):
+    run, choices, _spans = _target_with_holes(monkeypatch)
+    ls, s = run((Hole(label=12345), *choices[1:]))
+    assert isinstance(ls, list)
+    assert isinstance(s, str)

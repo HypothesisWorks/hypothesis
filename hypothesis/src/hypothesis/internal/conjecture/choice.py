@@ -11,7 +11,7 @@
 import math
 import threading
 from collections.abc import Callable, Hashable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import (
     TYPE_CHECKING,
     Literal,
@@ -28,6 +28,7 @@ from hypothesis.internal.floats import float_to_int, make_float_clamper, sign_aw
 from hypothesis.internal.intervalsets import IntervalSet
 
 if TYPE_CHECKING:
+    from hypothesis.internal.conjecture.data import Span
     from hypothesis.strategies._internal.strategies import SearchStrategy
 
 T = TypeVar("T")
@@ -63,6 +64,7 @@ class BooleanConstraints(TypedDict):
 
 
 ChoiceT: TypeAlias = int | str | bool | float | bytes
+ChoicesT: TypeAlias = tuple[ChoiceT, ...]
 ChoiceConstraintsT: TypeAlias = (
     IntegerConstraints
     | FloatConstraints
@@ -74,16 +76,6 @@ ChoiceTypeT: TypeAlias = Literal["integer", "string", "boolean", "float", "bytes
 ChoiceKeyT: TypeAlias = (
     int | str | bytes | tuple[Literal["bool"], bool] | tuple[Literal["float"], int]
 )
-
-
-@dataclass(slots=True, frozen=False)
-class ChoiceTemplate:
-    type: Literal["simplest"]
-    count: int | None
-
-    def __post_init__(self) -> None:
-        if self.count is not None:
-            assert self.count > 0
 
 
 @dataclass(slots=True, frozen=True)
@@ -122,15 +114,45 @@ class ImpureInversion(InvertAborted):
 
 
 @dataclass(slots=True, frozen=True)
-class ValueHole:
-    """A hole in a choice sequence: a value some strategy declined to encode,
-    in place of the choices which would produce it.
+class Hole:
+    """A hole in a choice sequence, in place of the choices of some strategy's
+    draw, which are to be made afresh.
+
+    When ConjectureData replays the sequence and a strategy that the hole fits
+    is drawn at its position, that strategy draws as it would past the end of
+    the sequence, and the replay then continues with the choices after the hole.
+
+    A draw fits if its span has this ``label`` and ``depth``, where those are
+    given, so that a hole made for one draw isn't taken by another which starts
+    at the same choice. A draw which makes no choices leaves the hole for the
+    next. Nothing else fills a hole, so one which no draw claims is treated as
+    a misalignment, as is any hole when there are no fresh choices to be had:
+    without a source of randomness, or with ``suffix="simplest"``.
+
+    A hole stands for as many choices as its draw makes, so ``suffix_limit``
+    doesn't apply to choices which have a hole in them.
+    """
+
+    label: int | None = field(default=None, kw_only=True)
+    depth: int | None = field(default=None, kw_only=True)
+
+    @classmethod
+    def for_span(cls, span: "Span") -> "Hole":
+        return cls(label=span.label, depth=span.depth)
+
+    def fits(self, label: int, depth: int) -> bool:
+        return self.label in (None, label) and self.depth in (None, depth)
+
+
+@dataclass(slots=True, frozen=True)
+class ValueHole(Hole):
+    """A hole for a value some strategy declined to encode, in place of the
+    choices which would produce it.
 
     At draw time, the strategy drawn at the hole's position re-encodes the
-    value via ``_invert`` and splices in the resulting choices; an unclaimed
-    hole is treated as a misalignment. ``candidates`` holds alternative
-    partial encodings of the value, each itself possibly containing nested
-    holes.
+    value via ``_invert`` and splices in the resulting choices, instead of
+    drawing afresh. ``candidates`` holds alternative partial encodings of the
+    value, each itself possibly containing nested holes.
     """
 
     # any value a strategy might re-encode, not just the choice types
@@ -148,6 +170,8 @@ class ValueHole:
             _hole_budget.remaining = remaining - 1
 
 
+# choices to replay, some of which may not have been made yet
+ChoicesHolesT: TypeAlias = Sequence[ChoiceT | Hole]
 InvertResultT: TypeAlias = tuple[ChoiceT | ValueHole, ...] | Impossible
 
 

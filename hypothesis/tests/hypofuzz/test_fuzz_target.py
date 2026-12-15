@@ -11,6 +11,7 @@
 import math
 import textwrap
 import unittest
+from random import Random
 
 import _pytest
 import pytest
@@ -18,6 +19,7 @@ import pytest
 from hypothesis import given, strategies as st
 from hypothesis.database import DirectoryBasedExampleDatabase, InMemoryExampleDatabase
 from hypothesis.extra.hypofuzz import hypofuzz
+from hypothesis.extra.hypofuzz.corpus import Corpus
 from hypothesis.extra.hypofuzz.database import FailureState, HypofuzzDatabase
 from hypothesis.extra.hypofuzz.hypofuzz import FailedFatally, FuzzTarget, FuzzWorker
 from hypothesis.extra.hypofuzz.provider import QueuePriority
@@ -47,6 +49,52 @@ def test_fuzz_one_process():
 
     # We expect that this test will always pass; check that.
     assert fp.provider.status_counts[Status.INTERESTING] == 0
+
+
+def _mutants(test, *, at_least, n=300):
+    target = FuzzTarget.from_hypothesis_test(
+        test, database=HypofuzzDatabase(InMemoryExampleDatabase())
+    )
+    target._enter_fixtures()
+    # until it has an input for each way that the test can go
+    for _ in range(1000):
+        target.run_one()
+        corpus = target.provider.corpus
+        if len(corpus.fingerprints) >= at_least:
+            break
+    random = Random(0)
+    return corpus, [corpus.mutant(random) for _ in range(n)]
+
+
+def test_mutants_follow_the_structure_of_an_input():
+    @given(st.lists(st.integers(0, 3)))
+    def test_a(ls):
+        if len(ls) > 2:
+            pass
+        if 3 in ls:
+            pass
+
+    corpus, mutants = _mutants(test_a, at_least=2)
+    assert corpus.spans.keys() == corpus.fingerprints.keys()
+    assert len(corpus.fingerprints) > 1
+    # some mutants add, remove or rearrange whole elements
+    elements = [
+        m for m in mutants if m and all(m[i] is True for i in range(0, len(m) - 1, 2))
+    ]
+    assert len({len(m) for m in elements}) > 3
+
+
+def test_mutant_is_empty_when_there_is_nothing_to_edit():
+    @given(st.just(0))
+    def test_a(n):
+        pass
+
+    corpus, mutants = _mutants(test_a, at_least=1, n=20)
+    assert corpus.fingerprints
+    assert set(mutants) == {()}
+
+    empty = Corpus(HypofuzzDatabase(InMemoryExampleDatabase()), b"key")
+    assert empty.mutant(Random(0)) == ()
 
 
 class CustomError(Exception):

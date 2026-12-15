@@ -38,9 +38,10 @@ from hypothesis.internal.conjecture.choice import (
     ChoiceConstraintsT,
     ChoiceKeyT,
     ChoiceNode,
+    ChoicesHolesT,
+    ChoicesT,
     ChoiceT,
-    ChoiceTemplate,
-    ValueHole,
+    Hole,
     choices_key,
 )
 from hypothesis.internal.conjecture.data import (
@@ -60,6 +61,7 @@ from hypothesis.internal.conjecture.junkdrawer import (
     ensure_free_stackframes,
     startswith,
 )
+from hypothesis.internal.conjecture.mutators import duplicate_span
 from hypothesis.internal.conjecture.pareto import NO_SCORE, ParetoFront, ParetoOptimiser
 from hypothesis.internal.conjecture.providers import (
     AVAILABLE_PROVIDERS,
@@ -246,23 +248,6 @@ StatisticsDict = TypedDict(
         "nodeid": NotRequired[str],
     },
 )
-
-
-def choice_count(
-    choices: Sequence[ChoiceT | ChoiceTemplate | ValueHole],
-) -> int | None:
-    count = 0
-    for choice in choices:
-        if isinstance(choice, ValueHole):
-            # expands to however many choices the inverting strategy emits
-            return None
-        elif isinstance(choice, ChoiceTemplate):
-            if choice.count is None:
-                return None
-            count += choice.count
-        else:
-            count += 1
-    return count
 
 
 class DiscardObserver(DataObserver):
@@ -481,12 +466,20 @@ class ConjectureRunner:
 
     def cached_test_function(
         self,
-        choices: Sequence[ChoiceT | ChoiceTemplate | ValueHole],
+        choices: ChoicesHolesT,
         *,
         error_on_discard: bool = False,
-        extend: int | Literal["full"] = 0,
+        suffix_limit: int | None = 0,
+        suffix: Literal["fresh", "simplest"] = "fresh",
     ) -> ConjectureResult | _Overrun:
         """
+        Run the test case which makes these ``choices``, unless we know its result.
+
+        If the test asks for more choices, up to ``suffix_limit`` of them are
+        fresh, or with ``suffix="simplest"`` as many as it asks for are each the
+        simplest that is permitted. There is no limit if ``choices`` has a hole,
+        which stands for as many choices as its strategy draws.
+
         If ``error_on_discard`` is set to True this will raise ``ContainsDiscard``
         in preference to running the actual test function. This is to allow us
         to skip test cases we expect to be redundant in some cases. Note that
@@ -494,31 +487,60 @@ class ConjectureRunner:
         result has discards if we cannot determine from previous runs whether
         it will have a discard.
         """
-        # node templates and value holes represent a not-yet-filled hole and
-        # therefore cannot be cached or retrieved from the cache.
-        has_value_hole = any(isinstance(choice, ValueHole) for choice in choices)
-        if not has_value_hole and not any(
-            isinstance(choice, ChoiceTemplate) for choice in choices
-        ):
-            # this type cast is validated by the isinstance checks above (ie,
-            # there are no ChoiceTemplate or ValueHole elements).
+        known: ConjectureResult | _Overrun | None = None
+
+        def is_known(choices: ChoicesT) -> bool:
+            nonlocal known
+            known = self._known_result(
+                choices, suffix_limit=suffix_limit, suffix=suffix
+            )
+            return known is not None
+
+        # Choices with a hole in them aren't yet a whole test case. Only the
+        # strategy drawn at a hole can fill it, so we have to start running the
+        # test to find out which choices to look up.
+        has_hole = any(isinstance(choice, Hole) for choice in choices)
+        # by when it's too late to raise ContainsDiscard in place of running it
+        assert not (has_hole and error_on_discard)
+        if not has_hole:
             choices = cast(Sequence[ChoiceT], choices)
+            known = self._known_result(
+                tuple(choices),
+                error_on_discard=error_on_discard,
+                suffix_limit=suffix_limit,
+                suffix=suffix,
+            )
+            if known is not None:
+                return known
+
+        data = self.new_conjecture_data(
+            choices, suffix_limit=suffix_limit, suffix=suffix
+        )
+        data.is_known = is_known
+        # note that calling test_function caches `data` for us.
+        self.test_function(data)
+        return data.as_result() if known is None else known
+
+    def _known_result(
+        self,
+        choices: ChoicesT,
+        *,
+        error_on_discard: bool = False,
+        suffix_limit: int | None,
+        suffix: Literal["fresh", "simplest"],
+    ) -> ConjectureResult | _Overrun | None:
+        """The result of the test case which makes these choices, if we can tell
+        that from those we've run."""
+        if suffix == "fresh":
             key = self._cache_key(choices)
             try:
                 cached = self.__data_cache[key]
                 # if we have a cached overrun for this key, but we're allowing extensions
                 # of the nodes, it could in fact run to a valid data if we try.
-                if extend == 0 or cached.status is not Status.OVERRUN:
+                if suffix_limit == 0 or cached.status is not Status.OVERRUN:
                     return cached
             except KeyError:
                 pass
-
-        if extend == "full":
-            max_length = None
-        elif (count := choice_count(choices)) is None:
-            max_length = None
-        else:
-            max_length = count + extend
 
         # explicitly use a no-op DataObserver here instead of a TreeRecordingObserver.
         # The reason is we don't expect simulate_test_function to explore new choices
@@ -529,15 +551,11 @@ class ConjectureRunner:
             trial_observer = DiscardObserver()
 
         try:
-            # A ValueHole is only resolvable by the strategy drawn at its
-            # position, so tree simulation - which replays at the choice level
-            # with no strategies involved - would resolve it incorrectly.
-            # (ChoiceTemplate is fine: its resolution is deterministic at the
-            # choice level, so simulation and the real run agree.)
-            if has_value_hole:
-                raise PreviouslyUnseenBehaviour
             trial_data = self.new_conjecture_data(
-                choices, observer=trial_observer, max_choices=max_length
+                choices,
+                observer=trial_observer,
+                suffix_limit=suffix_limit,
+                suffix=suffix,
             )
             self.tree.simulate_test_function(trial_data)
         except PreviouslyUnseenBehaviour:
@@ -560,11 +578,7 @@ class ConjectureRunner:
                 return self.__data_cache[key]
             except KeyError:
                 pass
-
-        data = self.new_conjecture_data(choices, max_choices=max_length)
-        # note that calling test_function caches `data` for us.
-        self.test_function(data)
-        return data.as_result()
+        return None
 
     def test_function(self, data: ConjectureData) -> None:
         if self.__pending_call_explanation is not None:
@@ -651,6 +665,12 @@ class ConjectureRunner:
             if not interrupted:  # pragma: no branch
                 assert data.cannot_proceed_scope is None
                 data.freeze()
+
+                if data.stopped_as_known:
+                    # This ran for long enough to fill the holes in its choices,
+                    # and then we knew its result, so it wasn't a test case.
+                    self.call_count -= 1
+                    finally_early_return = True
 
                 if self.settings.backend != "hypothesis":
                     try:
@@ -1093,7 +1113,7 @@ class ConjectureRunner:
                     # clear out any keys which fail deserialization
                     db.delete(db_key, existing)
                     continue
-                data = self.cached_test_function(choices, extend="full")
+                data = self.cached_test_function(choices, suffix_limit=None)
                 if data.status != Status.INTERESTING:
                     db.delete(db_key, existing)
                     db.delete(self.secondary_key, existing)
@@ -1128,7 +1148,7 @@ class ConjectureRunner:
                     if choices is None:
                         db.delete(self.pareto_key, existing)
                         continue
-                    data = self.cached_test_function(choices, extend="full")
+                    data = self.cached_test_function(choices, suffix_limit=None)
                     if data not in self.pareto_front:
                         db.delete(self.pareto_key, existing)
                     if data.status == Status.INTERESTING:
@@ -1198,7 +1218,7 @@ class ConjectureRunner:
 
         assert self.should_generate_more()
         self._switch_to_hypothesis_provider = True
-        zero_data = self.cached_test_function((ChoiceTemplate("simplest", count=None),))
+        zero_data = self.cached_test_function((), suffix="simplest")
         if zero_data.status > Status.OVERRUN:
             assert isinstance(zero_data, ConjectureResult)
             # if the crosshair backend cannot proceed, it does not (and cannot)
@@ -1305,15 +1325,14 @@ class ConjectureRunner:
 
             self._current_phase = "generate"
             prefix = self.generate_novel_prefix()
+            suffix_limit: int | None = None
             if (
                 self.valid_test_cases <= small_test_case_cap
                 and self.call_count <= 5 * small_test_case_cap
                 and not self.interesting_test_cases
                 and consecutive_zero_extend_is_invalid < 5
             ):
-                minimal_test_case = self.cached_test_function(
-                    prefix + (ChoiceTemplate("simplest", count=None),)
-                )
+                minimal_test_case = self.cached_test_function(prefix, suffix="simplest")
 
                 if minimal_test_case.status < Status.VALID:
                     consecutive_zero_extend_is_invalid += 1
@@ -1324,7 +1343,7 @@ class ConjectureRunner:
                 assert isinstance(minimal_test_case, ConjectureResult)
                 consecutive_zero_extend_is_invalid = 0
                 minimal_extension = len(minimal_test_case.choices) - len(prefix)
-                max_length = len(prefix) + minimal_extension * 5
+                limit = minimal_extension * 5
 
                 # We could end up in a situation where even though the prefix was
                 # novel when we generated it, because we've now tried zero extending
@@ -1334,7 +1353,7 @@ class ConjectureRunner:
                 # running the test function for real here. If however we encounter
                 # some novel behaviour, we try again with the real test function,
                 # starting from the new novel prefix that has discovered.
-                trial_data = self.new_conjecture_data(prefix, max_choices=max_length)
+                trial_data = self.new_conjecture_data(prefix, suffix_limit=limit)
                 try:
                     self.tree.simulate_test_function(trial_data)
                     continue
@@ -1352,16 +1371,16 @@ class ConjectureRunner:
                 if not self.should_generate_more():
                     break
 
+                # the choices which simulating added have used some of the limit
+                suffix_limit = len(prefix) + limit - len(trial_data.choices)
                 prefix = trial_data.choices
-            else:
-                max_length = None
 
-            data = self.new_conjecture_data(prefix, max_choices=max_length)
+            data = self.new_conjecture_data(prefix, suffix_limit=suffix_limit)
             self.test_function(data)
 
             if (
                 data.status is Status.OVERRUN
-                and max_length is not None
+                and suffix_limit is not None
                 and "gave up because" not in data.events
             ):
                 data.events["gave up because"] = (
@@ -1410,102 +1429,9 @@ class ConjectureRunner:
                 and self.call_count <= initial_calls + 5
                 and failed_mutations <= 5
             ):
-                groups = data.spans.mutator_groups
-                if not groups:
+                attempt = duplicate_span(data.choices, data.spans, self.random)
+                if attempt is None:
                     break
-
-                group = self.random.choice(groups)
-                (start1, end1), (start2, end2) = self.random.sample(group, 2)
-                if start1 > start2:
-                    (start1, end1), (start2, end2) = (start2, end2), (start1, end1)
-
-                if (
-                    start1 <= start2 <= end2 <= end1
-                ):  # pragma: no cover  # flaky on conjecture-cover tests
-                    # One span entirely contains the other. The strategy is very
-                    # likely some kind of tree. e.g. we might have
-                    #
-                    #                   ┌─────┐
-                    #             ┌─────┤  a  ├──────┐
-                    #             │     └─────┘      │
-                    #          ┌──┴──┐            ┌──┴──┐
-                    #       ┌──┤  b  ├──┐      ┌──┤  c  ├──┐
-                    #       │  └──┬──┘  │      │  └──┬──┘  │
-                    #     ┌─┴─┐ ┌─┴─┐ ┌─┴─┐  ┌─┴─┐ ┌─┴─┐ ┌─┴─┐
-                    #     │ d │ │ e │ │ f │  │ g │ │ h │ │ i │
-                    #     └───┘ └───┘ └───┘  └───┘ └───┘ └───┘
-                    #
-                    # where each node is drawn from the same strategy and so
-                    # has the same span label. We might have selected the spans
-                    # corresponding to the a and c nodes, which is the entire
-                    # tree and the subtree of (and including) c respectively.
-                    #
-                    # There are two possible mutations we could apply in this case:
-                    # 1. replace a with c (replace child with parent)
-                    # 2. replace c with a (replace parent with child)
-                    #
-                    # (1) results in multiple partial copies of the
-                    # parent:
-                    #                 ┌─────┐
-                    #           ┌─────┤  a  ├────────────┐
-                    #           │     └─────┘            │
-                    #        ┌──┴──┐                   ┌─┴───┐
-                    #     ┌──┤  b  ├──┐          ┌─────┤  a  ├──────┐
-                    #     │  └──┬──┘  │          │     └─────┘      │
-                    #   ┌─┴─┐ ┌─┴─┐ ┌─┴─┐     ┌──┴──┐            ┌──┴──┐
-                    #   │ d │ │ e │ │ f │  ┌──┤  b  ├──┐      ┌──┤  c  ├──┐
-                    #   └───┘ └───┘ └───┘  │  └──┬──┘  │      │  └──┬──┘  │
-                    #                    ┌─┴─┐ ┌─┴─┐ ┌─┴─┐  ┌─┴─┐ ┌─┴─┐ ┌─┴─┐
-                    #                    │ d │ │ e │ │ f │  │ g │ │ h │ │ i │
-                    #                    └───┘ └───┘ └───┘  └───┘ └───┘ └───┘
-                    #
-                    # While (2) results in truncating part of the parent:
-                    #
-                    #                    ┌─────┐
-                    #                 ┌──┤  c  ├──┐
-                    #                 │  └──┬──┘  │
-                    #               ┌─┴─┐ ┌─┴─┐ ┌─┴─┐
-                    #               │ g │ │ h │ │ i │
-                    #               └───┘ └───┘ └───┘
-                    #
-                    # (1) is the same as Example IV.4. in Nautilus (NDSS '19)
-                    # (https://wcventure.github.io/FuzzingPaper/Paper/NDSS19_Nautilus.pdf),
-                    # except we do not repeat the replacement additional times
-                    # (the paper repeats it once for a total of two copies).
-                    #
-                    # We currently only apply mutation (1), and ignore mutation
-                    # (2). The reason is that the attempt generated from (2) is
-                    # always something that Hypothesis could easily have generated
-                    # itself, by simply not making various choices. Whereas
-                    # duplicating the exact value + structure of particular choices
-                    # in (1) would have been hard for Hypothesis to generate by
-                    # chance.
-                    #
-                    # TODO: an extension of this mutation might repeat (1) on
-                    # a geometric distribution between 0 and ~10 times. We would
-                    # need to find the corresponding span to recurse on in the new
-                    # choices, probably just by using the choices index.
-
-                    # case (1): duplicate the choices in start1:start2.
-                    attempt = data.choices[:start2] + data.choices[start1:]
-                else:
-                    start, end = self.random.choice([(start1, end1), (start2, end2)])
-                    replacement = data.choices[start:end]
-                    # We attempt to replace both the spans with
-                    # whichever choice we made. Note that this might end
-                    # up messing up and getting the span boundaries
-                    # wrong - labels matching are only a best guess as to
-                    # whether the two are equivalent - but it doesn't
-                    # really matter. It may not achieve the desired result,
-                    # but it's still a perfectly acceptable choice sequence
-                    # to try.
-                    attempt = (
-                        data.choices[:start1]
-                        + replacement
-                        + data.choices[end1:start2]
-                        + replacement
-                        + data.choices[end2:]
-                    )
 
                 try:
                     new_data = self.cached_test_function(
@@ -1662,10 +1588,11 @@ class ConjectureRunner:
 
     def new_conjecture_data(
         self,
-        prefix: Sequence[ChoiceT | ChoiceTemplate | ValueHole],
+        prefix: ChoicesHolesT,
         *,
         observer: DataObserver | None = None,
-        max_choices: int | None = None,
+        suffix_limit: int | None = None,
+        suffix: Literal["fresh", "simplest"] = "fresh",
     ) -> ConjectureData:
         provider = (
             HypothesisProvider if self._switch_to_hypothesis_provider else self.provider
@@ -1678,7 +1605,8 @@ class ConjectureRunner:
             prefix=prefix,
             observer=observer,
             provider=provider,
-            max_choices=max_choices,
+            suffix_limit=suffix_limit,
+            suffix=suffix,
             random=self.random,
         )
 

@@ -106,7 +106,7 @@ def test_no_path_constraints_are_added_to_symbolic_values(strategy, expected_cho
     # add path constraints).
 
     expected_choices = expected_choices()
-    # skip the first call, which is ChoiceTemplate(type="simplest") with the
+    # skip the first call, which is the simplest test case with the
     # hypothesis backend.
     called = False
 
@@ -144,7 +144,7 @@ def test_no_path_constraints_are_added_to_symbolic_values(strategy, expected_cho
 )
 def test_observability_and_verbosity_dont_add_choices(strategy, extra_observability):
     choices = {}
-    # skip the first call, which is ChoiceTemplate(type="simplest") with the
+    # skip the first call, which is the simplest test case with the
     # hypothesis backend.
     called = False
 

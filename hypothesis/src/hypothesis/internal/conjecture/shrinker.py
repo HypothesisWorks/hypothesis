@@ -17,14 +17,15 @@ from functools import lru_cache
 from typing import (
     TYPE_CHECKING,
     Any,
-    Literal,
     TypeAlias,
     cast,
 )
 
 from hypothesis.internal.conjecture.choice import (
     ChoiceNode,
+    ChoicesHolesT,
     ChoiceT,
+    Hole,
     ValueHole,
     choice_equal,
     choice_from_index,
@@ -39,7 +40,6 @@ from hypothesis.internal.conjecture.data import (
     Spans,
     Status,
     _Overrun,
-    draw_choice,
     no_recorded_value,
 )
 from hypothesis.internal.conjecture.junkdrawer import (
@@ -375,7 +375,7 @@ class Shrinker:
 
         # Because the shrinker is also used to `pareto_optimise` in the target phase,
         # we sometimes want to allow extending buffers instead of aborting at the end.
-        self.__extend: Literal["full"] | int = "full" if in_target_phase else 0
+        self.__suffix_limit = None if in_target_phase else 0
         self.should_explain = explain
 
     @derived_value  # type: ignore
@@ -425,7 +425,7 @@ class Shrinker:
             return (False, None)
 
         result = self.engine.cached_test_function(
-            [n.value for n in nodes], extend=self.__extend
+            [n.value for n in nodes], suffix_limit=self.__suffix_limit
         )
         previous = self.shrink_target
         self.incorporate_test_data(result)
@@ -574,6 +574,11 @@ class Shrinker:
             # as freely-variable just because random sampling missed it.
             candidates = list(self._explain_candidates(start, end))
 
+            # Drawing this part afresh from its strategy might use more or fewer
+            # choices, and keeps those which follow it.
+            hole = Hole.for_span(spans[span_index])
+            redraw = (*choices[:start], hole, *choices[end:])
+
             # Run our experiments
             n_same_failures = 0
             note = "or any other generated value"
@@ -585,55 +590,24 @@ class Shrinker:
                     # stop early if we're seeing mostly invalid test cases
                     break  # pragma: no cover
 
+                attempt: ChoicesHolesT
                 if n_attempt < len(candidates):
-                    replacement = list(candidates[n_attempt])
+                    # If this makes the part draw more choices, then we have
+                    # none to give it, and the overrun is no evidence either way.
+                    # Extending it instead would draw what follows afresh too.
+                    attempt = choices[:start] + candidates[n_attempt] + choices[end:]
                 else:
-                    # replace start:end with random values
-                    replacement = []
-                    for i in range(start, end):
-                        node = nodes[i]
-                        if not node.was_forced:
-                            value = draw_choice(
-                                node.type, node.constraints, random=self.random
-                            )
-                            node = node.copy(with_value=value)
-                        replacement.append(node.value)
-
-                attempt = choices[:start] + tuple(replacement) + choices[end:]
-                result = self.engine.cached_test_function(attempt, extend="full")
+                    attempt = redraw
+                result = self.engine.cached_test_function(attempt)
 
                 if result.status is Status.OVERRUN:
                     continue  # pragma: no cover  # flakily covered
                 result = cast(ConjectureResult, result)
-                if not (
-                    len(attempt) == len(result.choices)
-                    and endswith(result.nodes, nodes[end:])
-                ):
-                    # Turns out this was a variable-length part, so grab the infix...
-                    for span1, span2 in zip(
-                        shrink_target.spans, result.spans, strict=False
-                    ):
-                        assert span1.start == span2.start
-                        assert span1.start <= start
-                        if span1.start == start and span1.end == end:
-                            result_end = span2.end
-                            break
-                    else:
-                        raise NotImplementedError("Expected matching prefixes")
-
-                    attempt = (
-                        choices[:start]
-                        + result.choices[start:result_end]
-                        + choices[end:]
-                    )
+                # The spans before this one are as they were, so it has the
+                # same index, unless the test case stopped before reaching it.
+                if span_index < len(result.spans):  # pragma: no branch
+                    result_end = result.spans[span_index].end
                     chunks[span_index].append(result.choices[start:result_end])
-                    result = self.engine.cached_test_function(attempt)
-
-                    if result.status is Status.OVERRUN:
-                        continue  # pragma: no cover  # flakily covered
-                    result = cast(ConjectureResult, result)
-                else:
-                    chunks[span_index].append(result.choices[start:end])
 
                 if shrink_target is not self.shrink_target:  # pragma: no cover
                     # If we've shrunk further without meaning to, bail out.
@@ -830,7 +804,7 @@ class Shrinker:
         spans = self.spans_starting_at[i]
         for _ in range(3):
             random_attempt = self.engine.cached_test_function(
-                [n.value for n in prefix], extend=len(nodes)
+                [n.value for n in prefix], suffix_limit=len(nodes)
             )
             if random_attempt.status < Status.VALID:
                 continue
@@ -1239,7 +1213,7 @@ class Shrinker:
             # by more steps. Re-run without the length limit to recover the
             # realigned tree, which the repair logic below can then act on.
             attempt = self.engine.cached_test_function(
-                [n.value for n in initial_attempt], extend="full"
+                [n.value for n in initial_attempt], suffix_limit=None
             )
             if attempt.status is Status.OVERRUN:
                 return False
