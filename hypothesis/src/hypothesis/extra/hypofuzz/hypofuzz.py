@@ -45,7 +45,7 @@ from hypothesis.core import (
     skip_exceptions_to_reraise,
 )
 from hypothesis.database import ListenerEventT
-from hypothesis.errors import StopTest
+from hypothesis.errors import BackendCannotProceed, StopTest
 from hypothesis.extra.hypofuzz import detection
 from hypothesis.extra.hypofuzz.bayes import (
     BehaviorRate,
@@ -68,6 +68,7 @@ from hypothesis.extra.hypofuzz.database import (
     convert_db_key,
 )
 from hypothesis.extra.hypofuzz.provider import HypofuzzProvider
+from hypothesis.extra.hypofuzz.solver import Solver, solver_available
 from hypothesis.extra.hypofuzz.utils import process_uuid
 from hypothesis.internal.branches import Tracer
 from hypothesis.internal.conjecture.data import (
@@ -191,6 +192,11 @@ class FuzzTarget:
         # Our posterior over how quickly mutation is discovering behaviors for
         # this target.
         self.rate = BehaviorRate()
+        self.solver = (
+            Solver(partial(self._execute_once, fatal=False), self.random)
+            if solver_available()
+            else None
+        )
 
     def _fail_fatally(self, exception: BaseException) -> NoReturn:
         cause: BaseException | None = exception
@@ -482,7 +488,7 @@ class FuzzTarget:
                 )
         self.save_report()
 
-    def _execute_once(self, data: ConjectureData) -> None:
+    def _execute_once(self, data: ConjectureData, *, fatal: bool = True) -> None:
         # Who observes this test case is up to data.observability. Data from
         # new_conjecture_data is observed by our provider, because it was
         # created with the provider instance.
@@ -504,12 +510,17 @@ class FuzzTarget:
                 self.state._execute_once_for_engine(data)
             except StopTest:
                 pass
-            except skip_exceptions_to_reraise():
+            except (BackendCannotProceed, *skip_exceptions_to_reraise()):
+                # BackendCannotProceed is for the engine driving a solver-based
+                # backend to handle, see hypothesis.extra.hypofuzz.solver.
                 raise
             except Exception as e:
                 # In case of a fatal error inside Hypothesis, because e.g. the
                 # property defines too many parameters, or because HypoFuzz has
                 # a bug in the args/kwargs we pass to self.state
+                if not fatal:
+                    # ...or in a solver, which is no reason to stop fuzzing.
+                    raise
                 self._fail_fatally(e)
 
         if time.perf_counter() > self.stop_shrinking_at:

@@ -27,6 +27,7 @@ from hypothesis.extra.hypofuzz import hypofuzz
 from hypothesis.extra.hypofuzz.bayes import BehaviorRate
 from hypothesis.extra.hypofuzz.database import HypofuzzDatabase
 from hypothesis.extra.hypofuzz.hypofuzz import (
+    FailedFatally,
     FuzzTarget,
     FuzzWorker,
     FuzzWorkerHub,
@@ -407,3 +408,19 @@ def test_target_rate_follows_what_fuzzing_finds():
     target.sample_rate(Random(0))
     assert target.rate.total_seconds == target.provider.elapsed_time_mutated > 0
     assert target.age >= target.rate.total_seconds
+
+
+def test_errors_are_only_fatal_when_fuzzing(monkeypatch):
+    _, (target,) = worker_with_targets(1)
+    target._enter_fixtures()
+
+    def broken(data):
+        raise RuntimeError("not the test's fault")
+
+    monkeypatch.setattr(target.state, "_execute_once_for_engine", broken)
+    with pytest.raises(RuntimeError):
+        target._execute_once(target.new_conjecture_data(), fatal=False)
+    assert not target.failed_fatally
+    with pytest.raises(FailedFatally):
+        target._execute_once(target.new_conjecture_data())
+    assert target.failed_fatally

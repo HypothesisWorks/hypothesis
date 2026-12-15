@@ -231,6 +231,9 @@ ignore-missing-imports = [
     "re._constants",  # typeshed only stubs the pre-3.11 names
     "re._parser",
     "grequests",
+    # optional, for extra.hypofuzz.solver
+    "crosshair.*",
+    "hypothesis_crosshair_provider",
 ]
 # django is typed but lacks py.typed
 replace-untyped-imports-with-any = ["django", "django.*"]
