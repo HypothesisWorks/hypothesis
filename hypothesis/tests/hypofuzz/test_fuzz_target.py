@@ -8,7 +8,6 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
-import math
 import textwrap
 import unittest
 from random import Random
@@ -210,11 +209,11 @@ def test_failure_is_never_missing_while_it_moves_to_shrunk(monkeypatch):
 
 
 def test_stops_shrinking_at_the_timeout(monkeypatch):
-    monkeypatch.setattr(hypofuzz, "SHRINK_TIMEOUT", -math.inf)
+    monkeypatch.setattr(hypofuzz, "SHRINK_TIMEOUT", 0)
 
     @given(st.integers())
     def test_a(n):
-        assert n != 123456
+        assert n < 1000
 
     db = HypofuzzDatabase(InMemoryExampleDatabase())
     target = FuzzTarget.from_hypothesis_test(test_a, database=db)
@@ -226,7 +225,10 @@ def test_stops_shrinking_at_the_timeout(monkeypatch):
     target._exit_fixtures()
 
     failures = db.failures(state=FailureState.SHRUNK)
-    assert list(failures.fetch(target.database_key)) == [(123456,)]
+    # we notice the timeout after at most one shrink, which can't reach the minimum
+    found = list(failures.fetch(target.database_key))
+    assert found
+    assert all(n > 1000 for (n,) in found)
 
 
 def test_error_after_interrupt_is_not_a_fatal_failure():
