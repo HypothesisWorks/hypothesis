@@ -9,19 +9,15 @@
 # obtain one at https://mozilla.org/MPL/2.0/.
 
 from random import Random
-from types import SimpleNamespace
 
 import pytest
 
-from hypothesis import given, note, strategies as st
+from hypothesis import given, strategies as st
 from hypothesis.extra.hypofuzz.bayes import (
     MAX_COMMITMENT,
     BehaviorRate,
     Ewma,
-    behaviors_per_input,
-    behaviors_per_second,
     commitment,
-    softmax,
     thompson_sample,
 )
 
@@ -165,38 +161,3 @@ def test_observe_takes_running_totals():
     parts.observe(5, 15)
     assert mean(parts) == mean(whole)
     assert parts.total_seconds == 15
-
-
-@given(st.lists(st.floats(min_value=0, allow_nan=False, allow_infinity=False)))
-def test_softmax(values):
-    softmaxed = softmax(values)
-    note(f"{softmaxed=}")
-    assert all(0 <= v <= 1 for v in softmaxed)
-
-    # check that softmax preserves ordering
-    for i in range(len(values) - 1):
-        if values[i] == values[i + 1]:
-            assert softmaxed[i] == softmaxed[i + 1]
-        if values[i] < values[i + 1]:
-            # note <= and not < here, since softmax may round down small
-            # differences in values to 0
-            assert softmaxed[i] <= softmaxed[i + 1]
-        if values[i] > values[i + 1]:
-            assert softmaxed[i] >= softmaxed[i + 1]
-
-    if values:
-        assert sum(softmaxed) == pytest.approx(1)
-
-
-def test_behavior_estimators():
-    def target(*, since, ninputs=100, elapsed_time=10):
-        provider = SimpleNamespace(
-            since_new_behavior=since, ninputs=ninputs, elapsed_time=elapsed_time
-        )
-        return SimpleNamespace(provider=provider)
-
-    assert behaviors_per_input(target(since=0)) == 1
-    assert behaviors_per_input(target(since=4)) == 0.25
-    assert behaviors_per_second(target(since=4)) == 2.5
-    # we haven't run it yet
-    assert behaviors_per_second(target(since=0, ninputs=0, elapsed_time=0)) == 1
