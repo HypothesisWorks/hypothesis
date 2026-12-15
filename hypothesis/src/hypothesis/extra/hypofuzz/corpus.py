@@ -24,15 +24,23 @@ from hypothesis.extra.hypofuzz.database import (
 )
 from hypothesis.internal.conjecture.choice import (
     ChoiceNode,
+    ChoicesHolesT,
     ChoiceT,
     choices_key,
 )
 from hypothesis.internal.conjecture.data import (
     ConjectureData,
     ConjectureResult,
+    Spans,
     Status,
 )
 from hypothesis.internal.conjecture.engine import ConjectureRunner
+from hypothesis.internal.conjecture.mutators import (
+    duplicate_span,
+    edit_sequence,
+    randomize_span,
+    replace_span,
+)
 from hypothesis.internal.conjecture.shrinker import Shrinker, sort_key
 from hypothesis.internal.escalation import InterestingOrigin
 from hypothesis.internal.observability import TestCaseObservation
@@ -124,6 +132,8 @@ class Corpus:
         self.corpus: set[Choices] = set()
         # For each fingerprint, what's the minimal covering choice sequence?
         self.fingerprints: dict[Fingerprint, NodesT] = {}
+        # the spans of each entry in fingerprints, which mutant() edits along
+        self.spans: dict[Fingerprint, Spans] = {}
         # How many times have we seen each branch since discovering our latest branch?
         self.behavior_counts: Counter[Behavior] = Counter()
         # if we have < 100% stability, one choice sequence might correspond
@@ -144,6 +154,7 @@ class Corpus:
 
     def _check_invariants(self) -> None:
         assert set().union(*self.fingerprints) == set(self.behavior_counts)
+        assert self.spans.keys() == self.fingerprints.keys()
 
         # under 100% stability, we expect these lengths to be equal. However, we
         # might execute choices A once with fingerprint F1 and again with a
@@ -179,7 +190,9 @@ class Corpus:
         save_observation: bool,
     ) -> None:
         assert observation.metadata.choice_nodes is not None
+        assert observation.metadata.choice_spans is not None
         self.fingerprints[fingerprint] = observation.metadata.choice_nodes
+        self.spans[fingerprint] = observation.metadata.choice_spans
         choices = Choices(tuple(n.value for n in observation.metadata.choice_nodes))
         if choices not in self.corpus:
             self._db.corpus.save(self.database_key, choices)
@@ -206,6 +219,43 @@ class Corpus:
             self._db.corpus_observations.fetch_all(self.database_key, choices)
         ):
             self._db.corpus_observations.delete(self.database_key, choices, observation)
+
+    def mutant(self, random: Random) -> ChoicesHolesT:
+        """An input from the corpus, with one edit which follows its structure:
+        the spans that Hypothesis recorded as each strategy drew its part.
+        """
+        fingerprints = list(self.fingerprints)
+        if not fingerprints:
+            return ()
+        # Each weight looks at every behavior of an input, which is slow for a
+        # large corpus, so we weigh a sample that any input might be in.
+        fingerprints = random.sample(fingerprints, min(len(fingerprints), 32))
+        # Favor inputs with a rare behavior. This is related to the AFL-fast
+        # trick, but doesn't track the transition probabilities - just node
+        # densities in the markov chain.
+        weights = [
+            1 / min((self.behavior_counts[b] for b in fingerprint), default=1)
+            for fingerprint in fingerprints
+        ]
+        parent, donor = random.choices(fingerprints, weights=weights, k=2)
+        spans = self.spans[parent]
+        choices = tuple(n.value for n in self.fingerprints[parent])
+        donor_choices = tuple(n.value for n in self.fingerprints[donor])
+        edits = [
+            lambda: duplicate_span(choices, spans, random),
+            lambda: replace_span(
+                choices, spans, donor_choices, self.spans[donor], random
+            ),
+            lambda: edit_sequence(choices, spans, random),
+            lambda: randomize_span(choices, spans, random),
+            # keep the start, and draw the rest afresh
+            lambda: choices[: random.randrange(len(choices) + 1)],
+        ]
+        for edit in random.sample(edits, len(edits)):
+            mutant = edit()
+            if mutant is not None and mutant != choices:
+                return mutant
+        return ()
 
     def would_change_coverage(
         self, fingerprint: Fingerprint, *, observation: TestCaseObservation

@@ -28,7 +28,8 @@ from hypothesis.extra.hypofuzz.database.models import (
     StatusCounts,
     WorkerIdentity,
 )
-from hypothesis.extra.hypofuzz.database.utils import ChoicesT, convert_db_key
+from hypothesis.extra.hypofuzz.database.utils import convert_db_key
+from hypothesis.internal.conjecture.choice import ChoicesT
 
 __all__ = [
     "ChoicesT",

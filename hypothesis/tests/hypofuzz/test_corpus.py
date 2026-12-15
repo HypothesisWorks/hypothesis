@@ -26,6 +26,7 @@ from hypothesis.extra.hypofuzz.corpus import (
 )
 from hypothesis.extra.hypofuzz.database import FailureState, HypofuzzDatabase
 from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
+from hypothesis.internal.conjecture.data import SpanRecord, Spans
 from hypothesis.internal.observability import ObservationMetadata, TestCaseObservation
 
 from tests.common.debug import minimal
@@ -72,7 +73,7 @@ def observations(
             phase=st.just(""),
             interesting_origin=st.builds(interesting_origin, n=st.integers()),
             choice_nodes=st.lists(nodes()).map(tuple),
-            choice_spans=st.just(None),
+            choice_spans=st.builds(Spans, st.builds(SpanRecord)),
         ),
     )
 

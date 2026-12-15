@@ -40,8 +40,8 @@ from hypothesis.extra.hypofuzz.database.models import (
     Report,
     WorkerIdentity,
 )
-from hypothesis.extra.hypofuzz.database.utils import ChoicesT, HashableIterable
-from hypothesis.internal.conjecture.choice import ChoiceT
+from hypothesis.extra.hypofuzz.database.utils import HashableIterable
+from hypothesis.internal.conjecture.choice import ChoicesT, ChoiceT
 
 test_keys_key = b"hypofuzz.test_keys"
 # a set of all known worker_uuids
