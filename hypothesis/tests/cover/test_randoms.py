@@ -510,3 +510,13 @@ def test_artificial_random_with_already_initialized_states_for_ids():
     data.states_for_ids = {}
     r = ArtificialRandom(note_method_calls=False, data=data)
     r.getstate()
+
+
+@given(st.randoms(use_true_random=False))
+def test_reseeding_does_not_replay_results_for_other_arguments(rnd):
+    rnd.seed(0)
+    rnd.randint(0, 10)
+    rnd.sample(range(10), 2)
+    rnd.seed(0)
+    assert 100 <= rnd.randint(100, 200) <= 200
+    assert len(rnd.sample(range(10), 5)) == 5

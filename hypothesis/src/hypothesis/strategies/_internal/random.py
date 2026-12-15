@@ -222,8 +222,10 @@ class ArtificialRandom(HypothesisRandom):
             key = (method, len(kwargs["seq"]))
         elif method == "shuffle":
             key = (method, len(kwargs["x"]))
+        elif method == "sample":
+            key = (method, len(kwargs["population"]), kwargs["k"])
         else:
-            key = (method, *sorted(kwargs))
+            key = (method, *sorted(kwargs.items()))
 
         try:
             result, self.__state = self.__state.next_states[key]
