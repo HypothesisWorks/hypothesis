@@ -1185,6 +1185,7 @@ class BackgroundWriteDatabase(ExampleDatabase):
         self._db = db
         self._queue: Queue[tuple[str, tuple[bytes, ...]]] = Queue()
         self._thread: Thread | None = None
+        self._error: Exception | None = None
 
     def _ensure_thread(self):
         if self._thread is None:
@@ -1203,17 +1204,29 @@ class BackgroundWriteDatabase(ExampleDatabase):
     def _worker(self) -> None:
         while True:
             method, args = self._queue.get()
-            getattr(self._db, method)(*args)
-            self._queue.task_done()
+            try:
+                getattr(self._db, method)(*args)
+            except Exception as err:
+                # Keep writing, and raise this from the next call instead.
+                self._error = self._error or err
+            finally:
+                self._queue.task_done()
 
     def _join(self, timeout: float | None = None) -> None:
         # copy of Queue.join with a timeout. https://bugs.python.org/issue9634
         with self._queue.all_tasks_done:
-            while self._queue.unfinished_tasks:
-                self._queue.all_tasks_done.wait(timeout)
+            self._queue.all_tasks_done.wait_for(
+                lambda: not self._queue.unfinished_tasks, timeout
+            )
+
+    def _raise_error_from_worker(self) -> None:
+        if (err := self._error) is not None:
+            self._error = None
+            raise err
 
     def fetch(self, key: bytes) -> Iterable[bytes]:
         self._join()
+        self._raise_error_from_worker()
         return self._db.fetch(key)
 
     def _write(self, method: str, args: tuple[bytes, ...]) -> None:
@@ -1221,6 +1234,7 @@ class BackgroundWriteDatabase(ExampleDatabase):
             # there are no threads to write from in the background
             getattr(self._db, method)(*args)
             return
+        self._raise_error_from_worker()
         self._ensure_thread()
         self._queue.put((method, args))
 
@@ -1335,6 +1349,8 @@ def _choices_from_bytes(buffer: bytes, /) -> tuple[ChoiceT, ...]:
             offset, size = _unpack_uleb128(buffer[idx:])
             idx += offset
         chunk = buffer[idx : idx + size]
+        if len(chunk) != size:
+            raise ValueError("truncated choice")
         idx += size
 
         if tag == 1:
@@ -1349,8 +1365,6 @@ def _choices_from_bytes(buffer: bytes, /) -> tuple[ChoiceT, ...]:
             parts.append(chunk.decode(errors="surrogatepass"))
     return tuple(parts)
 
-        if len(chunk) != size:
-            raise ValueError("truncated choice")
 
 def choices_from_bytes(buffer: bytes, /) -> tuple[ChoiceT, ...] | None:
     """

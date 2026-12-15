@@ -508,6 +508,27 @@ def test_database_directory_inaccessible(dirs, tmp_path, monkeypatch):
         tmp_path.chmod(0o600)  # So that pytest can clean up tmp_path later
 
 
+@skipif_emscripten  # writes are not deferred, so they raise immediately
+def test_background_write_database_survives_failed_writes():
+    class FailingDatabase(InMemoryExampleDatabase):
+        def save(self, key, value):
+            if value == b"bad":
+                raise OSError("disk full")
+            super().save(key, value)
+
+    db = BackgroundWriteDatabase(FailingDatabase())
+    db.save(b"a", b"bad")
+    db.save(b"a", b"good")
+    with pytest.raises(OSError, match="disk full"):
+        db.fetch(b"a")
+    assert set(db.fetch(b"a")) == {b"good"}
+
+    db.save(b"a", b"bad")
+    db._join()
+    with pytest.raises(OSError, match="disk full"):
+        db.save(b"a", b"other")
+
+
 def test_background_write_database():
     db = BackgroundWriteDatabase(InMemoryExampleDatabase())
     db.save(b"a", b"b")
