@@ -804,7 +804,11 @@ def data_frames(
                     (
                         c.name,
                         pandas.Series(
-                            np.zeros(dtype=c.dtype, shape=len(index)), dtype=c.dtype
+                            np.zeros(dtype=c.dtype, shape=len(index)),
+                            dtype=c.dtype,
+                            # or the frame is reindexed, and values at labels we
+                            # don't have become NaN whatever the dtype
+                            index=index,
                         ),
                     )
                     for c in rewritten_columns
