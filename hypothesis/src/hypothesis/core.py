@@ -741,6 +741,13 @@ class Stuff:
     selfy: Any
     args: tuple
     kwargs: dict
+        if global_force_seed is not None:
+            warnings.warn(
+                f"The --hypothesis-seed={global_force_seed} option has no effect "
+                "on this test, because it uses settings(derandomize=True).",
+                HypothesisWarning,
+                stacklevel=3,
+            )
     given_kwargs: dict
 
 

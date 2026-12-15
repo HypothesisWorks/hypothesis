@@ -43,7 +43,11 @@ CONTAINS_SEED_INSTRUCTION = re.compile(r"--hypothesis-seed=\d+", re.MULTILINE)
 
 @skipif_threading
 @pytest.mark.parametrize("seed", [0, 42, "foo"])
-def test_runs_repeatably_when_seed_is_set(seed, testdir):
+def test_runs_repeatably_when_seed_is_set(seed, testdir, monkeypatch):
+    # the seed has no effect on the derandomized tests of the CI profile
+    for key in _CI_VARS:
+        monkeypatch.delenv(key, raising=False)
+
     script = testdir.makepyfile(TEST_SUITE)
 
     results = [
@@ -120,3 +124,24 @@ def test_repeats_healthcheck_when_following_seed_instruction(
     )
     rerun2_output = "\n".join(rerun2.stdout.lines)
     assert "FailedHealthCheck" not in rerun2_output
+
+
+DERANDOMIZED_SUITE = """
+from hypothesis import given, settings
+import hypothesis.strategies as st
+
+@settings(database=None, derandomize={derandomize})
+@given(st.integers())
+def test(n):
+    pass
+"""
+
+
+@skipif_threading
+@pytest.mark.parametrize("derandomize", [True, False])
+def test_warns_that_seed_has_no_effect_on_derandomized_tests(derandomize, testdir):
+    script = testdir.makepyfile(DERANDOMIZED_SUITE.format(derandomize=derandomize))
+    result = testdir.runpytest(script, "--hypothesis-seed=0")
+    result.assert_outcomes(passed=1, warnings=int(derandomize))
+    if derandomize:
+        result.stdout.fnmatch_lines(["*--hypothesis-seed=0 option has no effect*"])
