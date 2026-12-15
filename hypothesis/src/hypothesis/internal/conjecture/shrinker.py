@@ -23,7 +23,9 @@ from typing import (
 
 from hypothesis.internal.conjecture.choice import (
     ChoiceNode,
+    ChoicesHolesT,
     ChoiceT,
+    Hole,
     ValueHole,
     choice_equal,
     choice_from_index,
@@ -38,7 +40,6 @@ from hypothesis.internal.conjecture.data import (
     Spans,
     Status,
     _Overrun,
-    draw_choice,
     no_recorded_value,
 )
 from hypothesis.internal.conjecture.junkdrawer import (
@@ -573,6 +574,11 @@ class Shrinker:
             # as freely-variable just because random sampling missed it.
             candidates = list(self._explain_candidates(start, end))
 
+            # Drawing this part afresh from its strategy might use more or fewer
+            # choices, and keeps those which follow it.
+            hole = Hole.for_span(spans[span_index])
+            redraw = (*choices[:start], hole, *choices[end:])
+
             # Run our experiments
             n_same_failures = 0
             note = "or any other generated value"
@@ -584,55 +590,24 @@ class Shrinker:
                     # stop early if we're seeing mostly invalid test cases
                     break  # pragma: no cover
 
+                attempt: ChoicesHolesT
                 if n_attempt < len(candidates):
-                    replacement = list(candidates[n_attempt])
+                    # If this makes the part draw more choices, then we have
+                    # none to give it, and the overrun is no evidence either way.
+                    # Extending it instead would draw what follows afresh too.
+                    attempt = choices[:start] + candidates[n_attempt] + choices[end:]
                 else:
-                    # replace start:end with random values
-                    replacement = []
-                    for i in range(start, end):
-                        node = nodes[i]
-                        if not node.was_forced:
-                            value = draw_choice(
-                                node.type, node.constraints, random=self.random
-                            )
-                            node = node.copy(with_value=value)
-                        replacement.append(node.value)
-
-                attempt = choices[:start] + tuple(replacement) + choices[end:]
-                result = self.engine.cached_test_function(attempt, suffix_limit=None)
+                    attempt = redraw
+                result = self.engine.cached_test_function(attempt)
 
                 if result.status is Status.OVERRUN:
                     continue  # pragma: no cover  # flakily covered
                 result = cast(ConjectureResult, result)
-                if not (
-                    len(attempt) == len(result.choices)
-                    and endswith(result.nodes, nodes[end:])
-                ):
-                    # Turns out this was a variable-length part, so grab the infix...
-                    for span1, span2 in zip(
-                        shrink_target.spans, result.spans, strict=False
-                    ):
-                        assert span1.start == span2.start
-                        assert span1.start <= start
-                        if span1.start == start and span1.end == end:
-                            result_end = span2.end
-                            break
-                    else:
-                        raise NotImplementedError("Expected matching prefixes")
-
-                    attempt = (
-                        choices[:start]
-                        + result.choices[start:result_end]
-                        + choices[end:]
-                    )
+                # The spans before this one are as they were, so it has the
+                # same index, unless the test case stopped before reaching it.
+                if span_index < len(result.spans):  # pragma: no branch
+                    result_end = result.spans[span_index].end
                     chunks[span_index].append(result.choices[start:result_end])
-                    result = self.engine.cached_test_function(attempt)
-
-                    if result.status is Status.OVERRUN:
-                        continue  # pragma: no cover  # flakily covered
-                    result = cast(ConjectureResult, result)
-                else:
-                    chunks[span_index].append(result.choices[start:end])
 
                 if shrink_target is not self.shrink_target:  # pragma: no cover
                     # If we've shrunk further without meaning to, bail out.
