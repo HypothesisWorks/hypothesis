@@ -9,6 +9,7 @@
 # obtain one at https://mozilla.org/MPL/2.0/.
 
 import bdb
+import math
 import threading
 import time
 from random import Random
@@ -17,10 +18,12 @@ import pytest
 
 from hypothesis import given, strategies as st
 from hypothesis.database import InMemoryExampleDatabase
-from hypothesis.extra.hypofuzz import solver as solver_module
+from hypothesis.extra.hypofuzz import hypofuzz, solver as solver_module
+from hypothesis.extra.hypofuzz.bayes import BehaviorRate
 from hypothesis.extra.hypofuzz.corpus import Choices
 from hypothesis.extra.hypofuzz.database import HypofuzzDatabase
 from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
+from hypothesis.extra.hypofuzz.provider import QueuePriority
 from hypothesis.extra.hypofuzz.solver import Solver, solver_available
 
 pytestmark = pytest.mark.skipif(
@@ -349,3 +352,317 @@ def test_time_limit_hurries_then_interrupts_then_waits():
     assert raised[0] == pytest.approx(0.1, abs=0.04)
     # we give whatever caught that ten times as long before trying again
     assert raised[1] == pytest.approx(0.6, abs=0.1)
+
+
+# How a target chooses between fuzzing and the solver
+
+
+def eager_to_solve(target, *, age=10_000.0):
+    # a posterior so optimistic that we choose the solver whenever we consider
+    # it, for a target which we've been fuzzing for a while.
+    target.solver_rate = BehaviorRate(prior_behaviors=1e9)
+    target.rate.update(behaviors=0, seconds=age)
+
+
+def consider_solver(target):
+    # we only consider the solver once we've run everything that's queued
+    target._choose_source_at = math.inf
+    while target.provider._choices_queue:
+        target.run_one()
+    target._choose_source_at = 0
+    target._maybe_use_solver()
+
+
+def fuzz(target, n=50):
+    # ...and then run whatever that leaves queued
+    while (n := n - 1) >= 0 or target.provider._choices_queue:
+        if target.has_found_failure:
+            break
+        target.run_one()
+
+
+def sessions(target, monkeypatch, *, fake=False):
+    """The arguments to each solver session which this target goes on to run."""
+    explore = target.solver.explore
+    calls = []
+
+    def recording(**kwargs):
+        calls.append(kwargs)
+        return [] if fake else explore(**kwargs)
+
+    monkeypatch.setattr(target.solver, "explore", recording)
+    return calls
+
+
+def probed(target, *, seconds_per_input):
+    """As if we had measured how long this target's solver takes."""
+    target.solver.replay_cost.update(seconds_per_input)
+    target.solver.time_per_input.update(seconds_per_input)
+    target.solver.shutdown.update(seconds_per_input)
+
+
+def unreplayed(target):
+    return len(target.provider.corpus.fingerprints)
+
+
+@given(st.integers())
+def fails_on_hard_branch(n):
+    assert n * 3 + 1 != MAGIC * 3 + 1
+
+
+def test_target_probes_and_then_explores(monkeypatch):
+    target = fuzz_target(fails_on_hard_branch)
+    fuzz(target)
+    eager_to_solve(target)
+    calls = sessions(target, monkeypatch)
+
+    consider_solver(target)
+    assert [call["probe"] for call in calls] == [True]
+    assert 0 < len(target.solver.replayed) <= hypofuzz.SOLVER_PROBE_SIZE
+    assert not target.has_found_failure
+
+    consider_solver(target)
+    assert [call["probe"] for call in calls] == [True, False]
+    # a session may be too short to get as far as the failure
+    for _ in range(50):
+        fuzz(target)
+        if target.has_found_failure:
+            break
+        consider_solver(target)
+    assert target.has_found_failure
+
+
+def test_solver_is_credited_with_what_it_finds():
+    target = fuzz_target(hard_branch)
+    fuzz(target)
+    eager_to_solve(target)
+    for _ in range(50):
+        consider_solver(target)
+        fuzz(target)
+        if target.provider.behaviors_by_origin[QueuePriority.SOLVER]:
+            break
+    assert target.provider.behaviors_by_origin[QueuePriority.SOLVER] > 0
+    target.sample_rate(Random(0))
+    assert target.solver_rate.total_seconds == target.solver.explore_time > 0
+    assert target.age == target.rate.total_seconds + target.solver.explore_time
+
+
+def test_probes_once_target_is_old_enough_whatever_the_rates(monkeypatch):
+    target = fuzz_target(hard_branch)
+    fuzz(target)
+    calls = sessions(target, monkeypatch, fake=True)
+    target.solver_rate = BehaviorRate(prior_behaviors=1e-9, prior_seconds=1e9)
+    # we guess that the solver takes a second for each input, and so won't
+    # try it until we've spent as long as that on this target.
+    monkeypatch.setattr(hypofuzz, "SOLVER_SLOWDOWN", 0)
+    target.solver.replay_cost.seconds = 1.0
+    monkeypatch.setattr(target.solver, "expect_inputs_to_take", lambda seconds: None)
+    consider_solver(target)
+    assert calls == []
+
+    target.rate.update(behaviors=0, seconds=10.0)
+    consider_solver(target)
+    (call,) = calls
+    assert call["probe"]
+    assert len(call["warm_start"]) == min(
+        unreplayed(target), hypofuzz.SOLVER_PROBE_SIZE
+    )
+    # for no longer than we've spent on the target so far
+    assert call["timeout"] == pytest.approx(target.age)
+
+
+def test_probe_does_not_make_a_target_more_attractive():
+    target = fuzz_target(hard_branch)
+    fuzz(target)
+    eager_to_solve(target)
+    session = target._plan_session()
+    assert session.probe
+    # it only costs us, so the worker sees what fuzzing would find
+    assert target.sample_rate(Random(0)) < 1e6
+
+
+def test_worker_sees_the_solver_rate_net_of_what_a_session_costs():
+    target = fuzz_target(hard_branch)
+    fuzz(target)
+    probed(target, seconds_per_input=1.0)
+    eager_to_solve(target, age=400.0)
+    session = target._plan_session()
+    assert not session.probe
+    assert session.cost == target.solver.switch_cost(unreplayed(target))
+    assert session.timeout == pytest.approx(math.sqrt(session.cost * target.age))
+    exploring = 1 - session.cost / session.timeout
+    assert 0.5 < exploring < 1
+    draws = [target.sample_rate(Random(i)) for i in range(20)]
+    expected = [
+        BehaviorRate(prior_behaviors=1e9).sample(Random(i)) * exploring
+        for i in range(20)
+    ]
+    assert sum(draws) == pytest.approx(sum(expected), rel=0.01)
+
+
+def test_worker_does_not_count_on_a_session_we_would_not_run():
+    target = fuzz_target(hard_branch)
+    fuzz(target)
+    probed(target, seconds_per_input=10.0)
+    # too young to commit for as long as a session would take
+    eager_to_solve(target, age=5.0)
+    assert target._plan_session() is None
+    assert target.sample_rate(Random(0)) < 1e6
+
+
+def test_target_does_not_use_solver_when_fuzzing_is_better(monkeypatch):
+    target = fuzz_target(hard_branch)
+    fuzz(target)
+    probed(target, seconds_per_input=0.01)
+    calls = sessions(target, monkeypatch, fake=True)
+    eager_to_solve(target)
+    target.solver_rate = BehaviorRate(prior_behaviors=1e-9, prior_seconds=1e9)
+    consider_solver(target)
+    assert calls == []
+
+
+def test_target_waits_until_a_session_would_be_worthwhile(monkeypatch):
+    target = fuzz_target(hard_branch)
+    fuzz(target)
+    probed(target, seconds_per_input=10.0)
+    calls = sessions(target, monkeypatch, fake=True)
+    eager_to_solve(target, age=5.0)
+    consider_solver(target)
+    assert calls == []
+    # we'll look again soon, in case it is by then
+    waiting = target._choose_source_at - target.provider.elapsed_time
+    assert waiting == pytest.approx(hypofuzz.MIN_COMMITMENT)
+
+    eager_to_solve(target)
+    consider_solver(target)
+    assert len(calls) == 1
+
+
+def test_session_is_long_enough_for_a_slow_test(monkeypatch):
+    target = fuzz_target(hard_branch)
+    fuzz(target)
+    probed(target, seconds_per_input=70.0)
+    calls = sessions(target, monkeypatch, fake=True)
+    cost = target.solver.switch_cost(unreplayed(target))
+    assert cost >= 140
+
+    # after a minute of fuzzing, it's too soon to commit for long enough to
+    # explore even one input.
+    eager_to_solve(target, age=60.0)
+    consider_solver(target)
+    assert calls == []
+    # After a few days we would, and for much longer than one input takes.
+    eager_to_solve(target, age=300_000.0)
+    consider_solver(target)
+    (call,) = calls
+    assert call["timeout"] >= cost + 70
+
+
+def test_cheap_switches_still_leave_time_for_an_input(monkeypatch):
+    target = fuzz_target(hard_branch)
+    fuzz(target)
+    probed(target, seconds_per_input=1.0)
+    # switching costs so little that we'd otherwise commit for less than the
+    # time one input takes
+    target.solver.replay_cost.seconds = target.solver.shutdown.seconds = 1e-6
+    calls = sessions(target, monkeypatch, fake=True)
+    eager_to_solve(target)
+    consider_solver(target)
+    (call,) = calls
+    assert call["timeout"] == pytest.approx(1.0, abs=0.01)
+
+
+def test_commits_to_fuzzing_for_as_long_as_it_would_to_the_solver(monkeypatch):
+    target = fuzz_target(hard_branch)
+    fuzz(target)
+    probed(target, seconds_per_input=1.0)
+    calls = sessions(target, monkeypatch, fake=True)
+    eager_to_solve(target, age=400.0)
+    target.solver_rate = BehaviorRate(prior_behaviors=1e-9, prior_seconds=1e9)
+    session = target._plan_session()
+    consider_solver(target)
+    assert calls == []
+    waiting = target._choose_source_at - target.provider.elapsed_time
+    assert waiting == pytest.approx(session.timeout, rel=0.01)
+    target._maybe_use_solver()
+    assert calls == []
+
+
+def test_reconsiders_straight_after_a_session(monkeypatch):
+    target = fuzz_target(hard_branch)
+    fuzz(target)
+    probed(target, seconds_per_input=1.0)
+    calls = sessions(target, monkeypatch, fake=True)
+    eager_to_solve(target)
+    consider_solver(target)
+    assert len(calls) == 1
+    target._maybe_use_solver()
+    assert len(calls) == 2
+
+
+def test_does_not_judge_the_solver_before_running_what_it_found(monkeypatch):
+    target = fuzz_target(hard_branch)
+    fuzz(target)
+    probed(target, seconds_per_input=1.0)
+    calls = sessions(target, monkeypatch, fake=True)
+    eager_to_solve(target)
+    consider_solver(target)
+    assert len(calls) == 1
+
+    # We have what the session found still to run, and its time already.
+    target.provider._enqueue(QueuePriority.SOLVER, (1,))
+    target.solver.explore_time += 100
+    target._maybe_use_solver()
+    assert len(calls) == 1
+    assert target._plan_session() is None
+    target._update_rates()
+    assert target.solver_rate.total_seconds == 0
+    # Once we've run it, we count the two together.
+    while target.provider._choices_queue:
+        target.run_one()
+    target._update_rates()
+    assert target.solver_rate.total_seconds == 100
+
+
+def test_target_without_solver_only_fuzzes():
+    target = fuzz_target(hard_branch)
+    target.solver = None
+    target._choose_source_at = 0
+    for _ in range(20):
+        target.run_one()
+    assert target._plan_session() is None
+    assert target.sample_rate(Random(0)) > 0
+    assert target.solver_rate.total_seconds == 0
+
+
+def test_exhausted_solver_is_not_used_again():
+    @given(st.booleans())
+    def two_paths(b):
+        if b:
+            pass
+
+    target = fuzz_target(two_paths)
+    fuzz(target)
+    providers = []
+
+    def execute(data):
+        providers.append(type(data.provider).__name__)
+        target._execute_once(data)
+
+    target.solver = Solver(execute, Random(0))
+    target.solver.explore(timeout=10)
+    assert target.solver.exhausted
+    assert set(providers) == {"CrossHairPrimitiveProvider"}
+    eager_to_solve(target)
+    assert target._plan_session() is None
+
+
+def test_solver_which_never_finishes_is_not_used_again(monkeypatch):
+    monkeypatch.setattr(solver_module, "HARD_LIMIT_GRACE", 0.2)
+    target = fuzz_target(never_returns)
+    target.solver = Solver(target._execute_once, Random(0))
+    target.solver.explore(timeout=0.2)
+    assert Solver.broken
+    # the time we lost counts against it
+    target._update_rates()
+    assert target.solver_rate.total_seconds > 0.6

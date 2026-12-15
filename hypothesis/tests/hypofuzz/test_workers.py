@@ -410,6 +410,29 @@ def test_target_rate_follows_what_fuzzing_finds():
     assert target.age >= target.rate.total_seconds
 
 
+def test_worker_asks_solver_sessions_to_stop_for_the_hub():
+    worker, (target,) = worker_with_targets(1)
+    hub_state = {"nodeids": [target.nodeid]}
+    worker.shared_state = {"hub_state": hub_state, "worker_state": {"nodeids": {}}}
+    worker.targets = {target.nodeid: target}
+    worker.worker_start = time.perf_counter()
+    assert not target.should_stop()
+
+    worker.step(budget=60)
+    # we have a minute, and the hub is happy for us to be fuzzing this
+    assert not target.should_stop()
+    hub_state["nodeids"] = []
+    assert target.should_stop()
+    hub_state["nodeids"] = [target.nodeid]
+    assert not target.should_stop()
+    hub_state["shutdown"] = True
+    assert target.should_stop()
+
+    del hub_state["shutdown"]
+    worker.step(budget=-1)
+    assert target.should_stop()
+
+
 def test_errors_are_only_fatal_when_fuzzing(monkeypatch):
     _, (target,) = worker_with_targets(1)
     target._enter_fixtures()
