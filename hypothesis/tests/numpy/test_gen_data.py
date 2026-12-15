@@ -1368,3 +1368,11 @@ def test_imprecise_elements_are_an_error(dtype, elements):
 @given(nps.arrays("float32", 10, elements=st.floats(1, 2, width=32), unique=True))
 def test_unique_float32_arrays_are_unique(arr):
     assert len(set(arr.tolist())) == 10
+
+
+@pytest.mark.parametrize("dtype", ["datetime64", "timedelta64"])
+def test_elements_kwargs_are_used_for_time_dtypes_without_units(dtype):
+    assert_all_examples(
+        nps.arrays(dtype, 5, elements={"allow_nan": False}),
+        lambda arr: not np.isnat(arr).any(),
+    )
