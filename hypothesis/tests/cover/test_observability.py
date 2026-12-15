@@ -1240,3 +1240,24 @@ def test_evicts_only_old_observations(tmp_path):
 
     assert not old.exists()
     assert recent.exists()
+
+
+def test_failing_explicit_example_is_reported_as_failed():
+    @example(1)
+    @example(2)
+    @settings(database=None)
+    @given(st.integers())
+    def f(x):
+        assert x != 2
+
+    with capture_observations() as observations, pytest.raises(AssertionError):
+        f()
+
+    passed, failed = (
+        tc for tc in observations if tc.how_generated == "explicit example"
+    )
+    assert passed.status == "passed"
+    assert failed.status == "failed"
+    assert failed.status_reason.startswith("AssertionError at ")
+    assert "assert x != 2" in failed.metadata.traceback
+    assert failed.metadata.reproduction_decorator is None
