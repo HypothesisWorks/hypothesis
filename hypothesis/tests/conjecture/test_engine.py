@@ -33,6 +33,7 @@ from hypothesis.database import (
 from hypothesis.errors import FailedHealthCheck, FlakyStrategyDefinition
 from hypothesis.internal.compat import PYPY, int_from_bytes
 from hypothesis.internal.conjecture import engine as engine_module
+from hypothesis.internal.conjecture.choice import Hole
 from hypothesis.internal.conjecture.data import ConjectureData, Overrun, Status
 from hypothesis.internal.conjecture.datatree import compute_max_children
 from hypothesis.internal.conjecture.engine import (
@@ -1517,14 +1518,14 @@ def test_does_not_cache_extended_prefix():
 
     runner = ConjectureRunner(test, settings=runner_settings, random=Random(0))
 
-    d1 = runner.cached_test_function((0,), extend=10)
+    d1 = runner.cached_test_function((0,), suffix_limit=10)
     assert runner.call_count == 1
-    d2 = runner.cached_test_function((0,), extend=10)
+    d2 = runner.cached_test_function((0,), suffix_limit=10)
     assert runner.call_count == 2
     assert d1.status is d2.status is Status.VALID
 
 
-def test_does_cache_if_extend_is_not_used():
+def test_does_cache_if_no_suffix_is_allowed():
     calls = 0
 
     def test(data):
@@ -1534,8 +1535,8 @@ def test_does_cache_if_extend_is_not_used():
 
     runner = ConjectureRunner(test, settings=runner_settings, random=Random(0))
 
-    d1 = runner.cached_test_function((b"\0"), extend=8)
-    d2 = runner.cached_test_function((b"\0"), extend=8)
+    d1 = runner.cached_test_function((b"\0"), suffix_limit=8)
+    d2 = runner.cached_test_function((b"\0"), suffix_limit=8)
     assert d1.status == d2.status == Status.VALID
     assert d1.choices == d2.choices
     assert calls == 1
@@ -1551,7 +1552,7 @@ def test_does_result_for_reuse():
 
     runner = ConjectureRunner(test, settings=runner_settings, random=Random(0))
 
-    d1 = runner.cached_test_function((b"\0"), extend=8)
+    d1 = runner.cached_test_function((b"\0"), suffix_limit=8)
     d2 = runner.cached_test_function(d1.choices)
     assert d1.status == d2.status == Status.VALID
     assert d1.nodes == d2.nodes
@@ -1571,7 +1572,7 @@ def test_does_not_use_cached_overrun_if_extending():
 
     # the choice sequence of (1,) maps to an overrun in the cache, but we
     # do not want to use this cache entry if we're extending.
-    data = runner.cached_test_function((1,), extend=1)
+    data = runner.cached_test_function((1,), suffix_limit=1)
     assert data.status == Status.VALID
     assert runner.call_count == 2
 
@@ -1583,11 +1584,11 @@ def test_uses_cached_overrun_if_not_extending():
 
     runner = ConjectureRunner(test, settings=runner_settings, random=Random(0))
 
-    data = runner.cached_test_function((1,), extend=0)
+    data = runner.cached_test_function((1,), suffix_limit=0)
     assert data.status is Status.OVERRUN
     assert runner.call_count == 1
 
-    data = runner.cached_test_function((1,), extend=0)
+    data = runner.cached_test_function((1,), suffix_limit=0)
     assert data.status is Status.OVERRUN
     assert runner.call_count == 1
 
@@ -1660,7 +1661,7 @@ def test_overruns_with_extend_are_not_cached(node):
     assert data.status is Status.OVERRUN
 
     # cache miss
-    data = runner.cached_test_function([node.value], extend="full")
+    data = runner.cached_test_function([node.value], suffix_limit=None)
     assert runner.call_count == 2
     assert data.status is Status.VALID
 
@@ -1887,3 +1888,46 @@ def test_flaky_strategy_definition_reports_stateful_steps(monkeypatch):
     with capture_out() as out, pytest.raises(FlakyStrategyDefinition):
         ConjectureRunner(test, settings=settings(database=None)).run()
     assert "Steps leading up to this error" in out.getvalue()
+
+
+def test_stops_once_holes_are_filled_if_it_knows_the_result():
+    bodies = 0
+
+    def tf(data):
+        nonlocal bodies
+        data.draw(st.booleans())
+        bodies += 1
+        data.draw_integer(0, 2**64)
+
+    runner = ConjectureRunner(tf, settings=runner_settings, random=Random(0))
+    for b in (True, False):
+        runner.cached_test_function((b, 7))
+    assert (bodies, runner.call_count) == (2, 2)
+    # whichever boolean fills the hole, we've seen what the test does with it
+    for _ in range(20):
+        assert runner.cached_test_function((Hole(), 7)).choices[1] == 7
+    assert (bodies, runner.call_count) == (2, 2)
+
+
+def test_carries_on_once_holes_are_filled_if_the_result_is_new():
+    starts = bodies = 0
+
+    def tf(data):
+        nonlocal starts, bodies
+        starts += 1
+        data.draw(st.integers(0, 2**64))
+        bodies += 1
+
+    runner = ConjectureRunner(tf, settings=runner_settings, random=Random(0))
+    for n in range(1, 4):
+        result = runner.cached_test_function((Hole(),))
+        # and it's now a test case which we've run, like any other
+        assert runner.cached_test_function(result.choices) is result
+        # having drawn the choices for it once, not once to see and once to run
+        assert (starts, bodies, runner.call_count) == (n, n, n)
+
+
+def test_cannot_ask_for_an_error_on_discard_with_a_hole():
+    runner = ConjectureRunner(lambda data: None, settings=runner_settings)
+    with pytest.raises(AssertionError):
+        runner.cached_test_function((Hole(),), error_on_discard=True)

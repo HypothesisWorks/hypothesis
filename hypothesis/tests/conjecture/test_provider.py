@@ -381,7 +381,7 @@ def test_case_lifetime():
         # we create a new provider each time we *try* to generate an input to the
         # test function, but this could be filtered out, discarded as duplicate,
         # etc. We also sometimes try predetermined inputs to the test function,
-        # such as ChoiceTemplate(type="simplest"), which does not entail creating
+        # such as the simplest test case, which does not entail creating
         # providers. These two facts combined mean that the number of inits could be
         # anywhere reasonably close to the number of function calls.
         assert (
@@ -449,7 +449,7 @@ def test_realize():
 
         test_function()
 
-        # first draw is 0 from ChoiceTemplate(type="simplest")
+        # first draw is 0 from the simplest test case
         assert values[0] == 0
         assert all(n == RealizeProvider.REALIZED for n in values[1:])
 
@@ -509,7 +509,7 @@ def test_realization_with_observability():
 
     test_cases = [tc for tc in observations if tc.type == "test_case"]
     assert {tc.representation for tc in test_cases} == {
-        # from the first ChoiceTemplate(type="simplest") example
+        # from the first, simplest example
         "test_function(\n    data=data(...),\n)\nDraw 1: 0",
         # from all other examples
         f"test_function(\n    data=data(...),\n)\nDraw 1: {RealizeProvider.REALIZED}",

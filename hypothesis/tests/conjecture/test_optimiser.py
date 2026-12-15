@@ -142,7 +142,7 @@ def test_targeting_can_drive_length_very_high():
     # extend here to ensure we get a valid (non-overrun) test case. The
     # outcome of the test case doesn't really matter as long as we have
     # something for the runner to optimize.
-    runner.cached_test_function([], extend=50)
+    runner.cached_test_function([], suffix_limit=50)
 
     try:
         runner.optimise_targets()

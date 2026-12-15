@@ -17,7 +17,6 @@ from functools import lru_cache
 from typing import (
     TYPE_CHECKING,
     Any,
-    Literal,
     TypeAlias,
     cast,
 )
@@ -375,7 +374,7 @@ class Shrinker:
 
         # Because the shrinker is also used to `pareto_optimise` in the target phase,
         # we sometimes want to allow extending buffers instead of aborting at the end.
-        self.__extend: Literal["full"] | int = "full" if in_target_phase else 0
+        self.__suffix_limit = None if in_target_phase else 0
         self.should_explain = explain
 
     @derived_value  # type: ignore
@@ -425,7 +424,7 @@ class Shrinker:
             return (False, None)
 
         result = self.engine.cached_test_function(
-            [n.value for n in nodes], extend=self.__extend
+            [n.value for n in nodes], suffix_limit=self.__suffix_limit
         )
         previous = self.shrink_target
         self.incorporate_test_data(result)
@@ -600,7 +599,7 @@ class Shrinker:
                         replacement.append(node.value)
 
                 attempt = choices[:start] + tuple(replacement) + choices[end:]
-                result = self.engine.cached_test_function(attempt, extend="full")
+                result = self.engine.cached_test_function(attempt, suffix_limit=None)
 
                 if result.status is Status.OVERRUN:
                     continue  # pragma: no cover  # flakily covered
@@ -830,7 +829,7 @@ class Shrinker:
         spans = self.spans_starting_at[i]
         for _ in range(3):
             random_attempt = self.engine.cached_test_function(
-                [n.value for n in prefix], extend=len(nodes)
+                [n.value for n in prefix], suffix_limit=len(nodes)
             )
             if random_attempt.status < Status.VALID:
                 continue
@@ -1239,7 +1238,7 @@ class Shrinker:
             # by more steps. Re-run without the length limit to recover the
             # realigned tree, which the repair logic below can then act on.
             attempt = self.engine.cached_test_function(
-                [n.value for n in initial_attempt], extend="full"
+                [n.value for n in initial_attempt], suffix_limit=None
             )
             if attempt.status is Status.OVERRUN:
                 return False

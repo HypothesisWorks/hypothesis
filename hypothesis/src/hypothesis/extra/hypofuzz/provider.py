@@ -47,8 +47,8 @@ from hypothesis.extra.hypofuzz.utils import lerp, process_uuid
 from hypothesis.internal.conjecture.choice import (
     ChoiceConstraintsT,
     ChoiceT,
-    ChoiceTemplate,
     ChoiceTypeT,
+    Hole,
     choice_permitted,
     choices_size,
 )
@@ -85,11 +85,10 @@ CHOICE_TYPES: dict[type, ChoiceTypeT] = {
 }
 
 
-# like choices_size, but handles ChoiceTemplate
-def _choices_size(choices: tuple[ChoiceT | ChoiceTemplate, ...]) -> int:
+# like choices_size, but handles Hole
+def _choices_size(choices: tuple[ChoiceT | Hole, ...]) -> int:
     return sum(
-        1 if isinstance(choice, ChoiceTemplate) else choices_size([choice])
-        for choice in choices
+        1 if isinstance(choice, Hole) else choices_size([choice]) for choice in choices
     )
 
 
@@ -317,7 +316,7 @@ class HypofuzzProvider(PrimitiveProvider):
         # TODO: do we need/want this?
         # self._enqueue(
         #     ReplayPriority.COVERING,
-        #     (ChoiceTemplate(type="simplest", count=None),),
+        #     (),
         # )
         for choices in self.db.corpus.fetch(self.database_key):
             self._enqueue(QueuePriority.COVERING_REPLAY, choices)
@@ -450,8 +449,8 @@ class HypofuzzProvider(PrimitiveProvider):
             # replay_queue on on_event, but we check again here, since we might have
             # executed it in the interim.
             if (
-                # Choices doesn't handle ChoiceTemplate
-                all(not isinstance(choice, ChoiceTemplate) for choice in choices)
+                # Choices doesn't handle Hole
+                all(not isinstance(choice, Hole) for choice in choices)
                 and Choices(choices) in self.corpus.corpus
             ):
                 continue

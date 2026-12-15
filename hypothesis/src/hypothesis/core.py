@@ -1384,7 +1384,12 @@ class StateForActualGivenExecution:
             except BackendCannotProceed:
                 data.events = {}
 
-            if data.observability and not backend_cannot_proceed:
+            if (
+                data.observability
+                and not backend_cannot_proceed
+                # this wasn't a test case, only the start of one we've had before
+                and not data.stopped_as_known
+            ):
                 if runner := getattr(self, "_runner", None):
                     phase = runner._current_phase
                 else:  # pragma: no cover  # in case of messing with internals
@@ -1571,7 +1576,7 @@ class StateForActualGivenExecution:
 
             ran_test_case = runner.new_conjecture_data(
                 falsifying_test_case.choices,
-                max_choices=len(falsifying_test_case.choices),
+                suffix_limit=0,
             )
             ran_test_case.span_comments = falsifying_test_case.span_comments
             tb = None

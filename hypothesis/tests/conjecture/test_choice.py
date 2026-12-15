@@ -26,7 +26,6 @@ from hypothesis import (
 from hypothesis.errors import StopTest
 from hypothesis.internal.conjecture.choice import (
     ChoiceNode,
-    ChoiceTemplate,
     choice_constraints_equal,
     choice_equal,
     choice_from_index,
@@ -47,7 +46,6 @@ from hypothesis.internal.conjecture.datatree import (
     all_children,
     compute_max_children,
 )
-from hypothesis.internal.conjecture.engine import choice_count
 from hypothesis.internal.conjecture.provider_conformance import integer_constraints
 from hypothesis.internal.floats import SMALLEST_SUBNORMAL, next_down, next_up
 from hypothesis.internal.intervalsets import IntervalSet
@@ -767,26 +765,10 @@ def test_choice_size_matches_choices_size(node):
     assert choice_size(node.value) == choices_size([node.value])
 
 
-@given(st.integers(min_value=1))
-def test_node_template_count(n):
-    node = ChoiceTemplate(type="simplest", count=n)
-    assert choice_count([node]) == n
-
-
-def test_node_template_to_overrun():
-    data = ConjectureData.for_choices([1, ChoiceTemplate("simplest", count=5)])
-    data.draw_integer()
-    with pytest.raises(StopTest):
-        for _ in range(10):
-            data.draw_integer()
-
-    assert data.status is Status.OVERRUN
-
-
-def test_node_template_single_node_overruns():
-    # test for when drawing a single node takes more than BUFFER_SIZE, while in
-    # the ChoiceTemplate case
-    data = ConjectureData.for_choices((ChoiceTemplate("simplest", count=1),))
+def test_simplest_suffix_single_node_overruns():
+    # test for when drawing a single node takes more than BUFFER_SIZE, while
+    # drawing the simplest choices once the prefix runs out
+    data = ConjectureData(prefix=(), random=None, suffix="simplest")
     with pytest.raises(StopTest):
         data.draw_bytes(10_000, 10_000)
 
@@ -794,10 +776,10 @@ def test_node_template_single_node_overruns():
 
 
 @given(nodes())
-def test_node_template_simplest_is_actually_trivial(node):
+def test_simplest_suffix_is_actually_trivial(node):
     # TODO_IR node.trivial is sound but not complete for floats.
     assume(node.type != "float")
-    data = ConjectureData.for_choices((ChoiceTemplate("simplest", count=1),))
+    data = ConjectureData(prefix=(), random=None, suffix="simplest")
     getattr(data, f"draw_{node.type}")(**node.constraints)
     assert len(data.nodes) == 1
     assert data.nodes[0].trivial
@@ -987,20 +969,3 @@ def test_choices_key_distinguishes_weird_cases(choices1, choices2):
 def test_choices_key_is_tuple_of_choice_keys(nodes):
     choices = [node.value for node in nodes]
     assert choices_key(choices) == tuple(choice_key(choice) for choice in choices)
-
-
-def test_node_template_overrun():
-    # different code path for overruning the ChoiceTemplate count, not BUFFER_SIZE.
-    cd = ConjectureData(
-        random=None,
-        prefix=[ChoiceTemplate("simplest", count=2)],
-        max_choices=100,
-    )
-
-    cd.draw_integer()
-    cd.draw_integer()
-    try:
-        cd.draw_integer()
-    except StopTest:
-        pass
-    assert cd.status is Status.OVERRUN
