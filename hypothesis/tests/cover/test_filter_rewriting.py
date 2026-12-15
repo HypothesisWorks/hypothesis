@@ -37,7 +37,11 @@ from hypothesis.strategies._internal.numbers import FloatStrategy, IntegersStrat
 from hypothesis.strategies._internal.strategies import FilteredStrategy, MappedStrategy
 from hypothesis.strategies._internal.strings import BytesStrategy, TextStrategy
 
-from tests.common.debug import check_can_generate_examples
+from tests.common.debug import (
+    assert_all_examples,
+    check_can_generate_examples,
+    find_any,
+)
 from tests.common.utils import fails_with
 
 A_FEW = 15  # speed up massively-parametrized tests
@@ -1003,3 +1007,23 @@ def test_partial_placeholder():
         st.integers(-5, 5).filter(partial(operator.eq, Placeholder, 3))
     )
     assert (s.start, s.end) == (3, 3)
+
+
+@pytest.mark.parametrize(
+    "base, method",
+    [
+        (st.text(" a"), str.split),
+        (st.text(" a"), str.rsplit),
+        (st.binary(), bytes.split),
+        (st.binary(), bytes.rsplit),
+    ],
+)
+def test_filter_by_split_excludes_whitespace_only_strings(base, method):
+    assert_all_examples(base.filter(method), method)
+
+
+@pytest.mark.parametrize(
+    "base, method", [(st.text(), str.isascii), (st.binary(), bytes.isascii)]
+)
+def test_filter_by_isascii_allows_empty_string(base, method):
+    find_any(base.filter(method), lambda x: not x)
