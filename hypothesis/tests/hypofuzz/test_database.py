@@ -41,7 +41,9 @@ from hypothesis.extra.hypofuzz.database.database import (
     rolling_observations_key,
 )
 from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
+from hypothesis.internal.branches import Tracer
 from hypothesis.internal.conjecture.choice import choice_equal
+from hypothesis.internal.conjecture.data import ConjectureData
 
 from tests.hypofuzz.common import (
     BASIC_TEST_CODE,
@@ -154,6 +156,36 @@ def test_adds_failures_to_database():
 
     # we should have fully shrunk the failure
     assert not list(db.failures(state=FailureState.UNSHRUNK).fetch(target.database_key))
+
+
+def test_shrinks_and_explains_each_distinct_failure():
+    db = HypofuzzDatabase(InMemoryExampleDatabase())
+
+    @given(st.integers())
+    def test_a(x):
+        if x >= 1000:
+            too_big = True
+            assert not too_big
+        if x >= 500:
+            raise ValueError
+
+    target = FuzzTarget.from_hypothesis_test(test_a, database=db)
+    target._enter_fixtures()
+    target.run_one()
+    data = ConjectureData.for_choices((123456,))
+    target._execute_once(data)
+    # shrinking the first failure towards 1000 runs into the second
+    target._shrink_failures(data.as_result())
+
+    failures = db.failures(state=FailureState.SHRUNK)
+    assert set(failures.fetch(target.database_key)) == {(500,), (1000,)}
+    observation = db.failure_observations(state=FailureState.SHRUNK).fetch(
+        target.database_key, (1000,)
+    )
+    assert observation.status_reason.startswith("AssertionError")
+    if Tracer.can_trace():
+        assert "always and only run by failing" in observation.metadata.explanation
+        assert __file__ in observation.metadata.explanation
 
 
 def test_database_keys_incorporate_parametrization(tmp_path):

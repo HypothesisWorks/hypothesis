@@ -11,11 +11,10 @@
 """Adaptive fuzzing for property-based tests using Hypothesis."""
 
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator, Set
+from collections.abc import Iterator, Set
 from random import Random
 from typing import TYPE_CHECKING
 
-from hypothesis import settings
 from hypothesis.extra.hypofuzz.database import (
     ChoicesT,
     FailureState,
@@ -29,19 +28,16 @@ from hypothesis.internal.conjecture.choice import (
     choices_key,
 )
 from hypothesis.internal.conjecture.data import (
-    ConjectureData,
-    ConjectureResult,
     Spans,
     Status,
 )
-from hypothesis.internal.conjecture.engine import ConjectureRunner
 from hypothesis.internal.conjecture.mutators import (
     duplicate_span,
     edit_sequence,
     randomize_span,
     replace_span,
 )
-from hypothesis.internal.conjecture.shrinker import Shrinker, sort_key
+from hypothesis.internal.conjecture.shrinker import sort_key
 from hypothesis.internal.escalation import InterestingOrigin
 from hypothesis.internal.observability import TestCaseObservation
 
@@ -90,29 +86,6 @@ class Choices:
 
     def __getitem__(self, i: int) -> ChoiceT:
         return self.choices[i]
-
-
-def get_shrinker(
-    fn: Callable[[ConjectureData], None],
-    *,
-    initial: ConjectureData | ConjectureResult,
-    predicate: Callable[..., bool],
-    random: Random,
-    explain: bool = False,
-) -> Shrinker:
-    return Shrinker(
-        # don't pass our database to the shrinker; we'll manage writing failures
-        # to the database ourselves, outside of the shrinker context.
-        ConjectureRunner(
-            fn,
-            random=random,
-            settings=settings(deadline=None),
-        ),
-        initial=initial,
-        predicate=predicate,
-        allow_transition=None,
-        explain=explain,
-    )
 
 
 class Corpus:
