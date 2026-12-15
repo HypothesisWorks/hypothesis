@@ -11,7 +11,6 @@
 import dataclasses
 import json
 import math
-import sys
 from enum import Enum
 from types import SimpleNamespace
 
@@ -20,7 +19,6 @@ from sortedcontainers import SortedList
 
 from hypothesis import given, strategies as st
 from hypothesis.database import InMemoryExampleDatabase
-from hypothesis.extra.hypofuzz import coverage
 from hypothesis.extra.hypofuzz.corpus import Choices
 from hypothesis.extra.hypofuzz.database import (
     FailureState,
@@ -223,85 +221,6 @@ def test_corpus_entry():
 )
 def test_ignores_database_events_it_does_not_understand(event):
     assert DatabaseEvent.from_event(event) is None
-
-
-def source_to_trace(x):
-    if x:
-        return 1
-    return 2
-
-
-def branch_offsets(code):
-    """Record the (source, destination) offsets of each branch taken in code."""
-    seen = []
-    monitoring = sys.monitoring
-    tool = monitoring.DEBUGGER_ID
-    monitoring.use_tool_id(tool, "test")
-    try:
-        monitoring.register_callback(
-            tool, monitoring.events.BRANCH, lambda c, src, dst: seen.append((src, dst))
-        )
-        monitoring.set_local_events(tool, code, monitoring.events.BRANCH)
-        source_to_trace(True)
-        source_to_trace(False)
-    finally:
-        monitoring.free_tool_id(tool)
-    return seen
-
-
-# sys.monitoring callbacks and trace functions are invisible to coverage, so we
-# call ours directly.
-@pytest.mark.skipif(sys.version_info < (3, 12), reason="needs sys.monitoring")
-def test_trace_branch_resolves_and_caches(monkeypatch):
-    monkeypatch.setattr(coverage, "should_trace", lambda fname: True)
-    code = source_to_trace.__code__
-    offsets = branch_offsets(code)
-    assert offsets
-
-    collector = coverage.CoverageCollector()
-    for _ in range(2):  # the second time is from the cache
-        for source, destination in offsets:
-            assert collector.trace_branch(code, source, destination) is None
-    assert {branch.start.filename for branch in collector.branches} == {__file__}
-    assert len(collector.branches) == len(set(offsets))
-
-
-@pytest.mark.skipif(sys.version_info < (3, 12), reason="needs sys.monitoring")
-def test_trace_branch_disables_untraced_code(monkeypatch):
-    code = source_to_trace.__code__
-    monkeypatch.setattr(coverage, "should_trace", lambda fname: False)
-    collector = coverage.CoverageCollector()
-    # an offset we haven't seen, so that it isn't cached
-    assert collector.trace_branch(code, 0, 0) is sys.monitoring.DISABLE
-    assert not collector.branches
-
-
-@pytest.mark.skipif(sys.version_info < (3, 12), reason="needs sys.monitoring")
-def test_trace_branch_disables_code_without_positions(monkeypatch):
-    monkeypatch.setattr(coverage, "should_trace", lambda fname: True)
-    code = SimpleNamespace(
-        co_filename="no_positions.py", co_positions=lambda: [(None,) * 4] * 2
-    )
-    collector = coverage.CoverageCollector()
-    assert collector.trace_branch(code, 0, 2) is sys.monitoring.DISABLE
-
-
-def test_line_tracer(monkeypatch):
-    monkeypatch.setattr(coverage, "should_trace", lambda fname: fname == "traced.py")
-    collector = coverage.CoverageCollector()
-
-    def frame(filename, lineno):
-        return SimpleNamespace(
-            f_code=SimpleNamespace(co_filename=filename), f_lineno=lineno
-        )
-
-    assert collector.trace_pre_312(frame("other.py", 1), "call", None) is None
-    trace = collector.trace_pre_312
-    assert collector.trace_pre_312(frame("traced.py", 1), "call", None) == trace
-    assert collector.trace_pre_312(frame("traced.py", 1), "line", None) == trace
-    assert collector.trace_pre_312(frame("traced.py", 2), "line", None) == trace
-    (branch,) = collector.branches
-    assert (branch.start.line, branch.end.line) == (1, 2)
 
 
 @pytest.mark.parametrize("state", [None, FailureState.SHRUNK])

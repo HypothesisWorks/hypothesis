@@ -23,6 +23,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, timedelta
+from enum import IntFlag
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock
@@ -54,6 +55,7 @@ from hypothesis.internal.intervalsets import IntervalSet
 from hypothesis.utils.deprecation import note_deprecation
 
 if TYPE_CHECKING:
+    from hypothesis.internal.branches import Branch
     from hypothesis.internal.conjecture.data import ConjectureData, Spans, Status
 
 
@@ -130,6 +132,23 @@ def deliver_to_file(observation: Observation) -> None:  # pragma: no cover
             lock.release()
 
 
+class Coverage(IntFlag):
+    """
+    Which coverage information to collect, for |ObservabilityConfig|.
+    ``False`` and ``True`` are shorthand for ``NONE`` and ``LINES``, and
+    ``LINES | BRANCHES`` collects both.
+
+    ``BRANCHES`` collects the set of branches taken by each test case, as
+    ``observation.metadata.coverage_branches``. That set is designed to be
+    cheap to collect for every test case, and is not included when an
+    observation is serialized.
+    """
+
+    NONE = 0
+    LINES = 1
+    BRANCHES = 2
+
+
 @dataclass(slots=True, frozen=True)
 class ObservabilityConfig:
     """
@@ -166,7 +185,7 @@ class ObservabilityConfig:
         its own thread-safety - as |deliver_to_file| is.
     """
 
-    coverage: bool = True
+    coverage: bool | Coverage = True
     choices: bool = False
     callbacks: tuple[CallbackThreadT, ...] = (deliver_to_file,)
 
@@ -179,11 +198,9 @@ class ObservabilityConfig:
             return self
         if not isinstance(other, ObservabilityConfig):
             return NotImplemented
-        # max() rather than `or`, so that this generalizes to ordered enums
-        # ("collect the most detail either config asks for").
         return ObservabilityConfig(
-            coverage=max(self.coverage, other.coverage),
-            choices=max(self.choices, other.choices),
+            coverage=Coverage(self.coverage) | Coverage(other.coverage),
+            choices=self.choices or other.choices,
             callbacks=self.callbacks
             + tuple(f for f in other.callbacks if f not in self.callbacks),
         )
@@ -329,6 +346,8 @@ class ObservationMetadata:
     status_reason_location: str | None
     choice_nodes: tuple[ChoiceNode, ...] | None
     choice_spans: Optional["Spans"]
+    # only in memory: see Coverage.BRANCHES
+    coverage_branches: frozenset["Branch"] | None = None
 
     def to_json(self) -> dict[str, Any]:
         data = {
@@ -366,8 +385,9 @@ class ObservationMetadata:
                 ]
             ),
         }
-        # check that we didn't forget one
-        assert len(data) == len(dataclasses.fields(self))
+        # check that we didn't forget one. coverage_branches is deliberately
+        # left out: it is large, and only useful in memory.
+        assert len(data) == len(dataclasses.fields(self)) - 1
         return data
 
 
@@ -566,6 +586,7 @@ def make_testcase(
     timing: dict[str, float],
     arguments: dict | None = None,
     coverage: dict[str, list[int]] | None = None,
+    coverage_branches: frozenset["Branch"] | None = None,
     phase: str | None = None,
     backend_metadata: dict[str, Any] | None = None,
     status: (
@@ -632,6 +653,7 @@ def make_testcase(
         "status_reason_location": status_reason_location,
         "choice_nodes": data.nodes if include_choices else None,
         "choice_spans": data.spans if include_choices else None,
+        "coverage_branches": coverage_branches,
         **_system_metadata(),
         # unpack last so it takes precedence for duplicate keys
         **(metadata or {}),

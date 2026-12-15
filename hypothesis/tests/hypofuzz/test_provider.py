@@ -21,7 +21,6 @@ from hypothesis._settings import local_settings
 from hypothesis.control import BuildContext
 from hypothesis.database import InMemoryExampleDatabase
 from hypothesis.extra.hypofuzz import provider
-from hypothesis.extra.hypofuzz.coverage import CoverageCollector
 from hypothesis.extra.hypofuzz.database import (
     ChoicesT,
     DatabaseEvent,
@@ -37,6 +36,7 @@ from hypothesis.extra.hypofuzz.provider import (
     QueuePriority,
     bucket_features,
 )
+from hypothesis.internal.branches import Tracer
 from hypothesis.internal.conjecture.choice import (
     Hole,
     choice_equal,
@@ -53,14 +53,6 @@ from hypothesis.internal.reflection import function_digest
 from tests.common.debug import minimal
 from tests.hypofuzz.strategies import nodes
 from tests.hypofuzz.test_database import observations
-
-
-class EmptyCoverageCollector(CoverageCollector):
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        pass
 
 
 def _assert_priority(target: FuzzTarget, priorities: Sequence[QueuePriority]) -> None:
@@ -85,14 +77,6 @@ def _data(
         random=random,
         prefix=prefix,
         provider=HypofuzzProvider,
-        # We're calling provider.per_test_case_manager
-        # in test cases, which works fine when running normally through pytest,
-        # but not when running through hypofuzz, since there is a sys.monitoring
-        # tool collision in our coverage collection.
-        #
-        # We don't rely on coverage collection in these tests, so disable it to
-        # support both modes of running the tests.
-        provider_kw={"collector": EmptyCoverageCollector()},
     )
     assert isinstance(data.provider, HypofuzzProvider)
     # force HypofuzzProvider to load from the db now, so we can control the
@@ -372,6 +356,18 @@ def test_explicit_backend_errors_without_db():
         pass
 
     with pytest.raises(ValueError, match="cannot be combined with"):
+        f()
+
+
+def test_explicit_backend_errors_if_it_cannot_collect_coverage(monkeypatch):
+    monkeypatch.setattr(Tracer, "can_trace", staticmethod(lambda: False))
+
+    @given(st.integers())
+    @settings(database=InMemoryExampleDatabase(), backend="hypofuzz")
+    def f(n):
+        pass
+
+    with pytest.raises(RuntimeError, match="cannot collect the branch coverage"):
         f()
 
 

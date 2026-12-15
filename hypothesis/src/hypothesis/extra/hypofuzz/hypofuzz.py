@@ -37,7 +37,7 @@ from _pytest.python import Class
 from _pytest.unittest import TestCaseFunction
 
 import hypothesis
-from hypothesis import HealthCheck, Verbosity, settings
+from hypothesis import HealthCheck, Phase as HypothesisPhase, Verbosity, settings
 from hypothesis.core import (
     StateForActualGivenExecution,
     failure_exceptions_to_catch,
@@ -91,13 +91,6 @@ SHRINK_TIMEOUT = 60 * 60
 
 class HitShrinkTimeoutError(Exception):
     pass
-
-
-class HypofuzzStateForActualGivenExecution(StateForActualGivenExecution):
-    def _should_trace(self) -> bool:
-        # we're handling our own coverage collection, both for observability and
-        # for failing examples (explain phase).
-        return False
 
 
 class FailedFatally(Exception):
@@ -167,7 +160,7 @@ class FuzzTarget:
             )
 
         self.random = Random()
-        self.state: HypofuzzStateForActualGivenExecution | None = None
+        self.state: StateForActualGivenExecution | None = None
         self.provider = HypofuzzProvider(None, database_key=database_key)
         self.stop_shrinking_at = math.inf
         self.failed_fatally = False
@@ -233,7 +226,7 @@ class FuzzTarget:
 
     def _new_state(
         self, *, extra_kwargs: dict[str, Any] | None = None
-    ) -> HypofuzzStateForActualGivenExecution:
+    ) -> StateForActualGivenExecution:
         arguments: list[Any] = []
 
         if (
@@ -260,7 +253,7 @@ class FuzzTarget:
         except Exception as e:
             self._fail_fatally(e)
 
-        return HypofuzzStateForActualGivenExecution(
+        return StateForActualGivenExecution(
             stuff,
             self.test_fn,
             settings(
@@ -268,6 +261,9 @@ class FuzzTarget:
                 deadline=None,
                 suppress_health_check=list(HealthCheck),
                 verbosity=Verbosity.quiet,
+                # We shrink failures ourselves, and collect branches rather
+                # than the lines which this phase would ask for.
+                phases=set(HypothesisPhase) - {HypothesisPhase.explain},
             ),
             self.random,
             self.wrapped_test,

@@ -9,54 +9,67 @@
 # obtain one at https://mozilla.org/MPL/2.0/.
 
 import sys
-from contextlib import contextmanager
 
 import pytest
 
-from hypothesis import given, strategies as st
+from hypothesis import given, settings, strategies as st
 from hypothesis.errors import HypothesisWarning
-from hypothesis.internal import scrutineer
-from hypothesis.internal.compat import PYPY
-from hypothesis.internal.scrutineer import MONITORING_TOOL_ID, Tracer
+from hypothesis.internal import branches
+from hypothesis.internal.branches import TOOL_ID
+
+from tests.common.utils import skipif_threading
+
+pytestmark = [
+    pytest.mark.skipif(sys.version_info[:2] < (3, 12), reason="new namespace"),
+]
 
 
-@contextmanager
-def using_tool_id(tool_id, tool_name):
-    try:
-        sys.monitoring.use_tool_id(tool_id, tool_name)
-        yield
-    finally:
-        sys.monitoring.free_tool_id(tool_id)
+def listening_to_lines():
+    return bool(sys.monitoring.get_events(TOOL_ID) & sys.monitoring.events.LINE)
 
 
-@pytest.mark.skipif(sys.version_info[:2] < (3, 12), reason="new namespace")
-@pytest.mark.skipif(PYPY, reason="scrutineer is disabled on PyPy")
 def test_monitoring_warns_on_registered_tool_id(warns_or_raises):
+    # we can't trace if something else has registered our tool id.
+    branches.uninstall()
+    sys.monitoring.use_tool_id(TOOL_ID, "rogue")
+    try:
+        with warns_or_raises(HypothesisWarning, match=r"already taken by tool rogue"):
 
-    # scrutineer can't run if something has already registered its tool id.
-    with (
-        using_tool_id(MONITORING_TOOL_ID, "rogue"),
-        warns_or_raises(HypothesisWarning, match=r"already taken by tool rogue"),
-    ):
+            @given(st.integers())
+            def f(n):
+                raise AssertionError
 
-        @given(st.integers())
-        def f(n):
-            raise AssertionError
-
-        with pytest.raises(AssertionError):
-            f()
+            with pytest.raises(AssertionError):
+                f()
+    finally:
+        sys.monitoring.free_tool_id(TOOL_ID)
 
 
-@pytest.mark.skipif(sys.version_info[:2] < (3, 12), reason="new namespace")
-@pytest.mark.skipif(PYPY, reason="scrutineer is disabled on PyPy")
-def test_tracer_clears_monitoring_state_on_exit():
-    if sys.monitoring.get_tool(MONITORING_TOOL_ID) is not None:
-        pytest.skip("monitoring tool id is already in use")
+@skipif_threading
+def test_never_listens_to_the_lines_of_all_code(monkeypatch):
+    branches.uninstall()
+    registered = []
+    use_tool_id = sys.monitoring.use_tool_id
 
-    with Tracer(should_trace=True):
-        assert sys.monitoring.get_events(MONITORING_TOOL_ID) != 0
+    def counting_use_tool_id(tool_id, name):
+        registered.append(tool_id)
+        use_tool_id(tool_id, name)
 
-    assert sys.monitoring.get_tool(MONITORING_TOOL_ID) is None
-    assert sys.monitoring.get_events(MONITORING_TOOL_ID) == 0
-    for event in scrutineer.MONITORING_EVENTS:
-        assert sys.monitoring.register_callback(MONITORING_TOOL_ID, event, None) is None
+    monkeypatch.setattr(sys.monitoring, "use_tool_id", counting_use_tool_id)
+    listening = set()
+
+    # no database, so that the failure is found and shrunk rather than replayed
+    @settings(database=None)
+    @given(st.lists(st.integers()))
+    def f(xs):
+        listening.add(listening_to_lines())
+        assert sum(xs) < 100
+
+    with pytest.raises(AssertionError):
+        f()
+
+    # explaining the failure only needs events from the code which it runs
+    assert listening == {False}
+    # under one registration, which we keep
+    assert registered == [TOOL_ID]
+    assert sys.monitoring.get_tool(TOOL_ID) == branches.TOOL_NAME
