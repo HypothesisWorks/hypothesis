@@ -36,6 +36,7 @@ from hypothesis.extra.hypofuzz.database import (
     test_keys_key,
 )
 from hypothesis.extra.hypofuzz.hypofuzz import (
+    FailedFatally,
     FuzzTarget,
     FuzzWorker,
     _git_head,
@@ -482,3 +483,19 @@ def test_worker_stops_a_step_once_its_commitment_ends():
     worker.step()
     assert 1 <= target.provider.ninputs < 20
     target._exit_fixtures()
+
+
+def test_errors_are_only_fatal_when_fuzzing(monkeypatch):
+    _, (target,) = worker_with_targets(1)
+    target._enter_fixtures()
+
+    def broken(data):
+        raise RuntimeError("not the test's fault")
+
+    monkeypatch.setattr(target.state, "_execute_once_for_engine", broken)
+    with pytest.raises(RuntimeError):
+        target._execute_once(target.new_conjecture_data(), fatal=False)
+    assert not target.failed_fatally
+    with pytest.raises(FailedFatally):
+        target._execute_once(target.new_conjecture_data())
+    assert target.failed_fatally

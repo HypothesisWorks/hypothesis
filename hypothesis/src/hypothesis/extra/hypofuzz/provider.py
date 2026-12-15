@@ -118,6 +118,8 @@ class QueuePriority(IntEnum):
     # is a corpus element from another worker.
     COVERING_REPLAY = 4
     COVERING = 5
+    # an input proposed by a solver-based backend, see hypothesis.extra.hypofuzz.solver
+    SOLVER = 6
 
 
 class InputSource(Enum):
