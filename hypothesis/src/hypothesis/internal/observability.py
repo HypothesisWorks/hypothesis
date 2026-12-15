@@ -705,7 +705,7 @@ if any(
         "deprecated. Use settings(observability=...) instead, for example via "
         "a settings profile conditioned on an environment variable of your "
         "choice.",
-        since="RELEASEDAY",
+        since="2026-12-15",
         has_codemod=False,
     )
     if (
