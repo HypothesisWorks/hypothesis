@@ -153,7 +153,7 @@ def get_state_machine_test(
     @settings
     @given(st.data())
     def run_state_machine(data):
-        cd = data.conjecture_data
+        cd = data._conjecture_data
         machine: RuleBasedStateMachine = state_machine_factory()
         check_type(RuleBasedStateMachine, machine, "state_machine_factory()")
         cd.hypothesis_runner = machine

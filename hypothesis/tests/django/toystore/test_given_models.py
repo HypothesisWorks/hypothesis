@@ -161,7 +161,7 @@ class TestGetsBasicModels(TestCase):
 
         # Draw again with the same choice sequence. This will cause a duplicate
         # primary key.
-        d = ConjectureData.for_choices(data.conjecture_data.choices)
+        d = ConjectureData.for_choices(data._conjecture_data.choices)
         d.draw(strategy)
         assert CompanyExtension.objects.all().count() == 1
 
