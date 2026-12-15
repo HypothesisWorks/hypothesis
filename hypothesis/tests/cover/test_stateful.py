@@ -9,6 +9,7 @@
 # obtain one at https://mozilla.org/MPL/2.0/.
 
 import re
+import time
 from collections import defaultdict
 from typing import ClassVar
 
@@ -29,6 +30,7 @@ from hypothesis.control import current_build_context
 from hypothesis.core import encode_failure
 from hypothesis.database import InMemoryExampleDatabase
 from hypothesis.errors import (
+    DeadlineExceeded,
     DidNotReproduce,
     FailedHealthCheck,
     Flaky,
@@ -472,6 +474,19 @@ def test_can_explicitly_pass_settings():
         FailsEventually.TestCase.settings = Settings(
             FailsEventually.TestCase.settings, stateful_step_count=5
         )
+
+
+def test_settings_survive_creating_many_machine_classes():
+    @Settings(stateful_step_count=5)
+    class Keep(RuleBasedStateMachine):
+        @rule()
+        def noop(self):
+            pass
+
+    for _ in range(200):
+        type("Other", (Keep,), {}).TestCase
+
+    assert Keep.TestCase.settings.stateful_step_count == 5
 
 
 def test_settings_argument_is_validated():
@@ -1831,3 +1846,22 @@ def test_one_of_bundle_and_other_strategy_draws_from_either():
 
     run_state_machine_as_test(Machine, settings=Settings(max_examples=50))
     assert seen == {"from bundle", "alternative"}
+
+
+@pytest.mark.skipif(
+    Settings.get_current_profile_name() == "threading",
+    reason="takes a long time because we don't monkeypatch time",
+)
+@pytest.mark.parametrize("decorator", [rule(), invariant()])
+def test_deadline_applies_to_rules_and_invariants(decorator):
+    class Slow(RuleBasedStateMachine):
+        @rule()
+        def step(self):
+            pass
+
+        @decorator
+        def slow(self):
+            time.sleep(1)
+
+    with pytest.raises(DeadlineExceeded):
+        run_state_machine_as_test(Slow, settings=Settings(deadline=500, max_examples=5))

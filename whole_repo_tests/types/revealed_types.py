@@ -90,10 +90,31 @@ FILTER_TYPEGUARD_REVEALED_TYPES = [
 ]
 
 
+SAMPLED_FROM_ENUM_PREAMBLE = """\
+import enum
+from hypothesis.strategies import *
+class Color(enum.Enum):
+    RED = 1
+    BLUE = 2
+class Code(enum.IntEnum):
+    OK = 200
+class Perm(enum.Flag):
+    R = 1
+    W = 2
+"""
+
+
 class DifferingRevealedTypes(NamedTuple):
     value: str
     mypy: str
     pyright: str
+
+
+SAMPLED_FROM_ENUM_REVEALED_TYPES = [
+    DifferingRevealedTypes("sampled_from(Color)", "check.Color", "Color"),
+    DifferingRevealedTypes("sampled_from(Code)", "check.Code", "Code"),
+    DifferingRevealedTypes("sampled_from(Perm)", "check.Perm", "Perm"),
+]
 
 
 DIFF_REVEALED_TYPES = [
@@ -113,6 +134,17 @@ DIFF_REVEALED_TYPES = [
         "dict[int, datetime.datetime]",
         "dict[int, datetime]",
     ),
+    DifferingRevealedTypes("ip_addresses(v=4)", "ipaddress.IPv4Address", "IPv4Address"),
+    DifferingRevealedTypes(
+        "ip_addresses(v=6, network='2001:db8::/32')",
+        "ipaddress.IPv6Address",
+        "IPv6Address",
+    ),
+    DifferingRevealedTypes(
+        "ip_addresses(network='10.0.0.0/8')",
+        "ipaddress.IPv4Address | ipaddress.IPv6Address",
+        "IPv4Address | IPv6Address",
+    ),
     # mypy joins heterogeneous values to their common base, pyright keeps the union
     DifferingRevealedTypes(
         "fixed_dictionaries({'a': text(), 'b': integers()})",
@@ -125,6 +157,22 @@ DIFF_REVEALED_TYPES = [
 NUMPY_REVEALED_TYPES = [
     (
         'arrays(dtype=np.dtype("int32"), shape=1)',
+        "ndarray[tuple[Any, ...], dtype[signedinteger[_32Bit]]]",
+    ),
+    (
+        "arrays(np.int8, (2, 3))",
+        "ndarray[tuple[Any, ...], dtype[signedinteger[_8Bit]]]",
+    ),
+    (
+        "arrays(np.float64, 3)",
+        "ndarray[tuple[Any, ...], dtype[float64]]",
+    ),
+    (
+        "arrays(np.uint16, 2)",
+        "ndarray[tuple[Any, ...], dtype[unsignedinteger[_16Bit]]]",
+    ),
+    (
+        "arrays(integer_dtypes(sizes=32), 2)",
         "ndarray[tuple[Any, ...], dtype[signedinteger[_32Bit]]]",
     ),
     # (
@@ -238,6 +286,14 @@ NUMPY_REVEALED_TYPES = [
     ),
     (
         'integer_array_indices(shape=(2, 3), dtype=np.dtype("uint8"))',
+        "tuple[ndarray[tuple[Any, ...], dtype[unsignedinteger[_8Bit]]], ...]",
+    ),
+    (
+        "integer_array_indices(shape=(2, 3), dtype=np.int32)",
+        "tuple[ndarray[tuple[Any, ...], dtype[signedinteger[_32Bit]]], ...]",
+    ),
+    (
+        "integer_array_indices(shape=(2, 3), dtype=np.uint8)",
         "tuple[ndarray[tuple[Any, ...], dtype[unsignedinteger[_8Bit]]], ...]",
     ),
     # basic_indices with allow_ellipsis=False (no EllipsisType differences)

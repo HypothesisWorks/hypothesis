@@ -18,16 +18,19 @@ their individual contributions.
 * `Agriya Khetarpal <https://github.com/agriyakhetarpal>`_
 * `Agustín Covarrubias <https://github.com/agucova>`_ (gh@agucova.dev)
 * `Akash Suresh <https://www.github.com/akash-suresh>`_ (akashsuresh36@gmail.com)
+* `Aleksandr Filippov <https://github.com/alex-feel>`_
 * `Alex Gaynor <https://github.com/alex>`_
 * `Alex Stapleton <https://www.github.com/public>`_
 * `Alex Willmer <https://github.com/moreati>`_ (alex@moreati.org.uk)
 * `Andrea Pierré <https://www.github.com/kir0ul>`_
 * `Andrea Reina <https://www.github.com/andreareina>`_
 * `Andrew Sansom <https://www.github.com/qthequartermasterman>`_
+* `Angel Rodriguez <https://github.com/arod19>`_
 * `Anne Archibald <https://www.github.com/td-anne>`_
 * `Anubhav Lal <https://github.com/anubhavlal07>`_
 * `Arjoonn Sharma <https://github.com/thesage21>`_
 * `Arjun Aravind <https://github.com/Arjun-Aravind>`_
+* `Asım Mirza Çiftler <https://github.com/Asimmirzac>`_
 * `Ben Anhalt <https://github.com/benanhalt>`_
 * `Ben Peterson <https://github.com/killthrush>`_ (killthrush@hotmail.com)
 * `Benjamin Lee <https://github.com/Benjamin-Lee>`_ (benjamindlee@me.com)
@@ -143,6 +146,7 @@ their individual contributions.
 * `Mathieu Paturel <https://github.com/math2001>`_ (mathieu.paturel@gmail.com)
 * `Matt Bachmann <https://www.github.com/bachmann1234>`_ (bachmann.matt@gmail.com)
 * `Matthew Barber <https://www.github.com/honno>`_ (quitesimplymatt@gmail.com)
+* `Matthew DeSouza <https://github.com/MatthewDeSouza>`_
 * `Max Nordlund <https://www.github.com/maxnordlund>`_ (max.nordlund@gmail.com)
 * `Maxim Kulkin <https://www.github.com/maximkulkin>`_ (maxim.kulkin@gmail.com)
 * `Mel Seto <https://github.com/mel-seto>`_
@@ -173,6 +177,7 @@ their individual contributions.
 * `Richard Scholtens <https://github.com/richardscholtens>`_ (richardscholtens2@gmail.com)
 * `Robert Howlett <https://github.com/jebob>`_
 * `Robert Knight <https://github.com/robertknight>`_ (robertknight@gmail.com)
+* `robin11030o <https://github.com/robin11030o>`_
 * `Rodrigo Girão Serrão <https://github.com/rodrigogiraoserrao>`_ (rodrigo@mathspp.com)
 * `Rónán Carrigan <https://www.github.com/rcarriga>`_ (rcarriga@tcd.ie)
 * `Ruben Opdebeeck <https://github.com/ROpdebee>`_
@@ -181,10 +186,12 @@ their individual contributions.
 * `Sam Bishop (TechDragon) <https://github.com/techdragon>`_ (sam@techdragon.io)
 * `Sam Clamons <https://github.com/sclamons>`_ (sclamons@gmail.com)
 * `Sam Hames <https://www.github.com/SamHames>`_
+* `Sam Wambua <https://www.github.com/onwardfave>`_
 * `Sam Watts <https://www.github.com/sam-watts>`_
 * `Sangarshanan <https://www.github.com/sangarshanan>`_ (sangarshanan1998@gmail.com)
 * `Sanyam Khurana <https://github.com/CuriousLearner>`_
 * `Saul Shanabrook <https://www.github.com/saulshanabrook>`_ (s.shanabrook@gmail.com)
+* `SAY-5 <https://github.com/SAY-5>`_
 * `Sebastiaan Zeeff <https://github.com/SebastiaanZ>`_ (sebastiaan.zeeff@ordina.nl)
 * `Sharyar Memon <https://github.com/sharyar>`_ (smemon.cal@gmail.com)
 * `Shaun Read <https://github.com/philastrophist>`_
@@ -204,6 +211,7 @@ their individual contributions.
 * `Tom Milligan <https://www.github.com/tommilligan>`_ (code@tommilligan.net)
 * `Tyler Gibbons <https://www.github.com/kavec>`_ (tyler.gibbons@flexport.com)
 * `Tyler Nickerson <https://www.github.com/nmbrgts>`_
+* `Vikash Gopalak <https://github.com/vikashgops>`_
 * `Vidya Rani <https://www.github.com/vidyarani-dg>`_ (vidyarani.d.g@gmail.com)
 * `Vince Reuter <https://github.com/vreuter>`_ (vince.reuter@gmail.com)
 * `Vincent Michel <https://www.github.com/vxgmichel>`_ (vxgmichel@gmail.com)
@@ -214,5 +222,6 @@ their individual contributions.
 * `Wilfred Hughes <https://www.github.com/wilfred>`_
 * `Yiyang Zhan <https://www.github.com/zhanpon>`_
 * `Zac Hatfield-Dodds <https://www.github.com/Zac-HD>`_ (zac.hatfield.dodds@gmail.com)
+* `Zac Kienzle <https://www.github.com/ZacKienzle2>`_
 * `Zebulun Arendsee <https://www.github.com/arendsee>`_ (zbwrnz@gmail.com)
 * `zhangli091011 <https://github.com/zhangli091011>`_

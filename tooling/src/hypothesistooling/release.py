@@ -13,7 +13,9 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
 import tomllib
+import zipfile
 from datetime import datetime, timezone
 
 import requests
@@ -262,8 +264,7 @@ def update_pyproject_toml():
         flags=re.DOTALL,
     )
 
-    all_extras = sorted(set(sum(extras.values(), [])))
-    all_extras = json.dumps(all_extras).replace("\n", "\\n")
+    all_extras = json.dumps([f"hypothesis[{','.join(sorted(extras))}]"])
     content = re.sub(
         r"^all = \[.*\]$",
         f"all = {all_extras}",
@@ -275,6 +276,19 @@ def update_pyproject_toml():
 
 def changelog():
     return CHANGELOG_FILE.read_text(encoding="utf-8")
+
+
+# The dashboard is built from hypothesis/frontend/, not checked in, so make sure
+# that each artifact actually includes it.
+DASHBOARD = "hypothesis/extra/hypofuzz/frontend/dist/index.html"
+
+
+def artifact_filenames(path):
+    if path.suffix == ".whl":
+        with zipfile.ZipFile(path) as zf:
+            return zf.namelist()
+    with tarfile.open(path) as tf:
+        return tf.getnames()
 
 
 def check_artifact_versions(*, expected_version):
@@ -291,6 +305,9 @@ def check_artifact_versions(*, expected_version):
         assert (
             m.group("version") == expected_version
         ), f"{f.name}: version {m.group('version')!r} != expected {expected_version!r}"
+        assert any(
+            name.endswith(DASHBOARD) for name in artifact_filenames(f)
+        ), f"{f.name}: missing the HypoFuzz dashboard"
 
 
 def upload_distribution_to_pypi(*, expected_version):

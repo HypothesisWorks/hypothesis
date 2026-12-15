@@ -73,7 +73,6 @@ from hypothesis.errors import (
     Unsatisfiable,
     UnsatisfiedAssumption,
 )
-from hypothesis.internal import observability
 from hypothesis.internal.compat import (
     PYPY,
     add_note,
@@ -97,7 +96,7 @@ from hypothesis.internal.conjecture.providers import (
     PrimitiveProvider,
 )
 from hypothesis.internal.conjecture.shrinker import sort_key
-from hypothesis.internal.entropy import deterministic_PRNG
+from hypothesis.internal.entropy import PRNGSession, deterministic_PRNG
 from hypothesis.internal.escalation import (
     InterestingOrigin,
     _last_frame_location,
@@ -111,6 +110,7 @@ from hypothesis.internal.healthcheck import fail_health_check
 from hypothesis.internal.observability import (
     InfoObservation,
     InfoObservationType,
+    ObservabilityConfig,
     deliver_observation,
     make_testcase,
     observability_enabled,
@@ -334,9 +334,9 @@ class example:
 
         .. note::
 
-            `HypoFuzz <https://hypofuzz.com/>`_ uses |example.via| to tag examples
+            :doc:`HypoFuzz </hypofuzz/index>` uses |example.via| to tag examples
             in the patch of its high-coverage set of explicit inputs, on
-            `the patches page <https://hypofuzz.com/example-dashboard/#/patches>`_.
+            the patches page of its dashboard.
         """
         if not isinstance(whence, str):
             raise InvalidArgument(".via() must be passed a string")
@@ -701,7 +701,7 @@ def execute_explicit_examples(state, wrapped_test, arguments, kwargs, original_s
                     )
 
                 empty_data.freeze()
-                if observability_enabled():
+                if empty_data.observability:
                     tc = make_testcase(
                         run_start=state._start_timestamp,
                         property=state.test_identifier,
@@ -710,7 +710,7 @@ def execute_explicit_examples(state, wrapped_test, arguments, kwargs, original_s
                         representation=state._string_repr,
                         timing=state._timing_features,
                     )
-                    deliver_observation(tc)
+                    deliver_observation(tc, empty_data.observability)
 
             if fragments_reported:
                 verbose_report(fragments_reported[0].replace("Failing", "Trying", 1))
@@ -968,6 +968,7 @@ class StateForActualGivenExecution:
         self._start_timestamp = time.time()
         self._string_repr = ""
         self._proxied_tests: dict[bool, Callable] = {}
+        self._prng_session: PRNGSession | None = None
         self._timing_features: dict[str, float] = {}
 
         self._runner: ConjectureRunner | None = None
@@ -979,11 +980,11 @@ class StateForActualGivenExecution:
         ) or get_pretty_function_description(self.wrapped_test)
 
     def _should_trace(self):
-        # NOTE: we explicitly support monkeypatching this. Keep the namespace
-        # access intact.
-        _trace_obs = (
-            observability_enabled() and observability.OBSERVABILITY_COLLECT_COVERAGE
-        )
+        # ObservabilityConfig.current() reads the monkeypatchable globals in
+        # the observability module at call time, so monkeypatching
+        # OBSERVABILITY_COLLECT_COVERAGE continues to work here.
+        config = ObservabilityConfig.current()
+        _trace_obs = config is not None and bool(config.coverage)
         _trace_failure = (
             self.failed_normally
             and not self.failed_due_to_deadline
@@ -1042,9 +1043,12 @@ class StateForActualGivenExecution:
                 ):
                     if not is_final:
                         current_deadline = (current_deadline // 4) * 5
-                    if runtime >= current_deadline.total_seconds():
+                    # Rules and invariants are timed separately for observability,
+                    # but are part of the test for the purposes of the deadline.
+                    elapsed = runtime + in_stateful
+                    if elapsed >= current_deadline.total_seconds():
                         raise DeadlineExceeded(
-                            datetime.timedelta(seconds=runtime), self.settings.deadline
+                            datetime.timedelta(seconds=elapsed), self.settings.deadline
                         )
                 return result
 
@@ -1076,7 +1080,7 @@ class StateForActualGivenExecution:
         self._string_repr = ""
         text_repr = None
         test = self._proxied_test(
-            timed=self.settings.deadline is not None or observability_enabled()
+            timed=self.settings.deadline is not None or bool(data.observability)
         )
 
         def run(data: ConjectureData) -> None:
@@ -1128,7 +1132,7 @@ class StateForActualGivenExecution:
                     printer.text(" <state machine>")
                 report(printer.getvalue())
 
-            if observability_enabled():
+            if data.observability:
                 printer = RepresentationPrinter(context=context)
                 printer.repr_call(
                     test.__name__,
@@ -1162,7 +1166,7 @@ class StateForActualGivenExecution:
                 if data._stateful_repr_parts is not None:
                     self._string_repr = "\n".join(data._stateful_repr_parts)
 
-                if observability_enabled():
+                if data.observability:
                     printer = RepresentationPrinter(context=context)
                     for name, value in data._observability_args.items():
                         if name.startswith("generate:Draw "):
@@ -1177,9 +1181,15 @@ class StateForActualGivenExecution:
 
         # self.test_runner can include the execute_example method, or setup/teardown
         # _example, so it's important to get the PRNG and build context in place first.
+        if self._prng_session is not None:
+            # The session saved the PRNG states, and will restore them at the end
+            self._prng_session.reseed()
+            prng_context: contextlib.AbstractContextManager = contextlib.nullcontext()
+        else:
+            prng_context = deterministic_PRNG()
         with (
             local_settings(self.settings),
-            deterministic_PRNG(),
+            prng_context,
             BuildContext(
                 data, is_final=is_final, wrapped_test=self.wrapped_test
             ) as context,
@@ -1346,7 +1356,7 @@ class StateForActualGivenExecution:
                 # Formatting tracebacks is expensive, and we usually only need the
                 # traceback for the final reported failure - so defer it unless
                 # we're about to print it or record it for observability.
-                if current_verbosity() >= Verbosity.verbose or observability_enabled():
+                if current_verbosity() >= Verbosity.verbose or data.observability:
                     data.expected_traceback = format_exception(
                         e, get_trimmed_traceback()
                     )
@@ -1378,7 +1388,12 @@ class StateForActualGivenExecution:
             except BackendCannotProceed:
                 data.events = {}
 
-            if observability_enabled() and not backend_cannot_proceed:
+            if (
+                data.observability
+                and not backend_cannot_proceed
+                # this wasn't a test case, only the start of one we've had before
+                and not data.stopped_as_known
+            ):
                 if runner := getattr(self, "_runner", None):
                     phase = runner._current_phase
                 else:  # pragma: no cover  # in case of messing with internals
@@ -1420,7 +1435,7 @@ class StateForActualGivenExecution:
                     phase=phase,
                     backend_metadata=data.provider.observe_test_case(),
                 )
-                deliver_observation(tc)
+                deliver_observation(tc, data.observability)
 
                 for msg in data.provider.observe_information_messages(
                     lifetime="test_case"
@@ -1438,7 +1453,8 @@ class StateForActualGivenExecution:
                 property=self.test_identifier,
                 title=title,
                 content=content,
-            )
+            ),
+            self.settings.observability,
         )
 
     def run_engine(self):
@@ -1465,10 +1481,16 @@ class StateForActualGivenExecution:
         self._runner = runner
         # Use the Conjecture engine to run the test function many times
         # on different inputs.
-        with monitoring_session():
-            runner.run()
+        with monitoring_session(), PRNGSession() as session:
+            self._prng_session = session
+            try:
+                runner.run()
+            finally:
+                self._prng_session = None
         note_statistics(runner.statistics)
-        if observability_enabled():
+        # check our own settings as well as observability_enabled(), because
+        # we are outside the local_settings context of the engine run here.
+        if self.settings.observability is not None or observability_enabled():
             self._deliver_information_message(
                 type="info",
                 title="Hypothesis Statistics",
@@ -1559,10 +1581,12 @@ class StateForActualGivenExecution:
         for falsifying_test_case in self.falsifying_test_cases:
             fragments = []
 
-            ran_test_case = runner.new_conjecture_data(
-                falsifying_test_case.choices,
-                max_choices=len(falsifying_test_case.choices),
-            )
+            with local_settings(self.settings):
+                # so that ran_test_case.observability reflects this test's settings
+                ran_test_case = runner.new_conjecture_data(
+                    falsifying_test_case.choices,
+                    suffix_limit=0,
+                )
             ran_test_case.span_comments = falsifying_test_case.span_comments
             tb = None
             origin = None
@@ -1623,7 +1647,7 @@ class StateForActualGivenExecution:
                 raise NotImplementedError("This should be unreachable")
             finally:
                 ran_test_case.freeze()
-                if observability_enabled():
+                if ran_test_case.observability:
                     # log our observability line for the final failing test case
                     tc = make_testcase(
                         run_start=self._start_timestamp,
@@ -1645,7 +1669,7 @@ class StateForActualGivenExecution:
                             ),
                         },
                     )
-                    deliver_observation(tc)
+                    deliver_observation(tc, ran_test_case.observability)
 
                 # Whether or not replay actually raised the exception again, we want
                 # to print the reproduce_failure decorator for the failing test case.
@@ -1858,7 +1882,7 @@ class HypothesisHandle:
         .. tip::
 
             | Want an integrated workflow for your team's local tests, CI, and continuous fuzzing?
-            | Use `HypoFuzz <https://hypofuzz.com/>`__ to fuzz your whole test suite, and find more bugs with the same tests!
+            | Use :doc:`HypoFuzz </hypofuzz/index>` to fuzz your whole test suite, and find more bugs with the same tests!
 
         .. seealso::
 
@@ -2299,7 +2323,10 @@ def given(
                     generated_seed = (
                         wrapped_test._hypothesis_internal_use_generated_seed
                     )
-                    assert state._runner is not None
+                    if state._runner is None:
+                        # We failed before the engine could start, for example
+                        # because the backend couldn't be imported.
+                        raise
                     stopped_because_slow_shrinking = (
                         state._runner.statistics.get("stopped-because")
                         == "shrinking was very slow"
@@ -2396,11 +2423,13 @@ def given(
                 if isinstance(buffer, io.IOBase):
                     buffer = buffer.read(BUFFER_SIZE)
                 assert isinstance(buffer, (bytes, bytearray, memoryview))
-                data = ConjectureData(
-                    random=None,
-                    provider=BytestringProvider,
-                    provider_kw={"bytestring": buffer},
-                )
+                with local_settings(state.settings):
+                    # so that data.observability reflects this test's settings
+                    data = ConjectureData(
+                        random=None,
+                        provider=BytestringProvider,
+                        provider_kw={"bytestring": buffer},
+                    )
                 try:
                     state.execute_once(data)
                     status = Status.VALID
@@ -2428,7 +2457,7 @@ def given(
                     status = Status.INTERESTING
                     raise
                 finally:
-                    if observability_enabled():
+                    if data.observability:
                         data.freeze()
                         tc = make_testcase(
                             run_start=state._start_timestamp,
@@ -2442,7 +2471,7 @@ def given(
                             status=status,
                             backend_metadata=data.provider.observe_test_case(),
                         )
-                        deliver_observation(tc)
+                        deliver_observation(tc, data.observability)
                         state._timing_features = {}
 
                 assert isinstance(data.provider, BytestringProvider)

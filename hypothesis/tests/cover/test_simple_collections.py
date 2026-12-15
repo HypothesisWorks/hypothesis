@@ -27,7 +27,7 @@ from hypothesis.strategies import (
     tuples,
 )
 
-from tests.common.debug import find_any, minimal
+from tests.common.debug import check_can_generate_examples, find_any, minimal
 from tests.common.utils import flaky
 
 
@@ -173,3 +173,11 @@ def test_lists_unique_by_tuple_funcs(ls):
     firstitems, seconditems = zip(*ls, strict=True)
     assert len(set(firstitems)) == len(firstitems)
     assert len(set(seconditems)) == len(seconditems)
+
+
+@pytest.mark.parametrize(
+    "fn", [lambda t: t[0] ** 2, lambda t: max(*t), lambda t: t[0] == "("]
+)
+def test_unique_by_lambda_which_is_not_a_valid_regex(fn):
+    elements = tuples(integers(), integers())
+    check_can_generate_examples(lists(elements, unique_by=fn))

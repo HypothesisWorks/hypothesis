@@ -174,6 +174,8 @@ Settings
 .. autoclass:: hypothesis.Verbosity
     :members:
 
+.. autoclass:: hypothesis.ObservabilityConfig
+
 .. autoclass:: hypothesis.HealthCheck
    :undoc-members:
    :inherited-members:
@@ -527,3 +529,4 @@ Detection
 
 .. autofunction:: hypothesis.is_hypothesis_test
 .. autofunction:: hypothesis.currently_in_test_context
+.. autofunction:: hypothesis.extra.hypofuzz.in_hypofuzz_run

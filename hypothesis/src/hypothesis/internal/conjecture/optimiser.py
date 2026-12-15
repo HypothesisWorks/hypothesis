@@ -164,7 +164,7 @@ class Optimiser:
                         + choices[node.index + 1 :]
                     )
                     attempt = self.engine.cached_test_function(
-                        attempt_choices, extend="full"
+                        attempt_choices, suffix_limit=None
                     )
 
                     if self.consider_new_data(attempt):
@@ -188,7 +188,7 @@ class Optimiser:
                         replacement = attempt.choices[ex_attempt.start : ex_attempt.end]
                         if self.consider_new_data(
                             self.engine.cached_test_function(
-                                choices[: node.index]
+                                choices[: ex.start]
                                 + replacement
                                 + self.current_data.choices[ex.end :]
                             )

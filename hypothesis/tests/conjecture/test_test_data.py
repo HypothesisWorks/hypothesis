@@ -17,7 +17,7 @@ import pytest
 from hypothesis import strategies as st
 from hypothesis.control import BuildContext
 from hypothesis.errors import Frozen
-from hypothesis.internal.conjecture.choice import ChoiceTemplate, ValueHole
+from hypothesis.internal.conjecture.choice import Hole, ValueHole
 from hypothesis.internal.conjecture.data import (
     MAX_DEPTH,
     ConjectureData,
@@ -410,7 +410,7 @@ def test_children_of_discarded_examples_do_not_create_structural_coverage():
 
 def test_overruns_at_exactly_max_length():
     with buffer_size_limit(1):
-        data = ConjectureData(prefix=[True], random=None, max_choices=1)
+        data = ConjectureData(prefix=[True], random=None, suffix_limit=0)
         data.draw_boolean()
         try:
             data.draw_boolean()
@@ -525,6 +525,76 @@ def test_value_hole_is_claimed_by_the_drawn_strategy():
     assert d.choices == (0, 5000)
 
 
+def test_hole_is_filled_by_drawing_afresh():
+    # The strategy drawn at the hole generates as it would past the end of the
+    # prefix, and then the replay carries on with the choices after the hole.
+    values = set()
+    for seed in range(20):
+        d = ConjectureData(prefix=(Hole(), 7), random=Random(seed))
+        with BuildContext(d, wrapped_test=lambda: None):
+            ls = d.draw(st.lists(st.integers(0, 9)))
+            n = d.draw(st.integers(0, 9))
+        d.freeze()
+        assert n == 7
+        assert d.misaligned_at is None
+        assert d.choices[-1] == 7
+        values.add(tuple(ls))
+    assert len(values) > 5
+
+
+def test_hole_can_name_the_span_which_fills_it():
+    inner = st.integers(0, 9)
+    outer = st.tuples(inner, st.integers(0, 9))
+    for seed in range(10):
+        # both spans start at the hole, and only the inner one may claim it
+        prefix = (Hole(label=inner.label), 7)
+        d = ConjectureData(prefix=prefix, random=Random(seed))
+        with BuildContext(d, wrapped_test=lambda: None):
+            assert d.draw(outer)[1] == 7
+        assert d.misaligned_at is None
+
+
+def test_hole_can_give_the_depth_of_the_span_which_fills_it():
+    # the tuple and its first element both start at the hole
+    strategy = st.tuples(st.integers(0, 9), st.integers(0, 9))
+    for seed in range(10):
+        d = ConjectureData(prefix=(Hole(depth=2), 7), random=Random(seed))
+        with BuildContext(d, wrapped_test=lambda: None):
+            assert d.draw(strategy)[1] == 7
+        assert d.misaligned_at is None
+
+    d = ConjectureData(prefix=(Hole(depth=3), 7), random=Random(0))
+    with BuildContext(d, wrapped_test=lambda: None):
+        d.draw(strategy)
+    assert d.misaligned_at is not None
+
+
+def test_hole_is_left_for_the_next_span_by_one_which_draws_nothing():
+    values = set()
+    for seed in range(20):
+        d = ConjectureData(prefix=(Hole(), 7), random=Random(seed))
+        with BuildContext(d, wrapped_test=lambda: None):
+            assert d.draw(st.none()) is None
+            values.add(d.draw(st.integers(0, 9)))
+            assert d.draw(st.integers(0, 9)) == 7
+        assert d.misaligned_at is None
+    assert len(values) > 3
+
+
+@pytest.mark.parametrize(
+    "hole, random",
+    [(Hole(label=1), Random(0)), (Hole(), None)],
+)
+def test_hole_which_cannot_be_filled_is_a_misalignment(hole, random):
+    # because no span with that label starts there, or we have no way to draw
+    d = ConjectureData(prefix=(hole,), random=random)
+    with BuildContext(d, wrapped_test=lambda: None):
+        value = d.draw(st.integers(0, 10))
+    d.freeze()
+    assert value == 0
+    assert d.misaligned_at is not None
+
+
 def test_value_hole_out_of_image_is_a_misalignment():
     # integers(0, 10) cannot invert 5000, so the hole is left unclaimed and
     # the underlying draw treats it as a misalignment (drawing the simplest
@@ -553,43 +623,50 @@ def test_value_hole_keeps_the_first_misalignment():
 
 
 def test_value_hole_overruns_when_the_simplest_choice_is_too_large():
-    # as for ChoiceTemplate, when drawing even the simplest choice in place
-    # of an unclaimed hole would exceed BUFFER_SIZE
+    # as for a suffix of the simplest choices, when drawing even the simplest
+    # choice in place of an unclaimed hole would exceed BUFFER_SIZE
     d = ConjectureData(prefix=(ValueHole(b""),), random=None)
     with pytest.raises(StopTest):
         d.draw_bytes(10_000, 10_000)
     assert d.status is Status.OVERRUN
 
 
-def test_simplest_template_enumerates_unique_collection_elements():
+def test_simplest_suffix_enumerates_unique_collection_elements():
     # an all-simplest draw would duplicate elements and never satisfy the
-    # uniqueness constraint, so the template enumerates instead.
-    data = ConjectureData(prefix=[ChoiceTemplate("simplest", count=None)], random=None)
-    result = data.draw(st.lists(st.integers(), unique=True, min_size=3, max_size=3))
+    # uniqueness constraint, so the suffix enumerates instead.
+    data = ConjectureData(prefix=(), random=None, suffix="simplest")
+    with BuildContext(data, wrapped_test=lambda: None):
+        result = data.draw(st.lists(st.integers(), unique=True, min_size=3, max_size=3))
     assert len(set(result)) == 3
 
-    data = ConjectureData(prefix=[ChoiceTemplate("simplest", count=None)], random=None)
-    assert data.draw(st.lists(st.booleans(), unique=True, min_size=2)) == [False, True]
+    data = ConjectureData(prefix=(), random=None, suffix="simplest")
+    with BuildContext(data, wrapped_test=lambda: None):
+        assert data.draw(st.lists(st.booleans(), unique=True, min_size=2)) == [
+            False,
+            True,
+        ]
 
 
-def test_simplest_template_unique_collections_are_canonical():
+def test_simplest_suffix_unique_collections_are_canonical():
     # the enumeration restarts for each top-level unique collection, so probes
     # do not depend on what was drawn earlier in the test case...
     strategy = st.lists(st.integers(), unique=True, min_size=3, max_size=3)
-    data = ConjectureData(prefix=[ChoiceTemplate("simplest", count=None)], random=None)
-    assert data.draw(strategy) == data.draw(strategy)
+    data = ConjectureData(prefix=(), random=None, suffix="simplest")
+    with BuildContext(data, wrapped_test=lambda: None):
+        assert data.draw(strategy) == data.draw(strategy)
 
     # ...but nested unique collections keep counting, so that the sibling
     # elements of their parent collection remain distinct.
-    data = ConjectureData(prefix=[ChoiceTemplate("simplest", count=None)], random=None)
-    result = data.draw(
-        st.lists(
-            st.lists(st.integers(), min_size=2, max_size=2),
-            unique_by=tuple,
-            min_size=2,
-            max_size=2,
+    data = ConjectureData(prefix=(), random=None, suffix="simplest")
+    with BuildContext(data, wrapped_test=lambda: None):
+        result = data.draw(
+            st.lists(
+                st.lists(st.integers(), min_size=2, max_size=2),
+                unique_by=tuple,
+                min_size=2,
+                max_size=2,
+            )
         )
-    )
     assert len({tuple(inner) for inner in result}) == 2
 
 
@@ -605,18 +682,19 @@ def test_simplest_template_unique_collections_are_canonical():
         ),
     ],
 )
-def test_simplest_template_unique_collections_of_collections(strategy):
+def test_simplest_suffix_unique_collections_of_collections(strategy):
     # Regression test for an infinite loop, where each "continue" draw of an
     # inner collection was enumerated to True.
-    data = ConjectureData(prefix=[ChoiceTemplate("simplest", count=None)], random=None)
+    data = ConjectureData(prefix=(), random=None, suffix="simplest")
     with BuildContext(data, wrapped_test=None):
         assert len(data.draw(strategy)) == 3
     assert len(data.choices) < 50
 
 
-def test_simplest_template_still_simplest_without_uniqueness():
-    data = ConjectureData(prefix=[ChoiceTemplate("simplest", count=None)], random=None)
-    assert data.draw(st.lists(st.integers(), min_size=3, max_size=3)) == [0, 0, 0]
+def test_simplest_suffix_still_simplest_without_uniqueness():
+    data = ConjectureData(prefix=(), random=None, suffix="simplest")
+    with BuildContext(data, wrapped_test=lambda: None):
+        assert data.draw(st.lists(st.integers(), min_size=3, max_size=3)) == [0, 0, 0]
 
 
 def _raises(_):
@@ -636,6 +714,91 @@ def _raises(_):
 def test_exception_from_draw_closes_all_spans(strategy):
     data = fresh_data(random=Random(0))
     depth = data.depth
-    with pytest.raises(ValueError):
+    with (
+        BuildContext(data, wrapped_test=lambda: None),
+        pytest.raises(ValueError),
+    ):
         data.draw(strategy)
     assert data.depth == depth
+
+
+def test_can_draw_afresh_in_place_of_a_misaligned_choice():
+    values = set()
+    for seed in range(20):
+        d = ConjectureData(
+            prefix=("a", Hole(depth=9), 5, 7),
+            random=Random(seed),
+            on_misalignment="fresh",
+        )
+        # the wrong type, an unclaimed hole, and a value which isn't permitted
+        values.add(tuple(d.draw_integer(0, 3) for _ in range(3)))
+        assert d.draw_integer(0, 9) == 7
+        assert d.misaligned_at[0] == 0
+    assert len(values) > 10
+
+
+def test_forced_choice_in_place_of_a_misaligned_choice_is_not_drawn_afresh():
+    d = ConjectureData(prefix=("a", 7), random=None, on_misalignment="fresh")
+    assert d.draw_integer(0, 3, forced=2) == 2
+    assert d.draw_integer(0, 9) == 7
+
+
+def test_draws_the_simplest_choices_after_the_prefix_if_asked_to():
+    d = ConjectureData(prefix=(5,), random=None, suffix="simplest")
+    with BuildContext(d, wrapped_test=lambda: None):
+        assert d.draw(st.integers(0, 9)) == 5
+        assert d.draw(st.integers(3, 9)) == 3
+        assert d.draw(st.integers(4, 9)) == 4
+
+
+def test_set_prefix_replays_choices_from_then_on():
+    d = ConjectureData(random=Random(0), suffix_limit=1)
+    d.set_prefix((3, "a"), on_misalignment="fresh")
+    assert d.draw_integer(0, 9) == 3
+    assert 0 <= d.draw_integer(0, 9) <= 9
+    assert d.misaligned_at is not None
+    d.draw_integer(0, 9)
+    # the limit on what follows a prefix is on what follows this one
+    with pytest.raises(StopTest):
+        d.draw_integer(0, 9)
+
+
+def test_cannot_set_a_prefix_in_place_of_another():
+    d = ConjectureData(prefix=(1,), random=Random(0))
+    with pytest.raises(ValueError, match="already replaying"):
+        d.set_prefix((2,))
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_asks_whether_its_choices_are_known_once_its_holes_are_filled(known):
+    asked = []
+
+    def is_known(choices):
+        asked.append(choices)
+        return known
+
+    d = ConjectureData(prefix=(1, Hole(), Hole(), 4), random=Random(0))
+    d.is_known = is_known
+    with BuildContext(d, wrapped_test=lambda: None):
+        assert d.draw(st.integers(0, 9)) == 1
+        d.draw(st.booleans())
+        assert asked == []
+        if known:
+            with pytest.raises(StopTest):
+                d.draw(st.booleans())
+            assert d.frozen
+        else:
+            d.draw(st.booleans())
+            assert d.draw(st.integers(0, 9)) == 4
+    # with the choices to come as well as those it has made
+    assert [(c[0], c[3]) for c in asked] == [(1, 4)]
+    assert d.stopped_as_known == known
+
+
+def test_asks_whether_its_choices_are_known_when_a_value_fills_its_last_hole():
+    asked = []
+    d = ConjectureData(prefix=(ValueHole(5), 4), random=Random(0))
+    d.is_known = asked.append
+    with BuildContext(d, wrapped_test=lambda: None):
+        assert d.draw(st.integers(0, 9)) == 5
+    assert asked == [(5, 4)]

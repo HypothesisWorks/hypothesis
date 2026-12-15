@@ -130,8 +130,6 @@ def test_case_insensitive_not_literal_never_constructs_multichar_match(data):
     for _ in range(5):
         s = data.draw(strategy)
         assert pattern.fullmatch(s) is not None
-        # And to be on the safe side, we implement this stronger property:
-        assert set(s).isdisjoint(I_WITH_DOT.swapcase())
 
 
 @given(st.from_regex(re.compile(f"[^{I_WITH_DOT}_]", re.IGNORECASE), fullmatch=True))

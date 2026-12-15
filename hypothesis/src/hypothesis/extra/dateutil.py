@@ -26,6 +26,7 @@ from dateutil import tz
 try:
     # dateutil >= 3.0.0: dateutil.zoneinfo is deprecated, timezone data is
     # no longer bundled. Data is read from the system and tzdata package.
+    # pyrefly: ignore [missing-attribute]
     _available_iana_timezone_names = tz.available_iana_timezones
 except AttributeError:  # pragma: no cover
     # dateutil < 3.0.0: dt.zoneinfo reads from bundled timezone data.

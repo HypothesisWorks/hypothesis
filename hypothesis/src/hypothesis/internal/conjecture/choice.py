@@ -9,9 +9,11 @@
 # obtain one at https://mozilla.org/MPL/2.0/.
 
 import math
+import threading
 from collections.abc import Callable, Hashable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import (
+    TYPE_CHECKING,
     Literal,
     TypeAlias,
     TypedDict,
@@ -24,6 +26,10 @@ from hypothesis.internal.conjecture.floats import float_to_lex, lex_to_float
 from hypothesis.internal.conjecture.utils import identity
 from hypothesis.internal.floats import float_to_int, make_float_clamper, sign_aware_lte
 from hypothesis.internal.intervalsets import IntervalSet
+
+if TYPE_CHECKING:
+    from hypothesis.internal.conjecture.data import Span
+    from hypothesis.strategies._internal.strategies import SearchStrategy
 
 T = TypeVar("T")
 
@@ -58,6 +64,7 @@ class BooleanConstraints(TypedDict):
 
 
 ChoiceT: TypeAlias = int | str | bool | float | bytes
+ChoicesT: TypeAlias = tuple[ChoiceT, ...]
 ChoiceConstraintsT: TypeAlias = (
     IntegerConstraints
     | FloatConstraints
@@ -71,32 +78,101 @@ ChoiceKeyT: TypeAlias = (
 )
 
 
-@dataclass(slots=True, frozen=False)
-class ChoiceTemplate:
-    type: Literal["simplest"]
-    count: int | None
+@dataclass(slots=True, frozen=True)
+class Impossible:
+    """Returned by ``_invert`` when no choice sequence can make the strategy
+    produce the value - unlike a hole, where some choices might work but we
+    don't know which."""
 
-    def __post_init__(self) -> None:
-        if self.count is not None:
-            assert self.count > 0
+    # innermost-first notes, appended to as enclosing strategies embed this
+    cause: tuple[str, ...]
+
+    def __init__(self, *cause: str) -> None:
+        object.__setattr__(self, "cause", cause)
+
+    def with_note(self, note: str) -> "Impossible":
+        return Impossible(*self.cause, note)
+
+
+# The most holes one inversion may create while claiming, as a safety valve
+# for pathological values; breaching it aborts the inversion unclaimed.
+HOLE_LIMIT = 10_000
+
+_hole_budget = threading.local()
+
+
+class InvertAborted(BaseException):
+    """Internal: abandon an in-progress inversion, because the hole budget was
+    breached.  A BaseException, like StopTest, so that guards around user code
+    during inversion cannot swallow it."""
+
+
+class ImpureInversion(InvertAborted):
+    """Internal: a strategy tried to draw while inverting.  Code which runs
+    user functions during inversion may convert this to a hole; otherwise it
+    abandons the inversion."""
 
 
 @dataclass(slots=True, frozen=True)
-class ValueHole:
-    """A hole in a choice sequence, carrying a value instead of choices.
+class Hole:
+    """A hole in a choice sequence, in place of the choices of some strategy's
+    draw, which are to be made afresh.
 
-    When ``ConjectureData.draw`` finds a ValueHole at the current prefix
-    position, it asks the strategy being drawn to ``_invert`` the value, and
-    on success splices the resulting choices into the prefix in place of the
-    hole - so the value is re-encoded by whichever strategy is drawn at that
-    position, with that strategy's own constraints. If no strategy claims the
-    hole (inversion failed, or the hole fell out of alignment with strategy
-    draw boundaries), it is treated as a misalignment when a draw_* call
-    reaches it.
+    When ConjectureData replays the sequence and a strategy that the hole fits
+    is drawn at its position, that strategy draws as it would past the end of
+    the sequence, and the replay then continues with the choices after the hole.
+
+    A draw fits if its span has this ``label`` and ``depth``, where those are
+    given, so that a hole made for one draw isn't taken by another which starts
+    at the same choice. A draw which makes no choices leaves the hole for the
+    next. Nothing else fills a hole, so one which no draw claims is treated as
+    a misalignment, as is any hole when there are no fresh choices to be had:
+    without a source of randomness, or with ``suffix="simplest"``.
+
+    A hole stands for as many choices as its draw makes, so ``suffix_limit``
+    doesn't apply to choices which have a hole in them.
+    """
+
+    label: int | None = field(default=None, kw_only=True)
+    depth: int | None = field(default=None, kw_only=True)
+
+    @classmethod
+    def for_span(cls, span: "Span") -> "Hole":
+        return cls(label=span.label, depth=span.depth)
+
+    def fits(self, label: int, depth: int) -> bool:
+        return self.label in (None, label) and self.depth in (None, depth)
+
+
+@dataclass(slots=True, frozen=True)
+class ValueHole(Hole):
+    """A hole for a value some strategy declined to encode, in place of the
+    choices which would produce it.
+
+    At draw time, the strategy drawn at the hole's position re-encodes the
+    value via ``_invert`` and splices in the resulting choices, instead of
+    drawing afresh. ``candidates`` holds alternative partial encodings of the
+    value, each itself possibly containing nested holes.
     """
 
     # any value a strategy might re-encode, not just the choice types
     value: object
+    strategy: "SearchStrategy | None" = None
+    candidates: "tuple[tuple[ChoiceT | ValueHole, ...], ...]" = ()
+    # why direct encoding failed
+    cause: str | None = None
+
+    def __post_init__(self) -> None:
+        remaining = getattr(_hole_budget, "remaining", None)
+        if remaining is not None:
+            if remaining <= 0:
+                raise InvertAborted
+            _hole_budget.remaining = remaining - 1
+
+
+# choices to replay, some of which may not have been made yet
+ChoicesHolesT: TypeAlias = Sequence[ChoiceT | Hole]
+InvertResultT: TypeAlias = tuple[ChoiceT | ValueHole, ...] | Impossible
 
 
 @dataclass(slots=True, frozen=False)
@@ -231,7 +307,7 @@ def _index_to_size(index: int, alphabet_size: int) -> int:
     # if this computation is close enough that it could have been affected by
     # floating point errors, use a much slower integer-only logarithm instead,
     # which is guaranteed to be precise.
-    if 0 < math.ceil(size) - size < 1e-7:
+    if abs(size - round(size)) < 1e-7:
         s = 0
         while total >= alphabet_size:
             total //= alphabet_size

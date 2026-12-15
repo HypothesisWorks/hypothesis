@@ -70,14 +70,6 @@ class ChoiceTooLarge(HypothesisException):
     """An internal error raised by choice_from_index."""
 
 
-class CannotInvert(HypothesisException):
-    """
-    Internal error raised by SearchStrategy._invert, either because the value
-    is not produced by that strategy, or because we haven't implemented an
-    inversion for it.
-    """
-
-
 class Flaky(_Trimmable):
     """
     Base class for indeterministic failures. Usually one of the more
@@ -202,6 +194,9 @@ class FlakyFailure(ExceptionGroup, Flaky):
                 err.__cause__ = err.__context__ = exc
                 group[i] = err
         return ExceptionGroup.__new__(cls, msg, group)  # type: ignore[type-var]
+
+    def __init__(self, msg: str, group: Iterable[BaseException]) -> None:
+        super().__init__(msg, group)  # type: ignore[arg-type]
 
     # defining `derive` is required for `split` to return an instance of FlakyFailure
     # instead of ExceptionGroup. See https://github.com/python/cpython/issues/119287

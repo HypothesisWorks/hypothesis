@@ -15,7 +15,6 @@ import pytest
 
 from hypothesis import HealthCheck, assume, given, settings
 from hypothesis.errors import Flaky
-from hypothesis.internal.conjecture.choice import ChoiceTemplate
 from hypothesis.internal.conjecture.data import ConjectureData, Status, StopTest
 from hypothesis.internal.conjecture.datatree import (
     Branch,
@@ -129,10 +128,12 @@ def test_novel_prefixes_are_novel():
     )
     for _ in range(100):
         prefix = runner.tree.generate_novel_prefix(runner.random)
-        extension = prefix + (ChoiceTemplate("simplest", count=100),)
-        assert runner.tree.rewrite(extension)[1] is None
-        result = runner.cached_test_function(extension)
-        assert runner.tree.rewrite(extension)[0] == result.choices
+        assert runner.tree.rewrite(prefix)[1] is None
+        result = runner.cached_test_function(prefix, suffix="simplest")
+        # and now the tree knows where that prefix leads, without another call
+        calls = runner.call_count
+        assert runner.cached_test_function(prefix, suffix="simplest") == result
+        assert runner.call_count == calls
 
 
 def test_overruns_if_prefix():

@@ -1,2 +1,12 @@
-hypofuzz
+# hypothesis[fuzz], plus what we need to test it
+black
+click
+hypercorn
+libcst
+psutil
+requests
+rich
+starlette
+trio
+watchdog
 -r coverage.in

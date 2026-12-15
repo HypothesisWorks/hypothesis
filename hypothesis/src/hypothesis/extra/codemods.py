@@ -174,6 +174,8 @@ class HypothesisFixPositionalKeywonlyArgs(VisitorBasedCodemodCommand):
     def leave_Call(self, original_node: cst.Call, updated_node: cst.Call) -> cst.Call:
         """Convert positional to keyword arguments."""
         metadata = self.get_metadata(cst.metadata.QualifiedNameProvider, original_node)
+        # libcst annotates get_metadata's sentinel default as the return type
+        # pyrefly: ignore [not-iterable]
         qualnames = {qn.name for qn in metadata}
 
         # If this isn't one of our known functions, or it has no posargs, stop there.

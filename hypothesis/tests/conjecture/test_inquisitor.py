@@ -9,6 +9,7 @@
 # obtain one at https://mozilla.org/MPL/2.0/.
 
 import traceback
+from dataclasses import dataclass
 
 import pytest
 
@@ -292,6 +293,99 @@ def test_inquisitor_multi_level_nesting(bare, outer):
     # comment appears only once on inner. outer.value doesn't get a comment
     # because it's the critical value that determines the failure.
     assert not outer.value
+
+
+@fails_with_output("""
+Failing test case: test_inquisitor_borrowed_value_does_not_vary_what_follows(
+    # The test always failed when commented parts were varied together.
+    a=False,  # or any other generated value
+    b=True,
+    c=[],  # or any other generated value
+    d=True,
+    e=False,  # or any other generated value
+)
+""")
+@settings(print_blob=False, derandomize=True, max_examples=20)
+@given(st.booleans(), st.booleans(), st.lists(st.none()), st.booleans(), st.booleans())
+def test_inquisitor_borrowed_value_does_not_vary_what_follows(a, b, c, d, e):
+    # We try each argument with the value of another where the choices match,
+    # which for c is to continue the list. That uses up the choices for d and
+    # e, and if we drew those afresh then the test could pass, as if because
+    # of c. Few enough examples that we haven't already seen c vary.
+    assert not (b and d)
+
+
+@st.composite
+def _some_integers(draw, n):
+    return [draw(st.integers(0, 1000)) for _ in range(n)]
+
+
+@fails_with_output("""
+Failing test case: test_inquisitor_varies_the_argument_and_not_an_empty_one_before_it(
+    a=[],
+    b=[0, 0],
+    c=(0, 0, 0),  # or any other generated value
+)
+""")
+@settings(print_blob=False, derandomize=True)
+@given(
+    _some_integers(0),
+    _some_integers(2),
+    st.tuples(st.integers(), st.integers(), st.integers()),
+)
+def test_inquisitor_varies_the_argument_and_not_an_empty_one_before_it(a, b, c):
+    # a and b have the same label and start at the same choice, because a makes
+    # none. If we varied a in place of b, we'd see the same failure every time
+    # and conclude that b could be anything.
+    assert not (b[0] < 500 and b[1] < 500)
+
+
+@dataclass
+class Pair:
+    first: object
+    second: int
+
+
+@st.composite
+def _nested_pairs(draw, depth):
+    if depth == 0:
+        return draw(st.integers(0, 1000))
+    return draw(st.builds(Pair, _nested_pairs(depth - 1), st.integers(0, 1000)))
+
+
+@fails_with_output("""
+Failing test case: test_inquisitor_varies_the_argument_and_not_what_it_is_part_of(
+    pair=Pair(
+        0,  # or any other generated value
+        0,
+    ),
+)
+""")
+@settings(print_blob=False, derandomize=True)
+@given(_nested_pairs(1))
+def test_inquisitor_varies_the_argument_and_not_what_it_is_part_of(pair):
+    # The pair and its first part have the same label and start at the same
+    # choice. If we varied the whole pair in place of its first part, the test
+    # would sometimes pass, and we'd wrongly say nothing about the first part.
+    assert pair.second >= 500
+
+
+def test_inquisitor_runs_the_test_once_for_each_value_of_an_argument():
+    # We draw an argument afresh many times. When it has few possible values,
+    # most of those are ones we've had, which we find out before the test runs.
+    calls = 0
+
+    @settings(print_blob=False, derandomize=True, database=None)
+    @given(st.booleans(), st.booleans(), st.sampled_from("ab"), st.integers())
+    def test(a, b, c, n):
+        nonlocal calls
+        calls += 1
+        assert n < 1000
+
+    with pytest.raises(AssertionError) as err:
+        test()
+    assert "\n".join(err.value.__notes__).count("or any other generated value") == 3
+    assert calls < 100
 
 
 def test_explain_does_not_crash_with_per_run_labels():

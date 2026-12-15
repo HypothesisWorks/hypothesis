@@ -1350,3 +1350,21 @@ def test_can_generate_nested_object_arrays():
     int_arrays = nps.arrays(np.dtype("int"), nps.array_shapes())
     s = nps.arrays(np.dtype("O"), nps.array_shapes(), elements=int_arrays)
     check_can_generate_examples(s)
+
+
+@pytest.mark.parametrize(
+    "dtype, elements",
+    [
+        ("float32", st.floats(1, 1 + 1e-7, exclude_min=True)),
+        ("float16", st.just(0.1)),
+        ("complex64", st.just(0.1j)),
+    ],
+)
+def test_imprecise_elements_are_an_error(dtype, elements):
+    with pytest.raises(InvalidArgument):
+        check_can_generate_examples(nps.arrays(dtype, 3, elements=elements))
+
+
+@given(nps.arrays("float32", 10, elements=st.floats(1, 2, width=32), unique=True))
+def test_unique_float32_arrays_are_unique(arr):
+    assert len(set(arr.tolist())) == 10
