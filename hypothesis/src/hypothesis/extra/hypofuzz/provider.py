@@ -101,6 +101,8 @@ class QueuePriority(IntEnum):
     # is a corpus element from another worker.
     COVERING_REPLAY = 4
     COVERING = 5
+    # an input inverted from an example value, see hypothesis.extra.hypofuzz.seeds
+    SEED = 6
 
 
 @dataclass

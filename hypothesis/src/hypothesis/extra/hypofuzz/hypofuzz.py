@@ -22,7 +22,7 @@ import sys
 import time
 import traceback
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import nullcontext, redirect_stdout
 from functools import cache, partial
 from multiprocessing import Manager, Process
@@ -67,7 +67,8 @@ from hypothesis.extra.hypofuzz.database import (
     WorkerIdentity,
     convert_db_key,
 )
-from hypothesis.extra.hypofuzz.provider import HypofuzzProvider
+from hypothesis.extra.hypofuzz.provider import HypofuzzProvider, QueuePriority
+from hypothesis.extra.hypofuzz.seeds import invert_example, seed_examples
 from hypothesis.extra.hypofuzz.utils import process_uuid
 from hypothesis.internal.branches import Tracer
 from hypothesis.internal.conjecture.data import (
@@ -191,6 +192,7 @@ class FuzzTarget:
         # Our posterior over how quickly mutation is discovering behaviors for
         # this target.
         self.rate = BehaviorRate()
+        self._seeds: Iterator[dict[str, Any]] = seed_examples(wrapped_test)
 
     def _fail_fatally(self, exception: BaseException) -> NoReturn:
         cause: BaseException | None = exception
@@ -392,12 +394,32 @@ class FuzzTarget:
         """
         self.provider._save_report(self.provider._report)
 
+    def _enqueue_next_seed(self) -> None:
+        """Convert the next seed example to a choice sequence, and enqueue it."""
+        try:
+            example = next(self._seeds)
+        except Exception:
+            # We've run out of seeds, or the user's corpus failed to load:
+            # seeds are best-effort.
+            self._seeds = iter(())
+            return
+
+        choices = invert_example(
+            self.wrapped_test.hypothesis._given_kwargs,  # type: ignore
+            example,
+            wrapped_test=self.wrapped_test,
+            random=self.random,
+        )
+        if choices is not None:
+            self.provider._enqueue(QueuePriority.SEED, choices)
+
     def run_one(self) -> None:
         """Run a single input through the fuzz target, or maybe more.
 
         The "more" part is in cases where we discover a new behavior, and shrink
         to the minimal covering example.
         """
+        self._enqueue_next_seed()
         data = self.new_conjecture_data()
         self._execute_once(data)
 
