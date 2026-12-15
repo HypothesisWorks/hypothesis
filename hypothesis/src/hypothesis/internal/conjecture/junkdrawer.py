@@ -530,6 +530,17 @@ def gc_cumulative_time() -> float:
     return _gc_cumulative_time
 
 
+def exclude_from_timing(duration: float) -> None:
+    """Account for ``duration`` seconds as we do for time spent in GC, so that
+    it is not attributed to whichever draw or test case happened to be running.
+
+    This is for one-off work on behalf of the whole process, which would
+    otherwise count against the deadline or health checks of a single test.
+    """
+    global _gc_cumulative_time
+    _gc_cumulative_time += duration
+
+
 def startswith(l1: Sequence[T], l2: Sequence[T]) -> bool:
     if len(l1) < len(l2):
         return False
