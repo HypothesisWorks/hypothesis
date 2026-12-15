@@ -10,6 +10,7 @@
 
 import math
 import unicodedata
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
@@ -22,10 +23,13 @@ from typing import (
 )
 
 from hypothesis.internal.conjecture.choice import (
+    ChoiceConstraintsT,
     ChoiceNode,
     ChoicesHolesT,
     ChoiceT,
     Hole,
+    IntegerConstraints,
+    StringConstraints,
     ValueHole,
     choice_equal,
     choice_from_index,
@@ -135,6 +139,138 @@ def _natural_simpler_chars(c, intervals):
         if cand in intervals
     )
     return [cand for idx, cand in result if idx < original_idx]
+
+
+@dataclass(slots=True, frozen=False, kw_only=True)
+class ElementNode(ChoiceNode):
+    """A virtual integer choice standing in for a single element (a character
+    or a byte) of the string or bytes choice ``parent``. Its value is the index
+    of that element in shrink order. See ``Shrinker.expanded_nodes``."""
+
+    parent: ChoiceNode
+    # The position of this element in parent.value, if it still has the value
+    # which was there.
+    offset: int | None = None
+
+    def copy(
+        self,
+        *,
+        with_value: ChoiceT | None = None,
+        with_constraints: ChoiceConstraintsT | None = None,
+    ) -> "ElementNode":
+        assert with_constraints is None
+        return ElementNode(
+            type=self.type,
+            value=self.value if with_value is None else with_value,
+            constraints=self.constraints,
+            was_forced=False,
+            parent=self.parent,
+            offset=self.offset if with_value is None else None,
+        )
+
+    @property
+    def trivial(self) -> bool:
+        return self.value == 0
+
+    def belongs_to(self, node: ChoiceNode) -> bool:
+        # Shrink passes may hold on to elements from before the shrink target
+        # changed, when their parent was a different object at the same index.
+        return self.parent is node or (
+            node.index is not None and self.parent.index == node.index
+        )
+
+
+def has_elements(node: ChoiceNode) -> bool:
+    return node.type in {"string", "bytes"} and not node.was_forced
+
+
+def element_count(node: ChoiceNode) -> int:
+    return len(cast(str | bytes, node.value)) if has_elements(node) else 0
+
+
+def expand_node(node: ChoiceNode) -> list[ChoiceNode]:
+    """Returns ``node``, preceded by an ElementNode for each of its elements
+    if it is a string or bytes choice which we could modify.
+
+    The elements come first because shrink passes mostly work backwards
+    through the nodes, and so will try to simplify the whole value before
+    they look at its elements.
+    """
+    if not has_elements(node):
+        return [node]
+    if node.type == "bytes":
+        values = list(cast(bytes, node.value))
+        n = 256
+    else:
+        intervals = cast(StringConstraints, node.constraints)["intervals"]
+        order = {
+            c: intervals.index_from_char_in_shrink_order(c)
+            for c in set(cast(str, node.value))
+        }
+        values = [order[c] for c in cast(str, node.value)]
+        n = len(intervals)
+    constraints: IntegerConstraints = {
+        "min_value": 0,
+        "max_value": n - 1,
+        "weights": None,
+        "shrink_towards": 0,
+    }
+    return [
+        *(
+            ElementNode("integer", v, constraints, False, parent=node, offset=i)
+            for i, v in enumerate(values)
+        ),
+        node,
+    ]
+
+
+def _with_elements(node: ChoiceNode, elements: list[ElementNode]) -> ChoiceNode | None:
+    if len(elements) == element_count(node) and all(
+        e.parent is node and e.offset == i for i, e in enumerate(elements)
+    ):
+        return node
+    if not all(choice_permitted(e.value, e.constraints) for e in elements):
+        return None
+    values = [cast(int, e.value) for e in elements]
+    if node.type == "bytes":
+        return node.copy(with_value=bytes(values))
+    intervals = cast(StringConstraints, node.constraints)["intervals"]
+    return node.copy(
+        with_value="".join(
+            (
+                cast(str, e.parent.value)[e.offset]
+                if e.offset is not None
+                else intervals.char_in_shrink_order(v)
+            )
+            for e, v in zip(elements, values, strict=True)
+        )
+    )
+
+
+def collapse_nodes(nodes: Sequence[ChoiceNode]) -> list[ChoiceNode] | None:
+    """The inverse of expanding each node with ``expand_node``.
+
+    The value of a string or bytes node is given by the elements which precede
+    it, and elements which do not precede their parent are dropped - so deleting
+    a node from an expanded sequence deletes its elements too. Returns None if
+    some element has a value that is not permitted.
+    """
+    result: list[ChoiceNode] = []
+    elements: list[ElementNode] = []
+    for node in nodes:
+        if isinstance(node, ElementNode):
+            elements.append(node)
+            continue
+        if has_elements(node):
+            collapsed = _with_elements(
+                node, [e for e in elements if e.belongs_to(node)]
+            )
+            if collapsed is None:
+                return None
+            node = collapsed
+        elements = []
+        result.append(node)
+    return result
 
 
 @dataclass(slots=True, frozen=False)
@@ -357,6 +493,7 @@ class Shrinker:
 
         self.shrink_passes: list[ShrinkPass] = [
             ShrinkPass(self.try_trivial_spans),
+            ShrinkPass(self.try_trivial_elements),
             self.node_program("X" * 5),
             self.node_program("X" * 4),
             self.node_program("X" * 3),
@@ -364,11 +501,11 @@ class Shrinker:
             self.node_program("X" * 1),
             ShrinkPass(self.pass_to_descendant),
             ShrinkPass(self.reorder_spans),
+            ShrinkPass(self.reorder_elements),
             ShrinkPass(self.minimize_duplicated_choices),
             ShrinkPass(self.minimize_individual_choices),
             ShrinkPass(self.redistribute_numeric_pairs),
             ShrinkPass(self.lower_integers_together),
-            ShrinkPass(self.lower_duplicated_characters),
             ShrinkPass(self.normalize_unicode_chars),
             ShrinkPass(self.widen_to_span_with_recorded_value),
         ]
@@ -434,6 +571,23 @@ class Shrinker:
 
     def consider_new_nodes(self, nodes: Sequence[ChoiceNode]) -> bool:
         return self.cached_test_function(nodes)[0]
+
+    def consider_expanded_nodes(self, nodes: Sequence[ChoiceNode]) -> bool:
+        """Like consider_new_nodes, for a sequence derived from expanded_nodes."""
+        collapsed = collapse_nodes(nodes)
+        return collapsed is not None and self.consider_new_nodes(collapsed)
+
+    def consider_replacements(
+        self, replacements: Sequence[tuple[int, ChoiceNode]]
+    ) -> bool:
+        """Try replacing ``expanded_nodes[i]`` with ``node``, for each ``(i, node)``."""
+        nodes = list(self.expanded_nodes)
+        for i, node in replacements:
+            if i >= len(nodes):
+                # the shrink target changed from under us
+                return False  # pragma: no cover
+            nodes[i] = node
+        return self.consider_expanded_nodes(nodes)
 
     def incorporate_test_data(self, data):
         """Takes a ConjectureData or Overrun object updates the current
@@ -967,6 +1121,59 @@ class Shrinker:
         return self.shrink_target.spans
 
     @derived_value  # type: ignore
+    def expanded_nodes(self) -> tuple[ChoiceNode, ...]:
+        """The nodes of the shrink target, where each string or bytes node is
+        preceded by an ElementNode for each of its elements.
+
+        This lets the passes which work on sequences of choices - deleting
+        them, lowering several at once, and so on - work on the contents of
+        strings and bytestrings in just the same way. Pass a modified copy of
+        this sequence to consider_expanded_nodes.
+
+        Because the other nodes are shared with ``nodes``, where a node is in
+        this sequence is given by ``expanded_range`` and not ``node.index``.
+        """
+        if not any(element_count(node) for node in self.nodes):
+            return self.nodes
+        result = [n for node in self.nodes for n in expand_node(node)]
+        for i, node in enumerate(result):
+            if isinstance(node, ElementNode):
+                node.index = i
+        return tuple(result)
+
+    @derived_value  # type: ignore
+    def expanded_offsets(self) -> tuple[int, ...]:
+        """``expanded_nodes[offsets[i] : offsets[i + 1]]`` is ``nodes[i]``,
+        preceded by its elements."""
+        offsets = [0]
+        for node in self.nodes:
+            offsets.append(offsets[-1] + element_count(node) + 1)
+        return tuple(offsets)
+
+    def expanded_range(self, node: ChoiceNode) -> tuple[int, int] | None:
+        """Where the node at ``node.index`` is in expanded_nodes, along with
+        its elements if it has any. Returns None if the shrink target has
+        changed from under us such that there is no longer a node there."""
+        i = node.index
+        assert i is not None
+        offsets = self.expanded_offsets
+        if isinstance(node, ElementNode):
+            expanded_range = (i, i + 1)
+        else:
+            expanded_range = offsets[i : i + 2]
+        if len(expanded_range) < 2 or expanded_range[1] > offsets[-1]:
+            return None  # pragma: no cover
+        return cast(tuple[int, int], expanded_range)
+
+    def elements(self, node: ChoiceNode) -> list[tuple[int, ChoiceNode]]:
+        """The elements of a string or bytes node, each with its index in
+        expanded_nodes."""
+        expanded_range = self.expanded_range(node)
+        assert expanded_range is not None
+        start, end = expanded_range
+        return list(enumerate(self.expanded_nodes[start : end - 1], start))
+
+    @derived_value  # type: ignore
     def spans_by_label(self):
         """
         A mapping of labels to a list of spans with that label. Spans in the list
@@ -1174,24 +1381,29 @@ class Shrinker:
         True if it succeeded (which may include some additional modifications
         to shrink_target).
 
-        In current usage it is expected that each of the nodes currently have
-        the same value and choice_type, although this is not essential. Note that
+        The nodes are taken from expanded_nodes, and in current usage it is
+        expected that each of them currently have the same value and
+        choice_type, although this is not essential. Note that
         n must be < the node at min(nodes) or this is not a valid shrink.
 
         This method will attempt to do some small amount of work to delete data
         that occurs after the end of the nodes. This is useful for cases where
         there is some size dependency on the value of a node.
         """
-        # If the length of the shrink target has changed from under us such that
-        # the indices are out of bounds, give up on the replacement.
-        # TODO_BETTER_SHRINK: we probably want to narrow down the root cause here at some point.
-        if any(node.index >= len(self.nodes) for node in nodes):
-            return  # pragma: no cover
+        replacements = []
+        for node in nodes:
+            expanded_range = self.expanded_range(node)
+            # If the length of the shrink target has changed from under us such that
+            # the indices are out of bounds, give up on the replacement.
+            # TODO_BETTER_SHRINK: we probably want to narrow down the root cause here at some point.
+            if expanded_range is None:
+                return  # pragma: no cover
+            # replacing a node replaces its elements too
+            replacements.append((*expanded_range, expand_node(node.copy(with_value=n))))
 
-        initial_attempt = replace_all(
-            self.nodes,
-            [(node.index, node.index + 1, [node.copy(with_value=n)]) for node in nodes],
-        )
+        initial_attempt = collapse_nodes(replace_all(self.expanded_nodes, replacements))
+        if initial_attempt is None:
+            return False
 
         attempt = self.cached_test_function(initial_attempt)[1]
 
@@ -1264,8 +1476,11 @@ class Shrinker:
         if lost_nodes <= 0:
             return False
 
-        start = nodes[0].index
-        end = nodes[-1].index + 1
+        start, last = (
+            (node.parent if isinstance(node, ElementNode) else node).index
+            for node in (nodes[0], nodes[-1])
+        )
+        end = last + 1
         # We now look for contiguous regions to delete that might help fix up
         # this failed shrink. We only look for contiguous regions of the right
         # lengths because doing anything more than that starts to get very
@@ -1351,10 +1566,15 @@ class Shrinker:
 
     @derived_value  # type: ignore
     def duplicated_nodes(self):
-        """Returns a list of nodes grouped (choice_type, value)."""
+        """Returns a list of expanded nodes grouped (choice_type, value), with
+        the elements of strings and bytestrings grouped only with each other."""
         duplicates = defaultdict(list)
-        for node in self.nodes:
-            duplicates[(node.type, choice_key(node.value))].append(node)
+        for node in self.expanded_nodes:
+            if isinstance(node, ElementNode):
+                key = (node.parent.type, node.value, node.constraints["max_value"])
+            else:
+                key = (node.type, choice_key(node.value))
+            duplicates[key].append(node)
         return list(duplicates.values())
 
     def node_program(self, program: str) -> ShrinkPass:
@@ -1368,11 +1588,24 @@ class Shrinker:
         # Adaptively attempt to run the node program at the current
         # index. If this successfully applies the node program ``k`` times
         # then this runs in ``O(log(k))`` test function calls.
-        i = chooser.choose(range(len(self.nodes) - n + 1))
+        nodes = self.expanded_nodes
+
+        def below_min_size(i):
+            # Don't bother with a step which would only delete elements from a
+            # string that is already as short as it's allowed to be.
+            first, last = nodes[i], nodes[i + n - 1]
+            return (
+                isinstance(first, ElementNode)
+                and isinstance(last, ElementNode)
+                and first.parent is last.parent
+                and len(first.parent.value) - n < first.parent.constraints["min_size"]
+            )
+
+        i = chooser.choose(range(len(nodes) - n + 1), lambda i: not below_min_size(i))
 
         # First, run the node program at the chosen index. If this fails,
         # don't do any extra work, so that failure is as cheap as possible.
-        if not self.run_node_program(i, program, original=self.shrink_target):
+        if not self.run_node_program(i, program, original=nodes):
             return
 
         # Because we run in a random order we will often find ourselves in the middle
@@ -1385,12 +1618,12 @@ class Shrinker:
         i = offset_left(
             find_integer(
                 lambda k: self.run_node_program(
-                    offset_left(k), program, original=self.shrink_target
+                    offset_left(k), program, original=self.expanded_nodes
                 )
             )
         )
 
-        original = self.shrink_target
+        original = self.expanded_nodes
         # Now try to run the node program multiple times here.
         find_integer(
             lambda k: self.run_node_program(i, program, original=original, repeats=k)
@@ -1445,22 +1678,21 @@ class Shrinker:
                 and (math.isnan(node.value) or abs(node.value) >= MAX_PRECISE_INTEGER)
             )
 
-        node1 = chooser.choose(
-            self.nodes,
-            lambda node: can_choose_node(node) and not node.trivial,
+        nodes = self.expanded_nodes
+        i = chooser.choose(
+            range(len(nodes)),
+            lambda i: can_choose_node(nodes[i]) and not nodes[i].trivial,
         )
-        node2 = chooser.choose(
-            self.nodes,
-            lambda node: (
-                can_choose_node(node)
-                # Note that it's fine for node2 to be trivial, because we're going to
-                # explicitly make it *not* trivial by adding to its value.
-                and not node.was_forced
-                # to avoid quadratic behavior, scan ahead only a small amount for
-                # the related node.
-                and node1.index < node.index <= node1.index + 4
-            ),
+        j = chooser.choose(
+            # to avoid quadratic behavior, scan ahead only a small amount for
+            # the related node.
+            range(i + 1, min(len(nodes), i + 1 + 4)),
+            # Note that it's fine for node2 to be trivial, because we're going to
+            # explicitly make it *not* trivial by adding to its value.
+            lambda j: can_choose_node(nodes[j]) and not nodes[j].was_forced,
         )
+        node1 = nodes[i]
+        node2 = nodes[j]
 
         m: int | float = node1.value
         n: int | float = node2.value
@@ -1493,29 +1725,25 @@ class Shrinker:
             if node2.type == "float" and abs(v2) >= MAX_PRECISE_INTEGER:
                 return False
 
-            return self.consider_new_nodes(
-                self.nodes[: node1.index]
-                + (node1.copy(with_value=v1),)
-                + self.nodes[node1.index + 1 : node2.index]
-                + (node2.copy(with_value=v2),)
-                + self.nodes[node2.index + 1 :]
+            return self.consider_replacements(
+                [(i, node1.copy(with_value=v1)), (j, node2.copy(with_value=v2))]
             )
 
         find_integer(boost)
 
     def lower_integers_together(self, chooser):
-        node1 = chooser.choose(
-            self.nodes, lambda n: n.type == "integer" and not n.trivial
+        nodes = self.expanded_nodes
+        i = chooser.choose(
+            range(len(nodes)),
+            lambda i: nodes[i].type == "integer" and not nodes[i].trivial,
         )
         # Search up to 3 nodes ahead, to avoid quadratic time.
-        node2 = self.nodes[
-            chooser.choose(
-                range(node1.index + 1, min(len(self.nodes), node1.index + 3 + 1)),
-                lambda i: (
-                    self.nodes[i].type == "integer" and not self.nodes[i].was_forced
-                ),
-            )
-        ]
+        j = chooser.choose(
+            range(i + 1, min(len(nodes), i + 3 + 1)),
+            lambda j: nodes[j].type == "integer" and not nodes[j].was_forced,
+        )
+        node1 = nodes[i]
+        node2 = nodes[j]
 
         # one might expect us to require node2 to be nontrivial, and to minimize
         # the node which is closer to its shrink_towards, rather than node1
@@ -1528,79 +1756,14 @@ class Shrinker:
         def consider(n):
             if n > abs(node1.value - shrink_towards):
                 return False
-            return self.consider_new_nodes(
-                self.nodes[: node1.index]
-                + (node1.copy(with_value=node1.value - direction * n),)
-                + self.nodes[node1.index + 1 : node2.index]
-                + (node2.copy(with_value=node2.value - direction * n),)
-                + self.nodes[node2.index + 1 :]
+            return self.consider_replacements(
+                [
+                    (i, node1.copy(with_value=node1.value - direction * n)),
+                    (j, node2.copy(with_value=node2.value - direction * n)),
+                ]
             )
 
         find_integer(consider)
-
-    def lower_duplicated_characters(self, chooser):
-        """
-        Select two string choices no more than 4 choices apart and simultaneously
-        lower characters which appear in both strings. This helps cases where the
-        same character must appear in two strings, but the actual value of the
-        character is not relevant.
-
-        This shrinking pass currently only tries lowering *all* instances of the
-        duplicated character in both strings. So for instance, given two choices:
-
-            "bbac"
-            "abbb"
-
-        we would try lowering all five of the b characters simultaneously. This
-        may fail to shrink some cases where only certain character indices are
-        correlated, for instance if only the b at index 1 could be lowered
-        simultaneously and the rest did in fact actually have to be a `b`.
-
-        It would be nice to try shrinking that case as well, but we would need good
-        safeguards because it could get very expensive to try all combinations.
-        I expect lowering all duplicates to handle most cases in the meantime.
-        """
-        node1 = chooser.choose(
-            self.nodes, lambda n: n.type == "string" and not n.trivial
-        )
-
-        # limit search to up to 4 choices ahead, to avoid quadratic behavior
-        node2 = self.nodes[
-            chooser.choose(
-                range(node1.index + 1, min(len(self.nodes), node1.index + 1 + 4)),
-                lambda i: (
-                    self.nodes[i].type == "string"
-                    and not self.nodes[i].trivial
-                    # select nodes which have at least one of the same character present
-                    and set(node1.value) & set(self.nodes[i].value)
-                ),
-            )
-        ]
-
-        duplicated_characters = set(node1.value) & set(node2.value)
-        # deterministic ordering
-        char = chooser.choose(sorted(duplicated_characters))
-        intervals = node1.constraints["intervals"]
-
-        def copy_node(node, n):
-            # replace all duplicate characters in each string. This might miss
-            # some shrinks compared to only replacing some, but trying all possible
-            # combinations of indices could get expensive if done without some
-            # thought.
-            return node.copy(
-                with_value=node.value.replace(char, intervals.char_in_shrink_order(n))
-            )
-
-        Integer.shrink(
-            intervals.index_from_char_in_shrink_order(char),
-            lambda n: self.consider_new_nodes(
-                self.nodes[: node1.index]
-                + (copy_node(node1, n),)
-                + self.nodes[node1.index + 1 : node2.index]
-                + (copy_node(node2, n),)
-                + self.nodes[node2.index + 1 :]
-            ),
-        )
 
     def normalize_unicode_chars(self, chooser):
         """For string nodes, try replacing characters with simpler equivalents
@@ -1615,7 +1778,8 @@ class Shrinker:
         The codepoint shrinker is binary-search based, so it can get stuck on
         a high codepoint whose simpler equivalents aren't reached by halving
         / shifting / masking. This pass directly tries the natural simpler
-        forms one character at a time.
+        forms of one character, and if that works then of a run of the
+        characters before it.
         """
         node = chooser.choose(
             self.nodes,
@@ -1629,14 +1793,31 @@ class Shrinker:
             range(len(node.value)),
             lambda j: bool(_natural_simpler_chars(node.value[j], intervals)),
         )
-        for replacement in _natural_simpler_chars(node.value[i], intervals):
-            new_value = node.value[:i] + replacement + node.value[i + 1 :]
-            if self.consider_new_nodes(
+
+        def consider(value):
+            return self.consider_new_nodes(
                 self.nodes[: node.index]
-                + (node.copy(with_value=new_value),)
+                + (node.copy(with_value=value),)
                 + self.nodes[node.index + 1 :]
-            ):
-                return
+            )
+
+        for replacement in _natural_simpler_chars(node.value[i], intervals):
+            value = node.value[:i] + replacement + node.value[i + 1 :]
+            if consider(value):
+                break
+        else:
+            return
+
+        # That worked, so adaptively try the simplest replacement for each of
+        # the characters before this one as well, all at once.
+        def normalize(start):
+            simpler = "".join(
+                next(iter(_natural_simpler_chars(c, intervals)), c)
+                for c in value[start:i]
+            )
+            return consider(value[:start] + simpler + value[i:])
+
+        find_integer(lambda k: k <= i + 1 and normalize(i - k + 1))
 
     def widen_to_span_with_recorded_value(self, chooser):
         """Replace a strategy's choices with a ValueHole carrying the value it
@@ -1745,11 +1926,16 @@ class Shrinker:
             raise NotImplementedError
 
     def try_trivial_spans(self, chooser):
+        """Try replacing every choice in a span with the simplest one. If that
+        works, adaptively try to do the same for the spans before it with the
+        same label - e.g. the preceding elements of a list - all at once."""
         i = chooser.choose(range(len(self.spans)))
 
         prev = self.shrink_target
         nodes = self.shrink_target.nodes
         span = self.spans[i]
+        label = span.label
+        n = bisect_left(self.spans_by_label[label], i, key=lambda s: s.index)
         prefix = nodes[: span.start]
         replacement = tuple(
             [
@@ -1767,12 +1953,43 @@ class Shrinker:
         attempt = self.cached_test_function(prefix + replacement + suffix)[1]
 
         if self.shrink_target is not prev:
+
+            def trivial(start):
+                nodes = list(self.nodes)
+                for span in self.spans_by_label.get(label, ())[start : n + 1]:
+                    for j in range(span.start, span.end):
+                        node = nodes[j]
+                        if not node.trivial:
+                            nodes[j] = node.copy(
+                                with_value=choice_from_index(
+                                    0, node.type, node.constraints
+                                )
+                            )
+                return self.consider_new_nodes(nodes)
+
+            find_integer(lambda k: k <= n + 1 and trivial(n - k + 1))
             return
 
         if isinstance(attempt, ConjectureResult) and i < len(attempt.spans):
             new_span = attempt.spans[i]
             new_replacement = attempt.nodes[new_span.start : new_span.end]
             self.consider_new_nodes(prefix + new_replacement + suffix)
+
+    def try_trivial_elements(self, chooser):
+        """Like try_trivial_spans, for the elements of strings and bytestrings:
+        try the simplest value for an element, and then adaptively for as many
+        as possible of the elements before it."""
+        nodes = self.expanded_nodes
+        node = chooser.choose(
+            nodes, lambda n: isinstance(n, ElementNode) and not n.trivial
+        )
+        i = node.index
+        find_integer(
+            lambda k: k <= node.offset + 1
+            and self.consider_replacements(
+                [(j, nodes[j].copy(with_value=0)) for j in range(i - k + 1, i + 1)]
+            )
+        )
 
     def minimize_individual_choices(self, chooser):
         """Attempt to minimize each choice in sequence.
@@ -1795,8 +2012,20 @@ class Shrinker:
         but it fails when there is data that has to stay in particular places
         in the list.
         """
-        node = chooser.choose(self.nodes, lambda node: not node.trivial)
+        node = chooser.choose(self.expanded_nodes, lambda node: not node.trivial)
         initial_target = self.shrink_target
+
+        if has_elements(node):
+            # The elements of this node are minimized as choices in their own
+            # right, so here we only try the simplest values for all of them.
+            self.try_shrinking_nodes(
+                [node], choice_from_index(0, node.type, node.constraints)
+            )
+            # (if that worked then there are no elements left, and this is free)
+            self.consider_replacements(
+                [(i, e.copy(with_value=0)) for i, e in self.elements(node)]
+            )
+            return
 
         self.minimize_nodes([node])
         if self.shrink_target is not initial_target:
@@ -1812,7 +2041,7 @@ class Shrinker:
         # the size of the generated input, we'll try deleting things after that
         # node and see if the resulting attempt works.
 
-        if node.type != "integer":
+        if node.type != "integer" or isinstance(node, ElementNode):
             # Only try this fixup logic on integer draws. Almost all size
             # dependencies are on integer draws, and if it's not, it's doing
             # something convoluted enough that it is unlikely to shrink well anyway.
@@ -1921,24 +2150,41 @@ class Shrinker:
             key=lambda i: sort_key(st.nodes[spans[i].start : spans[i].end]),
         )
 
+    def reorder_elements(self, chooser):
+        """Like reorder_spans, for the elements of a string or bytes choice."""
+        node = chooser.choose(
+            self.nodes, lambda n: has_elements(n) and len(n.value) > 1
+        )
+        elements = self.elements(node)
+
+        Ordering.shrink(
+            [e.value for _, e in elements],
+            lambda values: self.consider_replacements(
+                [
+                    (i, e.copy(with_value=v))
+                    for (i, e), v in zip(elements, values, strict=True)
+                ]
+            ),
+        )
+
     def run_node_program(self, i, program, original, repeats=1):
         """Node programs are a mini-DSL for node rewriting, defined as a sequence
-        of commands that can be run at some index into the nodes
+        of commands that can be run at some index into the expanded nodes
 
         Commands are:
 
             * "X", delete this node
 
         This method runs the node program in ``program`` at node index
-        ``i`` on the ConjectureData ``original``. If ``repeats > 1`` then it
+        ``i`` on the expanded nodes ``original``. If ``repeats > 1`` then it
         will attempt to approximate the results of running it that many times.
 
         Returns True if this successfully changes the underlying shrink target,
         else False.
         """
-        if i + len(program) > len(original.nodes) or i < 0:
+        if i + len(program) > len(original) or i < 0:
             return False
-        attempt = list(original.nodes)
+        attempt = list(original)
         for _ in range(repeats):
             for k, command in reversed(list(enumerate(program))):
                 j = i + k
@@ -1950,4 +2196,4 @@ class Shrinker:
                 else:
                     raise NotImplementedError(f"Unrecognised command {command!r}")
 
-        return self.consider_new_nodes(attempt)
+        return self.consider_expanded_nodes(attempt)
