@@ -188,7 +188,7 @@ class Optimiser:
                         replacement = attempt.choices[ex_attempt.start : ex_attempt.end]
                         if self.consider_new_data(
                             self.engine.cached_test_function(
-                                choices[: node.index]
+                                choices[: ex.start]
                                 + replacement
                                 + self.current_data.choices[ex.end :]
                             )

@@ -385,3 +385,26 @@ def test_optimising_all_nodes(node):
         runner.optimise_targets()
     except RunIsComplete:
         pass
+
+
+def test_patching_up_examples_keeps_what_precedes_them():
+    def test(data):
+        data.draw_integer(0, 2**8 - 1)
+        data.start_span(42)
+        m = data.draw_integer(0, 2**6 - 1)
+        data.target_observations["m"] = m
+        for _ in range(m):
+            data.draw_integer(0, 2**8 - 1)
+        data.stop_span()
+
+    runner = ConjectureRunner(
+        test, settings=settings(runner_settings, max_examples=1000), random=Random(0)
+    )
+    runner.cached_test_function((100, 1, 200))
+
+    try:
+        runner.optimise_targets()
+    except RunIsComplete:
+        pass
+
+    assert runner.misaligned_count == 0
