@@ -1093,6 +1093,22 @@ def test_float_filter_rewriting_treats_zeros_as_equal():
 
 
 @pytest.mark.parametrize(
+    "strategy",
+    [
+        st.binary(max_size=0),
+        st.binary().filter(lambda b: len(b) == 0),
+        st.text().filter(lambda s: len(s) == 0),
+        st.lists(st.none()).filter(lambda ls: len(ls) == 0),
+    ],
+    ids=repr,
+)
+@pytest.mark.parametrize("pred", [bool, len, lambda x: x], ids=["bool", "len", "id"])
+def test_nonempty_filter_on_always_empty_collection_is_unsatisfiable(strategy, pred):
+    with pytest.raises(Unsatisfiable):
+        check_can_generate_examples(strategy.filter(pred))
+
+
+@pytest.mark.parametrize(
     "predicate, min_value, max_value",
     [
         # Bounds that round down to float

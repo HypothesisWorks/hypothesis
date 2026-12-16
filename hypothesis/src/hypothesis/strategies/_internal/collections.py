@@ -285,7 +285,9 @@ class ListStrategy(SearchStrategy[list[Ex]]):
     ) -> "SearchStrategy[list[Ex]]": ...
     def filter(self, condition):
         if condition in self._nonempty_filters or is_identity_function(condition):
-            assert self.max_size != 0, "Always-empty is special cased in st.lists()"
+            # Unsatisfiable filters are easiest to understand without rewriting.
+            if self.max_size == 0:
+                return SearchStrategy.filter(self, condition)
             if self.min_size >= 1:
                 return self
             new = copy.copy(self)
