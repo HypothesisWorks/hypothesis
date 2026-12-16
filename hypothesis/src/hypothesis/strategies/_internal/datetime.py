@@ -96,9 +96,12 @@ def _timezones_kind(strat):
     """Classify the values a timezones= strategy can generate: "none" if only
     None, "aware" if only tzinfo instances, or "unknown" if we can't tell."""
     strat = unwrap_strategies(strat)
-    if isinstance(strat, SampledFromStrategy) and all(
-        name == "filter" for name, *_ in strat._transformations
-    ):
+    if isinstance(strat, SampledFromStrategy):
+        maps = [f for name, f, _ in strat._transformations if name == "map"]
+        if maps:
+            # Our own timezones() strategy maps keys to ZoneInfo instances.
+            is_zoneinfo = maps[-1] in (zoneinfo.ZoneInfo, zoneinfo.ZoneInfo.no_cache)
+            return "aware" if is_zoneinfo else "unknown"
         kinds = {
             "none" if e is None else "aware" if isinstance(e, dt.tzinfo) else "unknown"
             for e in strat.elements
@@ -775,7 +778,7 @@ class DatetimeStrategy(SearchStrategy):
                 elif (self.min_value, self.max_value) == (
                     dt.datetime.min,
                     dt.datetime.max,
-                ) and _timezones_kind(self.tz_strat) != "none":
+                ) and _timezones_kind(self.tz_strat) == "aware":
                     # An unbounded naive-mode strategy whose values are all
                     # aware: promote to aware mode, bounded by the filter.
                     min_value = max_value = None

@@ -933,6 +933,11 @@ def test_timezones_strategy_classification():
     assert _timezones_kind(st.none() | st.just(utc)) == "unknown"
     assert _timezones_kind(st.none().map(lambda x: x)) == "unknown"
     assert _timezones_kind(st.just("not a tzinfo")) == "unknown"
+    assert _timezones_kind(st.timezones()) == "aware"
+    assert _timezones_kind(st.timezones(no_cache=True)) == "aware"
+    assert _timezones_kind(st.timezones().filter(lambda x: True)) == "aware"
+    assert _timezones_kind(st.timezones().map(lambda x: x)) == "unknown"
+    assert _timezones_kind(st.none() | st.timezones()) == "unknown"
 
 
 @fails_with(ValueError)
@@ -988,6 +993,17 @@ def test_aware_datetimes_with_naive_bound_error_at_draw_time(value):
 )
 def test_aware_mode_datetimes_with_naive_bound_error_at_draw_time(value):
     pass
+
+
+def test_aware_bound_is_not_rewritten_if_values_might_be_naive():
+    # Promoting to aware bounds would make drawing a None timezone an error
+    # about bounds which the user never passed, instead of a rejected draw.
+    mixed = unwrap_strategies(
+        st.datetimes(timezones=st.none() | st.just(dt.timezone.utc))
+    )
+    s = mixed.filter(partial(operator.eq, UTC_2000))
+    assert isinstance(s, FilteredStrategy)
+    assert s.filtered_strategy is mixed
 
 
 @pytest.mark.skipif(
