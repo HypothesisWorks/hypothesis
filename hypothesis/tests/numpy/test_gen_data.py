@@ -1402,3 +1402,23 @@ def test_explicitly_cast_elements_are_not_an_error(dtype, elements):
 )
 def test_unique_arrays_of_cast_elements_are_unique(arr):
     assert len(set(arr.tolist())) == 10
+
+
+ROWS = st.lists(st.integers(0, 3), min_size=3, max_size=3)
+
+
+@pytest.mark.parametrize(
+    "lists, pack, predicate",
+    [
+        (st.lists(ROWS), np.asarray, lambda x: len(x) == 3 and x.shape == (3, 3)),
+        (
+            st.lists(ROWS, min_size=1),
+            np.rec.fromarrays,
+            lambda x: len(x) == 3 and len(x.dtype) == 2,
+        ),
+    ],
+)
+def test_len_filter_on_lists_mapped_to_arrays(lists, pack, predicate):
+    # Not every array-creation function preserves the length of the list,
+    # so we can't always rewrite a filter on the length of the array.
+    find_any(lists.map(pack).filter(predicate))

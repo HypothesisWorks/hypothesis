@@ -8,6 +8,7 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import collections
 import datetime as dt
 import decimal
 import math
@@ -26,6 +27,7 @@ from hypothesis.internal.conjecture.providers import COLLECTION_DEFAULT_MAX_SIZE
 from hypothesis.internal.filtering import max_len, min_len
 from hypothesis.internal.floats import next_down, next_up, sign_aware_lte
 from hypothesis.internal.reflection import get_pretty_function_description
+from hypothesis.strategies._internal.collections import ListStrategy
 from hypothesis.strategies._internal.core import data
 from hypothesis.strategies._internal.datetime import (
     DatetimeStrategy,
@@ -536,17 +538,118 @@ def test_filter_rewriting_text_lambda_len(data, strategy, predicate, start, end)
     for pred in unwrapped.flat_conditions:
         assert pred.__name__ == "<lambda>"
 
-    if isinstance(unwrapped.filtered_strategy, MappedStrategy):
-        unwrapped = unwrapped.filtered_strategy.mapped_strategy
+    resized = unwrapped.filtered_strategy
+    if isinstance(resized, MappedStrategy):
+        # The predicate is for the mapped value, so we don't filter the list.
+        resized = resized.mapped_strategy
 
     # binary() has a finite-but-effectively-infinite cap instead.
     if isinstance(unwrapped_nofilter, BytesStrategy) and end is None:
         end = COLLECTION_DEFAULT_MAX_SIZE
 
-    assert unwrapped.filtered_strategy.min_size == start
-    assert unwrapped.filtered_strategy.max_size == end
+    assert resized.min_size == start
+    assert resized.max_size == end
     value = data.draw(s)
     assert predicate(value)
+
+
+class LowercaseKeyDict(dict):
+    def __init__(self, items):
+        super().__init__((str(k).lower(), v) for k, v in items)
+
+
+class Pair(tuple):
+    def __new__(cls, items):
+        return super().__new__(cls, (items, items))
+
+
+INTS = st.integers(0, 255)
+BITS = st.integers(0, 1)
+PAIRS = st.tuples(INTS, INTS)
+
+
+@pytest.mark.parametrize(
+    "strategy, min_size, max_size",
+    [
+        # The collection always has the same length as the list
+        (st.lists(INTS).map(tuple), 2, 3),
+        (st.lists(INTS).map(list), 2, 3),
+        (st.lists(INTS).map(sorted), 2, 3),
+        (st.lists(INTS).map(bytes), 2, 3),
+        (st.lists(INTS).map(collections.deque), 2, 3),
+        (st.lists(INTS, unique=True).map(set), 2, 3),
+        (st.lists(INTS, unique=True).map(frozenset), 2, 3),
+        (st.lists(INTS, unique=True).map(collections.Counter), 2, 3),
+        (st.lists(PAIRS, unique_by=lambda kv: kv[0]).map(dict), 2, 3),
+        (st.lists(PAIRS, unique_by=lambda kv: kv[0]).map(set), 2, 3),
+        (st.dictionaries(INTS, INTS, dict_class=collections.OrderedDict), 2, 3),
+        # The collection might be shorter than the list, if it drops duplicates
+        (st.lists(INTS).map(set), 2, None),
+        (st.lists(INTS).map(frozenset), 2, None),
+        (st.lists(INTS).map(collections.Counter), 2, None),
+        (st.lists(INTS, max_size=5).map(set), 2, 5),
+        (st.lists(st.integers(), unique_by=lambda x: x % 17).map(set), 2, None),
+        (st.lists(PAIRS).map(dict), 2, None),
+        (st.lists(PAIRS, unique=True).map(dict), 2, None),
+        (st.lists(PAIRS, unique_by=lambda kv: kv[1]).map(dict), 2, None),
+        (st.dictionaries(st.text("aA"), INTS, dict_class=LowercaseKeyDict), 2, None),
+        # We don't know how the length of the result relates to that of the list
+        (st.lists(INTS).map(str), 0, None),
+        (st.lists(INTS).map(Pair), 0, None),
+        (st.lists(INTS).map(lambda x: x[::-1]), 0, None),
+    ],
+    ids=get_pretty_function_description,
+)
+def test_len_filter_on_mapped_lists_only_rewrites_implied_bounds(
+    strategy, min_size, max_size
+):
+    s = unwrap_strategies(strategy.filter(lambda x: 2 <= len(x) <= 3))
+    assert isinstance(s, FilteredStrategy)
+    assert isinstance(s.filtered_strategy, MappedStrategy)
+    inner = s.filtered_strategy.mapped_strategy
+    assert isinstance(inner, ListStrategy)
+    assert (inner.min_size, inner.max_size) == (min_size, max_size)
+    find_any(s)
+
+
+@pytest.mark.parametrize(
+    "strategy, predicate",
+    [
+        (st.lists(BITS).map(str), lambda s: len(s) == 3),
+        (st.lists(BITS).map(Pair), lambda s: len(s) == 2 and len(s[0]) > 2),
+        (
+            st.lists(BITS).map(collections.Counter),
+            lambda c: len(c) == 1 and c.total() > 1,
+        ),
+        (st.lists(BITS).map(set), lambda s: len(s) == 1 and isinstance(s, set)),
+        (st.lists(BITS).map(tuple), lambda t: len(t) == 2 and t == (0, 1)),
+        (st.sets(BITS), lambda s: len(s) >= 1 and s <= {1, 2}),
+        (st.dictionaries(BITS, BITS), lambda d: len(d) >= 1 and 1 in d.values()),
+        (
+            st.dictionaries(st.text("aA"), INTS, dict_class=LowercaseKeyDict),
+            lambda d: len(d) == 1 and len(next(iter(d))) > 1,
+        ),
+    ],
+    ids=get_pretty_function_description,
+)
+def test_len_filter_on_mapped_lists_applies_to_the_mapped_value(strategy, predicate):
+    # The predicate is for the collection, so we can't use it to filter the list
+    # which we map over - only to adjust the size of that list.
+    find_any(strategy.filter(predicate))
+
+
+def test_upper_bound_on_len_is_not_rewritten_if_packing_drops_duplicates():
+    s = unwrap_strategies(st.lists(INTS).map(set).filter(lambda x: len(x) <= 2))
+    inner = s.filtered_strategy.mapped_strategy
+    assert (inner.min_size, inner.max_size) == (0, None)
+    find_any(s, lambda x: len(x) == 2)
+
+
+@pytest.mark.parametrize("pack", [set, frozenset, collections.Counter])
+def test_nonempty_filter_is_rewritten_for_collections_which_drop_duplicates(pack):
+    s = unwrap_strategies(st.lists(INTS).map(pack).filter(bool))
+    assert s.filtered_strategy.mapped_strategy.min_size == 1
+    assert_all_examples(s, bool)
 
 
 two = 2
