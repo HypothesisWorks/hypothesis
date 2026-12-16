@@ -1167,6 +1167,16 @@ def test_filter_by_split_excludes_whitespace_only_strings(base, method):
 
 
 @pytest.mark.parametrize(
+    "base, pattern", [(st.text(), re.compile("a")), (st.binary(), re.compile(b"a"))]
+)
+def test_filter_by_pattern_split_allows_empty_string(base, pattern):
+    # Splitting always returns at least one substring, i.e. a non-empty list.
+    assert pattern.split(pattern.pattern[:0])
+    with pytest.warns(HypothesisWarning, match="allows any string at all"):
+        find_any(base.filter(pattern.split), lambda x: not x)
+
+
+@pytest.mark.parametrize(
     "base, method", [(st.text(), str.isascii), (st.binary(), bytes.isascii)]
 )
 def test_filter_by_isascii_allows_empty_string(base, method):
