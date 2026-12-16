@@ -1376,3 +1376,29 @@ def test_elements_kwargs_are_used_for_time_dtypes_without_units(dtype):
         nps.arrays(dtype, 5, elements={"allow_nan": False}),
         lambda arr: not np.isnat(arr).any(),
     )
+
+
+@pytest.mark.parametrize(
+    "dtype, elements",
+    [
+        (np.float32, st.floats(0, 1)),
+        (np.float16, st.floats(0, 1)),
+        (np.complex64, st.complex_numbers(max_magnitude=1)),
+        (np.float64, st.integers(2**53 + 1, 2**60)),
+    ],
+)
+def test_explicitly_cast_elements_are_not_an_error(dtype, elements):
+    check_can_generate_examples(nps.arrays(dtype, 3, elements=elements.map(dtype)))
+
+
+@given(
+    nps.arrays(
+        "float32",
+        10,
+        elements=st.floats(1, 1 + 1e-5).map(np.float32),
+        fill=st.nothing(),
+        unique=True,
+    )
+)
+def test_unique_arrays_of_cast_elements_are_unique(arr):
+    assert len(set(arr.tolist())) == 10
