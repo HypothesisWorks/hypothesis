@@ -234,6 +234,10 @@ class BytesBuilder(CharactersBuilder):
         allowed = self._whitelist_chars
         if self._negate:
             allowed = BYTES_ALL - allowed
+        if not allowed:
+            raise IncompatibleWithAlphabet(
+                "This character class does not match any byte"
+            )
         return st.sampled_from(sorted(allowed))
 
     def add_category(self, category):

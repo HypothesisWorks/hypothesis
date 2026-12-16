@@ -735,3 +735,23 @@ def test_ignorecase_class_with_multi_character_swapcase():
         base_regex_strategy(pattern, alphabet=st.characters()), pattern.fullmatch
     )
     find_any(base_regex_strategy(pattern, alphabet=st.characters()), "i".__eq__)
+
+
+@pytest.mark.parametrize(
+    "pattern, expected",
+    [
+        (rb"[^\x00-\xff]?a", b"a"),
+        (rb"[^\x00-\xff]*a", b"a"),
+        (rb"[^\x00-\xff]|a", b"a"),
+        (rb"a(?:[^\x00-\xff]b)?", b"a"),
+        (rb"(?s)[^\w\W]{0,3}a", b"a"),
+    ],
+)
+def test_bytes_class_matching_nothing_can_be_skipped(pattern, expected):
+    assert_all_examples(st.from_regex(pattern, fullmatch=True), expected.__eq__)
+
+
+@pytest.mark.parametrize("pattern", [rb"[^\x00-\xff]", rb"a[^\x00-\xff]+", rb"[^\w\W]"])
+def test_bytes_class_matching_nothing_is_an_error_if_required(pattern):
+    with pytest.raises(InvalidArgument, match="does not match any byte"):
+        check_can_generate_examples(st.from_regex(pattern))
