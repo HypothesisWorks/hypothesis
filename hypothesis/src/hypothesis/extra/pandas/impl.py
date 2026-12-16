@@ -789,6 +789,20 @@ def data_frames(
                             # Unclear how this could happen, but users find a way...
                             raise
 
+                for c in columns_without_fill:
+                    if c.dtype is None:
+                        # Now that we have all the values, infer the dtype
+                        # just as `series()` does for columns with a fill.
+                        data[c.name] = pandas.Series(
+                            data[c.name].tolist(),
+                            index=index,
+                            dtype=(
+                                None
+                                if len(index) > 0
+                                else draw(dtype_for_elements_strategy(c.elements))
+                            ),
+                        )
+
             for c in rewritten_columns:
                 if not c.fill.is_empty:
                     data[c.name] = draw(

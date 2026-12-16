@@ -398,3 +398,46 @@ def test_rows_keep_column_dtypes_with_any_index(index, data):
     df = data.draw(pdst.data_frames(columns, rows=rows, index=index))
     assert df["i"].dtype == np.dtype(int)
     assert df["b"].dtype == np.dtype(bool)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        {"unique": True},
+        {"fill": st.nothing()},
+    ],
+)
+@pytest.mark.parametrize("map_elements", [False, True])
+@pytest.mark.parametrize("min_size", [0, 1])
+def test_infers_column_dtype_with_or_without_fill(kwargs, map_elements, min_size):
+    elements = st.integers(0, 9)
+    if map_elements:
+        elements = elements.map(lambda x: x)
+    assert_all_examples(
+        pdst.data_frames(
+            [pdst.column("a", elements=elements, **kwargs)],
+            index=pdst.range_indexes(min_size=min_size, max_size=min_size * 3),
+        ),
+        lambda df: df["a"].dtype == np.dtype("int64"),
+    )
+
+
+@given(
+    pdst.data_frames(
+        [
+            pdst.column("a", elements=st.integers(0, 9) | st.text(), unique=True),
+            pdst.column("b", elements=st.tuples(st.integers()), fill=st.nothing()),
+            pdst.column("c", elements=st.integers(0, 9), dtype="int8", unique=True),
+            pdst.column("d", elements=st.integers(0, 9), dtype=object, unique=True),
+        ],
+        index=pdst.range_indexes(min_size=2),
+    )
+)
+def test_columns_without_fill_keep_object_and_explicit_dtypes(df):
+    assert df["b"].dtype == object
+    assert all(isinstance(v, tuple) for v in df["b"])
+    assert df["c"].dtype == np.dtype("int8")
+    assert df["d"].dtype == object
+    if {type(v) for v in df["a"]} == {int, str}:
+        assert df["a"].dtype == object
