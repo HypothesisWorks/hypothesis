@@ -172,6 +172,17 @@ def test_can_generate_from_limited_alphabet_no_comma_json(string):
     assert "," not in string
 
 
+@given(
+    string=from_lark(
+        Lark(LIST_GRAMMAR + '%ignore " "\n%ignore /\t+/', start="list"),
+        alphabet="[0,]\t",
+    )
+)
+def test_can_generate_from_alphabet_without_ignored_terminal(string):
+    assert " " not in string
+    assert sum(json.loads(string)) == 0
+
+
 def test_error_if_alphabet_bans_all_start_rules():
     with pytest.raises(
         InvalidArgument, match=r"No start rule .+ is allowed by alphabet="
