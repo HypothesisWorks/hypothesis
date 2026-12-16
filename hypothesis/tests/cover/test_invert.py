@@ -11,6 +11,7 @@
 import contextlib
 import dataclasses
 import datetime as dt
+import enum
 import functools
 import math
 import zoneinfo
@@ -38,7 +39,9 @@ from hypothesis.internal.floats import sign_aware_lte
 from hypothesis.internal.invertstring import string_template
 from hypothesis.lowlevel import weighted_booleans
 from hypothesis.strategies._internal.lazy import LazyStrategy, unwrap_strategies
-from hypothesis.strategies._internal.strategies import one_of
+from hypothesis.strategies._internal.strategies import SearchStrategy, one_of
+
+from tests.common.debug import minimal
 
 pytestmark = pytest.mark.skipif(
     settings().backend == "crosshair", reason="cannot _invert symbolic values"
@@ -207,6 +210,20 @@ def test_datetimes(data):
 
 _NY = zoneinfo.ZoneInfo("America/New_York")
 _UTC = zoneinfo.ZoneInfo("UTC")
+
+
+class _Mode(enum.StrEnum):
+    READ = "r"
+    APPEND = "a"
+
+
+class _Status(enum.IntEnum):
+    OK = 200
+    TEAPOT = 418
+
+
+class _Bytes(bytes):
+    pass
 
 
 class _RaisesOnEq:
@@ -570,6 +587,13 @@ def test_roundtrip_explicit(strategy, value):
             ),
             dt.datetime(2020, 11, 1, 1, 30, tzinfo=_NY),
         ),
+        # subclasses of the choice types are not produced by these strategies,
+        # and are not themselves valid choices
+        (st.integers(), _Status.OK),
+        (st.text(), _Mode.APPEND),
+        (st.text(st.sampled_from("ar")), _Mode.APPEND),
+        (st.characters(), _Mode.APPEND),
+        (st.binary(), _Bytes(b"a")),
         (st.timedeltas(), "not a timedelta"),
         (st.timedeltas(max_value=dt.timedelta(days=1)), dt.timedelta(days=10)),
         (st.just(42), 41),
@@ -817,6 +841,45 @@ def test_type_confusions_are_distinguished_at_top_level():
     assert st.sampled_from([1, True])._invert(1) == (0,)
     assert st.sampled_from([0.0, -0.0])._invert(-0.0) == (1,)
     assert st.sampled_from([2, math.nan])._invert(math.nan) == (1,)
+
+
+@dataclasses.dataclass
+class _Response:
+    status: int
+
+
+@pytest.mark.parametrize(
+    "strategy, value",
+    [
+        (st.text() | st.sampled_from(_Mode), _Mode.APPEND),
+        (st.characters() | st.sampled_from(_Mode), _Mode.APPEND),
+        (st.binary() | st.just(_Bytes(b"a")), _Bytes(b"a")),
+        (st.integers() | st.sampled_from(_Status), _Status.TEAPOT),
+        (
+            st.builds(_Response, st.integers(100, 599))
+            | st.builds(_Response, st.sampled_from(_Status)),
+            _Response(_Status.TEAPOT),
+        ),
+    ],
+    ids=repr,
+)
+def test_shrinks_subclasses_of_choice_types(strategy, value):
+    assert equal_values(minimal(strategy, lambda x: equal_values(x, value)), value)
+
+
+class _InvertsToNonChoices(SearchStrategy):
+    def do_draw(self, data):
+        return data.draw_integer(0, 10)
+
+    def _invert(self, value):
+        return (value,)
+
+
+def test_non_choices_from_invert_are_not_spliced_into_the_prefix():
+    data = ConjectureData.for_choices((ValueHole(_Status.OK),))
+    with BuildContext(data, wrapped_test=lambda: None):
+        assert data.draw(_InvertsToNonChoices()) == 0
+    assert data.misaligned_at is not None
 
 
 def test_nested_values_compare_elementwise_in_lists_and_tuples():
