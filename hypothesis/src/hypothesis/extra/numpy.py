@@ -601,7 +601,11 @@ def arrays(
             return (
                 st.sampled_from(TIME_RESOLUTIONS)
                 .map((dtype.str + "[{}]").format)
-                .flatmap(lambda d: arrays(d, shape=shape, fill=fill, unique=unique))
+                .flatmap(
+                    lambda d: arrays(
+                        d, shape=shape, elements=elements, fill=fill, unique=unique
+                    )
+                )
             )
         elements = from_dtype(dtype, **(elements or {}))
     check_strategy(elements, "elements")

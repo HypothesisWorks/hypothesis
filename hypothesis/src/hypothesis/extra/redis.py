@@ -51,6 +51,7 @@ class RedisExampleDatabase(ExampleDatabase):
         self._prefix = key_prefix
         self.listener_channel: str = listener_channel
         self._pubsub: Any = None
+        self._pubsub_thread: Any = None
 
     def __repr__(self) -> str:
         return (
@@ -142,8 +143,13 @@ class RedisExampleDatabase(ExampleDatabase):
     def _start_listening(self) -> None:
         self._pubsub = self.redis.pubsub()
         self._pubsub.subscribe(**{self.listener_channel: self._handle_message})
+        # Handlers are only called when the client reads from the connection.
+        self._pubsub_thread = self._pubsub.run_in_thread(sleep_time=0.1, daemon=True)
 
     def _stop_listening(self) -> None:
+        self._pubsub_thread.stop()
+        self._pubsub_thread.join()
+        self._pubsub_thread = None
         self._pubsub.unsubscribe()
         self._pubsub.close()
         self._pubsub = None

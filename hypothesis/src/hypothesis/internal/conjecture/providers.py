@@ -12,6 +12,7 @@ import abc
 import contextlib
 import math
 import sys
+import time
 import warnings
 from collections.abc import Iterable
 from contextlib import AbstractContextManager, contextmanager
@@ -43,7 +44,10 @@ from hypothesis.internal.conjecture.choice import (
     choice_permitted,
 )
 from hypothesis.internal.conjecture.floats import lex_to_float
-from hypothesis.internal.conjecture.junkdrawer import bits_to_bytes
+from hypothesis.internal.conjecture.junkdrawer import (
+    bits_to_bytes,
+    exclude_from_timing,
+)
 from hypothesis.internal.conjecture.utils import Sampler
 from hypothesis.internal.constants_ast import (
     Constants,
@@ -357,6 +361,9 @@ def _get_local_constants() -> Constants:
     # careful: store sys.modules length when we first check to avoid race conditions
     # with other threads loading a module before we set _sys_modules_len.
     if (sys_modules_len := len(sys.modules)) != _sys_modules_len:
+        # Modules imported by one test are scanned during the next draw which
+        # wants a constant, perhaps in another test; don't charge it for that.
+        start = time.perf_counter()
         new_modules = [
             module
             for module in list(sys.modules.values())
@@ -377,6 +384,7 @@ def _get_local_constants() -> Constants:
             _seen_modules.add(id(module))
         _local_constants |= new_constants
         _sys_modules_len = sys_modules_len
+        exclude_from_timing(time.perf_counter() - start)
 
     # if we add any new constant, invalidate the constant cache for permitted values.
     # A more efficient approach would be invalidating just the keys with this

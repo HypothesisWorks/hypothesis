@@ -70,6 +70,21 @@ class TestFixPositionalKeywonlyArgs(CodemodTest):
         """
         self.assertCodemod(before=before, after=after)
 
+    def test_uses_argument_order_from_before_new_arguments(self) -> None:
+        before = """
+            import hypothesis.strategies as st
+
+            st.recursive(st.booleans(), st.lists, 5)
+            st.characters(["Lu"], ["Nd"], "abc", 1, 2, "xyz")
+        """
+        after = """
+            import hypothesis.strategies as st
+
+            st.recursive(st.booleans(), st.lists, max_leaves=5)
+            st.characters(categories=["Lu"], exclude_categories=["Nd"], exclude_characters="abc", min_codepoint=1, max_codepoint=2, include_characters="xyz")
+        """
+        self.assertCodemod(before=before, after=after)
+
     def test_noop_with_new_floats_kw(self) -> None:
         before = """
             import hypothesis.strategies as st

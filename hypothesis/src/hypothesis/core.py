@@ -592,6 +592,7 @@ def execute_explicit_examples(state, wrapped_test, arguments, kwargs, original_s
         with local_settings(state.settings):
             fragments_reported = []
             empty_data = ConjectureData.for_choices([])
+            failure_kwargs: dict[str, Any] = {}
             try:
                 execute_example = partial(
                     state.execute_once,
@@ -663,6 +664,21 @@ def execute_explicit_examples(state, wrapped_test, arguments, kwargs, original_s
                 # runner.  This also ensures that user-facing stack traces have as few
                 # frames of Hypothesis internals as possible.
                 err = err.with_traceback(get_trimmed_traceback())
+                origin = InterestingOrigin.from_exception(err)
+                failure_kwargs = {
+                    "status": "failed",
+                    "status_reason": str(origin),
+                    "metadata": {
+                        "traceback": format_exception(err, err.__traceback__),
+                        # there are no choices from which to reproduce this
+                        "reproduction_decorator": None,
+                        "status_reason_location": (
+                            f"{origin.filename}:{origin.lineno}"
+                            if origin.filename
+                            else None
+                        ),
+                    },
+                }
 
                 # One user error - whether misunderstanding or typo - we've seen a few
                 # times is to pass strategies to @example() where values are expected.
@@ -707,6 +723,7 @@ def execute_explicit_examples(state, wrapped_test, arguments, kwargs, original_s
                         how_generated="explicit example",
                         representation=state._string_repr,
                         timing=state._timing_features,
+                        **failure_kwargs,
                     )
                     deliver_observation(tc, empty_data.observability)
 
@@ -724,6 +741,13 @@ def get_random_for_wrapped_test(test, wrapped_test):
         return Random(wrapped_test._hypothesis_internal_use_seed)
 
     if settings.derandomize:
+        if global_force_seed is not None:
+            warnings.warn(
+                f"The --hypothesis-seed={global_force_seed} option has no effect "
+                "on this test, because it uses settings(derandomize=True).",
+                HypothesisWarning,
+                stacklevel=3,
+            )
         return Random(int_from_bytes(function_digest(test)))
 
     if global_force_seed is not None:

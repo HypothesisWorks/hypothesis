@@ -376,3 +376,20 @@ def test_object_dataframe_can_hold_arbitrary_class_instances(data):
     df = data.draw(s)
 
     assert all(v is instance for v in df["col"].values)
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        st.just(pd.Index(["x", "y"])),
+        st.just(pd.Index([1, 2])),
+        pdst.indexes(dtype=int, min_size=1, max_size=5),
+    ],
+)
+@given(data=st.data())
+def test_rows_keep_column_dtypes_with_any_index(index, data):
+    columns = [pdst.column("i", dtype=int), pdst.column("b", dtype=bool)]
+    rows = st.tuples(st.integers(0, 10), st.booleans())
+    df = data.draw(pdst.data_frames(columns, rows=rows, index=index))
+    assert df["i"].dtype == np.dtype(int)
+    assert df["b"].dtype == np.dtype(bool)

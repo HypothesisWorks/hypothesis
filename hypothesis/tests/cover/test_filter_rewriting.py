@@ -37,7 +37,11 @@ from hypothesis.strategies._internal.numbers import FloatStrategy, IntegersStrat
 from hypothesis.strategies._internal.strategies import FilteredStrategy, MappedStrategy
 from hypothesis.strategies._internal.strings import BytesStrategy, TextStrategy
 
-from tests.common.debug import check_can_generate_examples
+from tests.common.debug import (
+    assert_all_examples,
+    check_can_generate_examples,
+    find_any,
+)
 from tests.common.utils import fails_with
 
 A_FEW = 15  # speed up massively-parametrized tests
@@ -628,6 +632,27 @@ def test_regex_filter_rewriting(data, strategy, pattern, method):
     assert predicate(value)
 
 
+@pytest.mark.parametrize(
+    "strategy, pattern, flags",
+    [
+        (st.text(), "ab+c", re.MULTILINE),
+        (st.text(), "(?i)ab+c", 0),
+        (st.text(), "(?m)ab+c", 0),
+        (st.text(), "ab+c # trailing comment", re.VERBOSE),
+        (st.binary(), b"ab+c", re.MULTILINE),
+        (st.binary(), b"(?i)ab+c", 0),
+        (st.binary(), b"(?m)ab+c", 0),
+        (st.binary(), b"ab+c # trailing comment", re.VERBOSE),
+    ],
+    ids=repr,
+)
+@given(data=st.data())
+def test_regex_match_filter_rewriting_flags(data, strategy, pattern, flags):
+    predicate = re.compile(pattern, flags).match
+    value = data.draw(strategy.filter(predicate))
+    assert predicate(value)
+
+
 @fails_with(TypeError)
 @given(st.text().filter(re.compile("abc").sub))
 def test_error_on_method_which_requires_multiple_args(_):
@@ -982,3 +1007,45 @@ def test_partial_placeholder():
         st.integers(-5, 5).filter(partial(operator.eq, Placeholder, 3))
     )
     assert (s.start, s.end) == (3, 3)
+
+
+@pytest.mark.parametrize(
+    "base, method",
+    [
+        (st.text(" a"), str.split),
+        (st.text(" a"), str.rsplit),
+        (st.binary(), bytes.split),
+        (st.binary(), bytes.rsplit),
+    ],
+)
+def test_filter_by_split_excludes_whitespace_only_strings(base, method):
+    assert_all_examples(base.filter(method), method)
+
+
+@pytest.mark.parametrize(
+    "base, method", [(st.text(), str.isascii), (st.binary(), bytes.isascii)]
+)
+def test_filter_by_isascii_allows_empty_string(base, method):
+    find_any(base.filter(method), lambda x: not x)
+
+
+def is_negative_zero(x):
+    return x == 0 and math.copysign(1, x) < 0
+
+
+def is_positive_zero(x):
+    return x == 0 and math.copysign(1, x) > 0
+
+
+def test_float_filter_rewriting_respects_sign_of_zero_bounds():
+    s = st.floats(min_value=0.0).filter(lambda x: -0.0 <= x <= 1)
+    assert_all_examples(s, lambda x: not is_negative_zero(x))
+    s = st.floats(max_value=-0.0).filter(lambda x: -1 <= x <= 0.0)
+    assert_all_examples(s, lambda x: not is_positive_zero(x))
+
+
+def test_float_filter_rewriting_treats_zeros_as_equal():
+    find_any(st.floats().filter(lambda x: x >= 0), is_negative_zero)
+    find_any(st.floats().filter(lambda x: x <= -0.0), is_positive_zero)
+    assert_all_examples(st.floats().filter(lambda x: x > -0.0), lambda x: x != 0)
+    assert_all_examples(st.floats().filter(lambda x: x < 0.0), lambda x: x != 0)

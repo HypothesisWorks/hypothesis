@@ -167,4 +167,6 @@ filterwarnings = [
     # pytest-cov can't see into subprocesses; we'll see <100% covered if this is an issue
     "ignore:Module hypothesis.* was previously imported, but not measured",
     "ignore:CrosshairPrimitiveProvider.realize does not have the for_failure parameter",
+    # helpers like minimal() are derandomized, and we still want to run our tests with a seed
+    "ignore:The --hypothesis-seed=.* option has no effect on this test",
 ]

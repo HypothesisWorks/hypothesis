@@ -423,7 +423,8 @@ class FuzzTarget:
             self._execute_once, random=self.random, settings=settings(deadline=None)
         )
         shrinkers: dict[InterestingOrigin, Shrinker] = {}
-        self.stop_shrinking_at = self.provider.elapsed_time + SHRINK_TIMEOUT
+        # The provider's elapsed_time does not advance for unobserved executions.
+        self.stop_shrinking_at = time.perf_counter() + SHRINK_TIMEOUT
         with contextlib.suppress(HitShrinkTimeoutError, RunIsComplete):
             # so that the runner knows about this failure, if it isn't flaky
             runner.cached_test_function(found.choices)
@@ -511,7 +512,7 @@ class FuzzTarget:
                 # a bug in the args/kwargs we pass to self.state
                 self._fail_fatally(e)
 
-        if self.provider.elapsed_time > self.stop_shrinking_at:
+        if time.perf_counter() > self.stop_shrinking_at:
             raise HitShrinkTimeoutError
 
     @property
