@@ -713,3 +713,11 @@ Failing test case: test(
 def test_padding_newlines_respect_alphabet(pattern):
     assert_all_examples(st.from_regex(pattern, alphabet="a"), lambda s: "\n" not in s)
     find_any(st.from_regex(pattern, alphabet="a\n"), lambda s: "\n" in s)
+
+
+@pytest.mark.parametrize("pattern", [r"[^\d]", r"[^\w\s]"])
+def test_negated_class_of_only_categories_with_ignorecase(pattern):
+    pattern = re.compile(pattern, re.IGNORECASE)
+    assert_all_examples(
+        base_regex_strategy(pattern, alphabet=st.characters()), pattern.fullmatch
+    )
