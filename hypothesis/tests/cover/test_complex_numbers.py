@@ -161,9 +161,11 @@ def test_min_magnitude_too_large_for_width_is_invalid(min_magnitude, width):
         )
 
 
-def test_max_magnitude_which_rounds_up_at_width_is_respected():
-    # float32(0.1) > 0.1, so the bound on each component must be rounded down
+@pytest.mark.parametrize("max_magnitude", [0.1, 0.3, 1e-39])
+@pytest.mark.parametrize("width", [32, 64])
+def test_max_magnitude_which_rounds_up_at_width_is_respected(max_magnitude, width):
+    # e.g. float32(0.1) > 0.1, so the bound on each component is rounded down
     assert_all_examples(
-        complex_numbers(max_magnitude=0.1, width=64),
-        lambda z: abs(z.real) <= 0.1 and abs(z.imag) <= 0.1,
+        complex_numbers(max_magnitude=max_magnitude, width=width),
+        lambda z: abs(z.real) <= max_magnitude and abs(z.imag) <= max_magnitude,
     )

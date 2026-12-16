@@ -2318,10 +2318,10 @@ def complex_numbers(
     @composite
     def constrained_complex(draw):
         # We downcast drawn floats to the desired (component) width so we
-        # guarantee the resulting complex values are representable. Note
-        # truncating the mantissa bits with float_of() cannot increase the
-        # magnitude of a float, so we are guaranteed to stay within the allowed
-        # range. See https://github.com/HypothesisWorks/hypothesis/issues/3573
+        # guarantee the resulting complex values are representable. float_of()
+        # rounds to the nearest float, so we then step each bound back inside
+        # the allowed range if that took it outside.
+        # See https://github.com/HypothesisWorks/hypothesis/issues/3573
 
         # Draw the imaginary part, and determine the maximum real part given
         # this and the max_magnitude
@@ -2333,7 +2333,10 @@ def complex_numbers(
             if imax > max_magnitude:
                 imax = next_down(imax, component_width)
             zi = draw(floats(-imax, imax, **allow_kw))
-            rmax = float_of(cathetus(max_magnitude, zi), component_width)
+            exact_rmax = cathetus(max_magnitude, zi)
+            rmax = float_of(exact_rmax, component_width)
+            if rmax > exact_rmax:
+                rmax = next_down(rmax, component_width)
         # Draw the real part from the allowed range given the imaginary part
         if min_magnitude == 0 or math.fabs(zi) >= min_magnitude:
             zr = draw(floats(None if rmax is None else -rmax, rmax, **allow_kw))
