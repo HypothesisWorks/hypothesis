@@ -22,7 +22,6 @@ from hypothesis.errors import InvalidArgument
 from hypothesis.internal.conjecture.choice import Impossible
 from hypothesis.internal.conjecture.data import ConjectureData
 from hypothesis.strategies._internal.datetime import (
-    DatetimeStrategy,
     _ambiguous,
     _instant,
     _interesting_instants,
@@ -121,20 +120,82 @@ def test_aware_datetimes_filter_rewriting_narrows_arbitrary_timezones(value):
     assert value <= dt.datetime(2020, 4, 1, tzinfo=dt.timezone.utc)
 
 
-def test_aware_datetimes_filter_rewriting_uses_instant_semantics():
-    # A predicate comparing values which share the bound's tzinfo object uses
-    # fold-ignoring wall-clock order, while the rewritten bounds order values
-    # by the moment they refer to, matching the strategy's semantics for aware
-    # bounds.  These differ only for ambiguous wall times inside a DST fold:
-    tz = zoneinfo.ZoneInfo("America/New_York")
-    bound = dt.datetime(2020, 11, 1, 1, 30, tzinfo=tz)  # EDT; 1-2am repeats
-    inside = dt.datetime(2020, 11, 1, 1, 0, fold=1, tzinfo=tz)  # EST, so a
-    # later instant than the bound, despite the earlier wall-clock reading
-    predicate = partial(operator.le, bound)
-    assert not predicate(inside)
-    s = unwrap_strategies(st.datetimes(timezones=st.just(tz))).filter(predicate)
-    assert isinstance(s, DatetimeStrategy)
-    assert s.in_bounds(inside)
+COMPARISONS = [operator.lt, operator.le, operator.eq, operator.ge, operator.gt]
+
+
+def test_aware_datetimes_filter_rewriting_follows_comparison_semantics():
+    # Datetimes which share a tzinfo object are compared by wall-clock time,
+    # ignoring the fold, while we narrow our bounds as instants.  These differ
+    # for wall times near a DST transition, and 1-2am repeats on this day:
+    def at(hour, minute, fold=0):
+        return dt.datetime(2020, 11, 1, hour, minute, fold=fold, tzinfo=NEW_YORK)
+
+    base = unwrap_strategies(st.datetimes(timezones=st.just(NEW_YORK)))
+    # a later instant than the bound, despite the earlier wall-clock reading
+    assert not can_generate(base.filter(partial(operator.le, at(1, 40))), at(1, 0, 1))
+    # and an earlier instant than the bound, with a later wall-clock reading.
+    assert can_generate(base.filter(partial(operator.lt, at(1, 30, 1))), at(1, 40))
+    assert can_generate(base.filter(partial(operator.ge, at(1, 30))), at(1, 0, 1))
+    assert can_generate(base.filter(partial(operator.le, at(1, 30, 1))), at(1, 30))
+    # Equality ignores the fold too, but only for the same tzinfo object,
+    for fold in (0, 1):
+        assert can_generate(
+            base.filter(partial(operator.eq, at(1, 30))), at(1, 30, fold)
+        )
+    # and otherwise is never true of an ambiguous time - even at the same instant.
+    utc_bound = dt.datetime(2020, 11, 1, 5, 30, tzinfo=dt.timezone.utc)
+    assert utc_bound.astimezone(NEW_YORK) != utc_bound
+    assert not can_generate(
+        base.filter(partial(operator.eq, utc_bound)), utc_bound.astimezone(NEW_YORK)
+    )
+
+
+@given(
+    st.datetimes(timezones=st.just(NEW_YORK))
+    .filter(partial(operator.le, dt.datetime(2020, 11, 1, 1, 40, tzinfo=NEW_YORK)))
+    .filter(partial(operator.ge, dt.datetime(2020, 11, 2, 3, tzinfo=NEW_YORK)))
+)
+def test_aware_datetimes_filter_rewriting_retains_inexact_predicates(value):
+    assert dt.datetime(2020, 11, 1, 1, 40, tzinfo=NEW_YORK) <= value
+    assert value <= dt.datetime(2020, 11, 2, 3, tzinfo=NEW_YORK)
+
+
+@settings(max_examples=500)
+@given(st.data())
+def test_aware_datetimes_filter_rewriting_generates_exactly_satisfying_values(data):
+    key, transition = data.draw(st.sampled_from(TRANSITIONS))
+    tzs = [zoneinfo.ZoneInfo(key), *OTHER_TIMEZONES]
+    bound = data.draw(wall_times_near(transition, data.draw(st.sampled_from(tzs))))
+    value = data.draw(
+        wall_times_near(
+            bound.astimezone(dt.timezone.utc), data.draw(st.sampled_from(tzs))
+        )
+    )
+    predicate = partial(data.draw(st.sampled_from(COMPARISONS)), bound)
+    strategy = unwrap_strategies(st.datetimes(timezones=st.sampled_from(tzs)))
+    strategy = strategy.filter(predicate)
+    if not predicate(value):
+        assert not can_generate(strategy, value)
+    elif is_canonical(value):
+        assert can_generate(strategy, value)
+
+
+@pytest.mark.parametrize("extreme", [dt.datetime.min, dt.datetime.max])
+@pytest.mark.parametrize("func", COMPARISONS)
+@pytest.mark.parametrize(
+    "bound_tz", [dt.timezone.utc, NEW_YORK, zoneinfo.ZoneInfo("Pacific/Apia")]
+)
+def test_aware_datetimes_filter_rewriting_at_the_representable_extremes(
+    extreme, func, bound_tz
+):
+    predicate = partial(func, extreme.replace(tzinfo=bound_tz))
+    timezones = st.sampled_from([dt.timezone.utc, NEW_YORK])
+    strategy = unwrap_strategies(st.datetimes(timezones=timezones)).filter(predicate)
+    for tz in (dt.timezone.utc, NEW_YORK):
+        for delta in (0 * HOUR, HOUR, 12 * HOUR, 30 * HOUR, 400 * HOUR):
+            wall = extreme + delta if extreme is dt.datetime.min else extreme - delta
+            value = wall.replace(tzinfo=tz)
+            assert can_generate(strategy, value) == predicate(value)
 
 
 def test_can_generate_non_utc():

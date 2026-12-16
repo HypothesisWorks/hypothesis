@@ -856,7 +856,11 @@ def test_aware_datetimes_filter_rewriting_narrows_bounds():
         partial(operator.ge, UTC_2000 - dt.timedelta(days=1))
     )
     assert upper.max_value == UTC_2000 - dt.timedelta(days=1)
+    # Equality pins the instant, but is false of ambiguous or imaginary times
+    # in other timezones, so we also retain the predicate.
     pinned = s.filter(partial(operator.eq, UTC_2000))
+    assert isinstance(pinned, FilteredStrategy)
+    pinned = pinned.filtered_strategy
     assert (pinned.min_value, pinned.max_value) == (UTC_2000, UTC_2000)
 
 

@@ -761,6 +761,10 @@ class DatetimeStrategy(SearchStrategy):
             func = parsed[0]
             try:
                 bound_aware = arg.utcoffset() is not None
+                # Whether the bound is an ambiguous or imaginary wall time
+                in_fold_or_gap = bound_aware and (
+                    arg.utcoffset() != arg.replace(fold=1 - arg.fold).utcoffset()
+                )
             except Exception:
                 # A tzinfo whose utcoffset() raises; comparing against this
                 # bound will raise the same error at draw time.
@@ -787,14 +791,11 @@ class DatetimeStrategy(SearchStrategy):
                         timezones=self.tz_strat,
                         allow_imaginary=self.allow_imaginary,
                     )
-            else:
-                # An aware bound constrains the instant of generated values,
-                # so we narrow our aware bounds to the closed interval of
-                # satisfying instants - retaining strict predicates below,
-                # which then reject at most the boundary instant per timezone.
-                # We compare bounds by their _instant() key, since comparison
-                # of datetimes which share a tzinfo would fall back to
-                # wall-clock order, ignoring the fold.
+            elif not (func is op.eq and in_fold_or_gap):
+                # An aware bound mostly constrains the instant of generated
+                # values, so we narrow our aware bounds to a closed interval
+                # containing every satisfying instant, and retain the
+                # predicate unless that interval is exactly the satisfying set.
                 if self.aware:
                     min_value, max_value = self.min_value, self.max_value
                 elif (self.min_value, self.max_value) == (
@@ -806,33 +807,68 @@ class DatetimeStrategy(SearchStrategy):
                     min_value = max_value = None
                 else:
                     return super().filter(condition)
-                key = _instant(arg)
-                if func in (op.lt, op.le, op.eq) and (
-                    min_value is None or _instant(min_value) < key
+                # Datetimes which share a tzinfo object are compared by wall
+                # clock, ignoring the fold, and all others as instants.  These
+                # agree if that tzinfo object has a fixed offset - as each of
+                # those which pytz attaches does - and == a bound outside any
+                # fold or gap implies the same instant.  Otherwise, UTC
+                # offsets are less than a day, so values in the bound's own
+                # timezone which satisfy an inequality are at most a day on
+                # the wrong side of the bound's wall time read as UTC - which
+                # is also within a day of the bound's instant.
+                fixed = type(arg.tzinfo) is dt.timezone or is_pytz_timezone(arg.tzinfo)
+                lower = upper = arg
+                if not (fixed or func is op.eq):
+                    wall = _as_naive_datetime(arg).replace(tzinfo=dt.timezone.utc)
+                    try:
+                        lower = wall - dt.timedelta(days=1)
+                    except OverflowError:
+                        lower = None
+                    try:
+                        upper = wall + dt.timedelta(days=1)
+                    except OverflowError:
+                        upper = None
+                # We compare bounds by their _instant() key, since comparison
+                # of datetimes which share a tzinfo would fall back to
+                # wall-clock order, ignoring the fold.
+                if (
+                    func in (op.lt, op.le, op.eq)
+                    and lower is not None
+                    and (min_value is None or _instant(min_value) < _instant(lower))
                 ):
-                    min_value = arg
-                if func in (op.gt, op.ge, op.eq) and (
-                    max_value is None or key < _instant(max_value)
+                    min_value = lower
+                if (
+                    func in (op.gt, op.ge, op.eq)
+                    and upper is not None
+                    and (max_value is None or _instant(upper) < _instant(max_value))
                 ):
-                    max_value = arg
+                    max_value = upper
                 if min_value is not None and max_value is not None:
                     lo, hi = _instant(min_value), _instant(max_value)
-                    if hi < lo or (func in (op.lt, op.gt) and lo == hi == key):
+                    if hi < lo or (
+                        fixed and func in (op.lt, op.gt) and lo == hi == _instant(arg)
+                    ):
                         # Only aware-mode strategies can reach this, and they
                         # generate only aware values (or raise for a bad
                         # timezones strategy), so this is provably empty.
                         return nothing()
-                if min_value is self.min_value and max_value is self.max_value:
+                if (min_value is None and max_value is None) or (
+                    min_value is self.min_value and max_value is self.max_value
+                ):
                     result = self
                 else:
                     result = DatetimeStrategy(
                         min_value, max_value, self.tz_strat, self.allow_imaginary
                     )
-                if func in (op.lt, op.gt):
-                    return FilteredStrategy(
-                        result, (condition,), (current_filter_call_site(),)
-                    )
-                return result
+                if fixed and func in (op.le, op.ge):
+                    return result
+                # Strict inequalities exclude the boundary instant; == is False
+                # for an equal instant in a fold or gap of another timezone;
+                # and comparison within the bound's own timezone may differ
+                # from the order of instants near its offset changes.
+                return FilteredStrategy(
+                    result, (condition,), (current_filter_call_site(),)
+                )
         return super().filter(condition)
 
 
