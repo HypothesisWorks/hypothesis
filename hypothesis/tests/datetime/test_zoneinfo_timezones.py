@@ -26,6 +26,7 @@ from hypothesis.strategies._internal.datetime import (
     _instant,
     _interesting_instants,
     _probe_transitions,
+    _timezone_key_strategies,
     _transitions,
     datetime_does_not_exist,
 )
@@ -401,6 +402,12 @@ def test_can_generate_prefixes_if_allowed_and_available():
     """
     find_any(st.timezone_keys(), lambda s: s.startswith("posix/"))
     find_any(st.timezone_keys(), lambda s: s.startswith("right/"))
+
+
+def test_timezone_keys_are_listed_once_each():
+    for strategy in _timezone_key_strategies(allow_prefix=True):
+        assert len(set(strategy.elements)) == len(strategy.elements)
+        assert strategy.elements[0] == "UTC"
 
 
 def test_can_disallow_prefixes():

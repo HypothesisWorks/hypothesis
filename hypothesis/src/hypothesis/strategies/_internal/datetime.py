@@ -1290,7 +1290,7 @@ def _timezone_key_strategies(*, allow_prefix):
             pass
         # On Python 3.12 (and others?), `available_timezones()` opens files
         # without specifying an encoding - which our selftests make an error.
-        available_timezones = ("UTC", *sorted(zoneinfo.available_timezones()))
+        available_timezones = ("UTC", *sorted(zoneinfo.available_timezones() - {"UTC"}))
 
     # TODO: filter out alias and deprecated names if disallowed
 
