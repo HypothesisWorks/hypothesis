@@ -153,7 +153,7 @@ def test_replays_slipped_examples_once_initial_bug_is_fixed(fix):
 
 
 @xfail_on_crosshair(Why.symbolic_outside_context, strict=False)
-def test_garbage_collects_the_secondary_key():
+def test_garbage_collects_the_unshrunk_key():
     target = []
     bug_fixed = False
 

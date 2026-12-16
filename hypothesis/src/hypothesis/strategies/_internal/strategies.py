@@ -582,6 +582,10 @@ class SearchStrategy(Generic[Ex]):
 
     @property
     def label(self) -> int:
+        """An opaque hash of this strategy's structure, which identifies the
+        spans it draws.  Unrelated to the ``label`` argument of ``data.draw()``
+        and ``target()``, which is user-facing text.
+        """
         if isinstance((label := self.__label), int):
             # avoid locking if we've already completely computed the label.
             return label

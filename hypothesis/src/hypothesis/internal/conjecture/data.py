@@ -1389,7 +1389,6 @@ class ConjectureData:
     def draw(
         self,
         strategy: "SearchStrategy[Ex]",
-        label: int | None = None,
         observe_as: str | None = None,
     ) -> "Ex":
         from hypothesis.strategies._internal.lazy import unwrap_strategies
@@ -1417,9 +1416,7 @@ class ConjectureData:
         # Jump directly to the unwrapped strategy for the label and for do_draw.
         # This avoids adding an extra span to all lazy strategies.
         unwrapped = unwrap_strategies(strategy)
-        if label is None:
-            label = unwrapped.label
-            assert isinstance(label, int)
+        label = unwrapped.label
 
         # If the next prefix element is a ValueHole, we are the strategy being
         # asked to re-encode its value: if we can invert it completely, replace

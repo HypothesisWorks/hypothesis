@@ -139,7 +139,7 @@ def test_terminates_shrinks(n, monkeypatch):
     assert last_data.status == Status.INTERESTING
     assert runner.exit_reason == ExitReason.max_shrinks
     assert runner.shrinks == n
-    in_db = set(db.data[runner.secondary_key])
+    in_db = set(db.data[runner.unshrunk_key])
     assert len(in_db) == n
 
 
@@ -673,10 +673,10 @@ def test_clears_out_its_database_on_shrinking(
 
     for n in range(256):
         if n != 127 or not skip_target:
-            db.save(runner.secondary_key, choices_to_bytes([n]))
+            db.save(runner.unshrunk_key, choices_to_bytes([n]))
     runner.run()
     assert len(runner.interesting_test_cases) == 1
-    for b in db.fetch(runner.secondary_key):
+    for b in db.fetch(runner.unshrunk_key):
         assert choices_from_bytes(b)[0] >= 127
     assert len(list(db.fetch(runner.database_key))) == 1
 
@@ -814,7 +814,7 @@ def test_handles_nesting_of_discard_correctly(monkeypatch):
     assert tuple(n.value for n in nodes) == (True, True)
 
 
-def test_database_clears_secondary_key():
+def test_database_prunes_unshrunk_failures():
     key = b"key"
     database = InMemoryExampleDatabase()
 
@@ -833,21 +833,21 @@ def test_database_clears_secondary_key():
     )
 
     for i in range(10):
-        database.save(runner.secondary_key, choices_to_bytes([i]))
+        database.save(runner.unshrunk_key, choices_to_bytes([i]))
 
     runner.cached_test_function((10,))
     assert runner.interesting_test_cases
 
     assert len(set(database.fetch(key))) == 1
-    assert len(set(database.fetch(runner.secondary_key))) == 10
+    assert len(set(database.fetch(runner.unshrunk_key))) == 10
 
-    runner.clear_secondary_key()
+    runner.prune_unshrunk_failures()
 
     assert len(set(database.fetch(key))) == 1
-    assert len(set(database.fetch(runner.secondary_key))) == 0
+    assert len(set(database.fetch(runner.unshrunk_key))) == 0
 
 
-def test_database_uses_values_from_secondary_key():
+def test_database_uses_values_from_unshrunk_key():
     key = b"key"
     database = InMemoryExampleDatabase()
 
@@ -865,18 +865,18 @@ def test_database_uses_values_from_secondary_key():
         database_key=key,
     )
     for i in range(10):
-        database.save(runner.secondary_key, choices_to_bytes([i]))
+        database.save(runner.unshrunk_key, choices_to_bytes([i]))
 
     runner.cached_test_function((10,))
     assert runner.interesting_test_cases
     assert len(set(database.fetch(key))) == 1
-    assert len(set(database.fetch(runner.secondary_key))) == 10
+    assert len(set(database.fetch(runner.unshrunk_key))) == 10
 
-    runner.clear_secondary_key()
+    runner.prune_unshrunk_failures()
 
     assert len(set(database.fetch(key))) == 1
     assert {
-        choices_from_bytes(b)[0] for b in database.fetch(runner.secondary_key)
+        choices_from_bytes(b)[0] for b in database.fetch(runner.unshrunk_key)
     } == set(range(6, 11))
 
     (v,) = runner.interesting_test_cases.values()
@@ -1757,7 +1757,7 @@ def test_stops_if_hits_interesting_early_and_only_want_one_bug():
     assert runner.call_count == 1
 
 
-def test_skips_secondary_if_interesting_is_found():
+def test_skips_unshrunk_if_interesting_is_found():
     db = InMemoryExampleDatabase()
     key = b"foo"
 
@@ -1772,14 +1772,14 @@ def test_skips_secondary_if_interesting_is_found():
     )
     for i in range(256):
         db.save(
-            runner.database_key if i < 10 else runner.secondary_key,
+            runner.database_key if i < 10 else runner.unshrunk_key,
             choices_to_bytes([i]),
         )
     runner.reuse_existing_test_cases()
     assert runner.call_count == 10
 
 
-@pytest.mark.parametrize("key_name", ["database_key", "secondary_key"])
+@pytest.mark.parametrize("key_name", ["database_key", "unshrunk_key"])
 def test_discards_invalid_db_entries(key_name):
     def test(data):
         data.draw_integer()
@@ -1806,7 +1806,7 @@ def test_discards_invalid_db_entries(key_name):
     assert len(set(db.fetch(key))) == 6
     # this will clear out the invalid entries and use the valid one
     runner.reuse_existing_test_cases()
-    runner.clear_secondary_key()
+    runner.prune_unshrunk_failures()
 
     assert set(db.fetch(runner.database_key)) == {valid}
     assert runner.call_count == 1
