@@ -1137,7 +1137,9 @@ class settings(metaclass=settingsMeta):
 
             if issubclass(_test, RuleBasedStateMachine):
                 attr_name = "_hypothesis_internal_settings_applied"
-                if getattr(test, attr_name, False):
+                # look only at this class, so that subclasses of a decorated
+                # state machine can be decorated with their own settings.
+                if attr_name in vars(test):
                     raise InvalidArgument(
                         "Applying the @settings decorator twice would "
                         "overwrite the first version; merge their arguments "
