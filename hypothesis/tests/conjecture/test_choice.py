@@ -23,9 +23,11 @@ from hypothesis import (
     settings,
     strategies as st,
 )
-from hypothesis.errors import StopTest
+from hypothesis.errors import ChoiceTooLarge, StopTest
 from hypothesis.internal.conjecture.choice import (
     ChoiceNode,
+    _index_to_size,
+    _size_to_index,
     choice_constraints_equal,
     choice_equal,
     choice_from_index,
@@ -985,3 +987,34 @@ def test_choices_key_distinguishes_weird_cases(choices1, choices2):
 def test_choices_key_is_tuple_of_choice_keys(nodes):
     choices = [node.value for node in nodes]
     assert choices_key(choices) == tuple(choice_key(choice) for choice in choices)
+
+
+@given(
+    st.integers(2, 2000) | st.sampled_from([2**16, 0x110000]),
+    st.integers(0, 300),
+    st.integers(-2, 2) | st.integers(min_value=0),
+)
+def test_index_to_size_is_exact(alphabet_size, size, offset):
+    # float error in the logarithm matters most next to the smallest index of
+    # each size, so we generate indices as an offset from one of those.
+    index = max(0, _size_to_index(size, alphabet_size=alphabet_size) + offset)
+    expected = 0
+    total = index * (alphabet_size - 1) + 1
+    while total >= alphabet_size:
+        total //= alphabet_size
+        expected += 1
+    assert _index_to_size(index, alphabet_size) == expected
+
+
+@pytest.mark.parametrize("alphabet_size", [2, 3, 256])
+def test_index_to_size_is_fast_for_large_sizes(alphabet_size):
+    # this hangs if we fall back to anything quadratic in the size
+    size = 10**6
+    index = _size_to_index(size, alphabet_size=alphabet_size)
+    assert _index_to_size(index, alphabet_size) == size
+    assert _index_to_size(index - 1, alphabet_size) == size - 1
+
+
+def test_choice_from_index_is_fast_for_large_min_size():
+    with pytest.raises(ChoiceTooLarge):
+        choice_from_index(0, "bytes", {"min_size": 10**6, "max_size": 10**6})
