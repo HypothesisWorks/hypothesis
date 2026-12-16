@@ -44,6 +44,7 @@ from inspect import (
     isclass,
     iscoroutinefunction,
     isgeneratorfunction,
+    signature,
 )
 from re import Pattern
 from types import EllipsisType, FunctionType, GenericAlias
@@ -1167,15 +1168,13 @@ class BuildsStrategy(SearchStrategy[Ex]):
                 pass
             return self._hole(value, f"{self!r} did not produce {value!r}")
         if isinstance(self.target, type) and dataclasses.is_dataclass(self.target):
-            # builds(MyDataclass, ...) is inspectable: positional args map to
-            # fields in declaration order, kwargs map to fields by name.
+            # builds(MyDataclass, ...) is inspectable: each argument is stored
+            # as the field of the same name.
             if not isinstance(value, self.target):
                 return Impossible(f"{value!r} is not an instance of {self.target!r}")
-            field_names = [f.name for f in dataclasses.fields(self.target)]
-            pairs = [
-                *zip(field_names, self.args, strict=False),
-                *self.kwargs.items(),
-            ]
+            pairs = self._field_strategies(value)
+            if pairs is None:
+                return self._hole(value, f"cannot tell how {self!r} sets its fields")
             choices: list[ChoiceT | ValueHole] = []
             for name, strategy in pairs:
                 sub = strategy._invert(getattr(value, name))
@@ -1187,6 +1186,42 @@ class BuildsStrategy(SearchStrategy[Ex]):
             return tuple(choices)
         # There are other special cases we could add here, in time.
         return self._hole(value, f"cannot invert {self!r} (value={value!r})")
+
+    def _field_strategies(self, value: Any) -> list[tuple[str, SearchStrategy]] | None:
+        # The field each of our strategies is drawn for, in draw order - or
+        # None if we can't be sure of that, or that every other field of value
+        # has the default it would be left with.
+        assert isinstance(self.target, type)
+        owner = next(c for c in self.target.__mro__ if "__init__" in vars(c))
+        params = vars(owner).get("__dataclass_params__")
+        if params is None or not params.init:
+            # not the __init__ which dataclasses generates
+            return None
+        fields = {f.name: f for f in dataclasses.fields(self.target)}
+        sig = signature(vars(owner)["__init__"])
+        _, *names = sig.parameters
+        if not fields.keys() >= set(names):
+            # an InitVar, which __post_init__ may do anything with
+            return None
+        try:
+            sig.bind(None, *self.args, **self.kwargs)
+        except TypeError:
+            return None
+        pairs = [*zip(names, self.args, strict=False), *self.kwargs.items()]
+        try:
+            for name in fields.keys() - dict(pairs).keys():
+                field = fields[name]
+                if field.default is not dataclasses.MISSING:
+                    default = field.default
+                elif field.default_factory is not dataclasses.MISSING:
+                    default = field.default_factory()
+                else:
+                    return None
+                if not equal_values(getattr(value, name), default):
+                    return None
+        except Exception:
+            return None
+        return pairs
 
     def do_validate(self) -> None:
         tuples(*self.args).validate()

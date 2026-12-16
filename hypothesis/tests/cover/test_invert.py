@@ -397,6 +397,123 @@ def test_builds_dataclass(data):
     check_roundtrip_many(st.builds(_Pair, *args, **kwargs), data)
 
 
+@dataclasses.dataclass
+class _KwOnlyMiddle:
+    a: int
+    b: int = dataclasses.field(kw_only=True, default=0)
+    c: int = 0
+
+
+@dataclasses.dataclass
+class _Defaults:
+    a: int
+    fixed: int = dataclasses.field(init=False, default=7)
+    b: int = 0
+    tags: list = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass
+class _Derived:
+    a: int
+    double: int = dataclasses.field(init=False)
+    b: int = 0
+
+    def __post_init__(self):
+        self.double = self.a * 2
+
+
+@dataclasses.dataclass
+class _WithInitVar:
+    a: int
+    scale: dataclasses.InitVar[int]
+    b: int
+
+    def __post_init__(self, scale):
+        self.a *= scale
+
+
+@dataclasses.dataclass(init=False, slots=False, frozen=False)
+class _CustomInit:
+    a: int
+    b: int
+
+    def __init__(self, b, a):
+        self.a = a
+        self.b = b
+
+
+class _InheritsInit(_KwOnlyMiddle):
+    pass
+
+
+class _OverridesInit(_KwOnlyMiddle):
+    def __init__(self, c, a):
+        super().__init__(a, c)
+
+
+def _refixed(value):
+    value.fixed = 8
+    return value
+
+
+def _untagged(value):
+    del value.tags
+    return value
+
+
+_ints = st.integers()
+
+
+@pytest.mark.parametrize(
+    "strategy, value, expected",
+    [
+        (st.builds(_KwOnlyMiddle, _ints, _ints), _KwOnlyMiddle(1, 2), (1, 2)),
+        (st.builds(_KwOnlyMiddle, _ints, b=_ints), _KwOnlyMiddle(1, b=2), (1, 2)),
+        (
+            st.builds(_KwOnlyMiddle, _ints, c=_ints, b=_ints),
+            _KwOnlyMiddle(1, 2, b=3),
+            (1, 2, 3),
+        ),
+        (st.builds(_InheritsInit, _ints, _ints), _InheritsInit(1, 2), (1, 2)),
+        (st.builds(_Defaults, _ints, _ints), _Defaults(1, 2), (1, 2)),
+        (st.builds(_Defaults, _ints), _Defaults(1), (1,)),
+        (
+            st.builds(_Defaults, _ints, tags=st.lists(_ints)),
+            _Defaults(1),
+            (1, False),
+        ),
+    ],
+)
+def test_builds_dataclass_follows_the_init_signature(strategy, value, expected):
+    assert strategy._invert(value) == expected
+    assert_roundtrip(strategy, value)
+
+
+@pytest.mark.parametrize(
+    "strategy, value",
+    [
+        # fields which no argument covers, and which don't have their default
+        (st.builds(_KwOnlyMiddle, _ints), _KwOnlyMiddle(1, 2)),
+        (st.builds(_KwOnlyMiddle, _ints), _KwOnlyMiddle(1, b=2)),
+        (st.builds(_Defaults, _ints), _Defaults(1, tags=[1])),
+        (st.builds(_Defaults, _ints), _refixed(_Defaults(1))),
+        (st.builds(_Defaults, _ints), _untagged(_Defaults(1))),
+        # ... or have no default to check, being set some other way
+        (st.builds(_Derived, _ints, _ints), _Derived(1, 2)),
+        # arguments which are not fields, or do not fit the signature
+        (st.builds(_WithInitVar, _ints, _ints, _ints), _WithInitVar(1, 2, 3)),
+        (st.builds(_KwOnlyMiddle, _ints, _ints, _ints), _KwOnlyMiddle(1, 2)),
+        (st.builds(_KwOnlyMiddle, _ints, a=_ints), _KwOnlyMiddle(1)),
+        (st.builds(_KwOnlyMiddle, _ints, d=_ints), _KwOnlyMiddle(1)),
+        # an __init__ which dataclasses did not write
+        (st.builds(_CustomInit, _ints, _ints), _CustomInit(1, 2)),
+        (st.builds(_OverridesInit, _ints, _ints), _OverridesInit(1, 2)),
+    ],
+)
+def test_builds_dataclass_declines_when_unsure_of_the_fields(strategy, value):
+    assert _is_single_hole(unwrap_strategies(strategy)._invert(value))
+
+
 @given(st.data())
 def test_unique_lists(data):
     check_roundtrip_many(st.lists(st.integers(), unique=True), data)
