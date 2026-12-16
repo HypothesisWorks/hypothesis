@@ -480,7 +480,10 @@ def _validate_stateful_step_count(stateful_step_count: int) -> int:
 
 
 def _validate_suppress_health_check(suppressions: object) -> tuple[HealthCheck, ...]:
-    converted = try_convert(tuple, suppressions, "suppress_health_check")
+    converted = tuple(
+        _validate_enum_value(HealthCheck, health_check, name="suppress_health_check")
+        for health_check in try_convert(tuple, suppressions, "suppress_health_check")
+    )
     for health_check in converted:
         if health_check in (HealthCheck.return_value, HealthCheck.not_a_test_method):
             note_deprecation(
@@ -489,10 +492,7 @@ def _validate_suppress_health_check(suppressions: object) -> tuple[HealthCheck, 
                 has_codemod=False,
                 stacklevel=2,
             )
-    return tuple(
-        _validate_enum_value(HealthCheck, health_check, name="suppress_health_check")
-        for health_check in converted
-    )
+    return converted
 
 
 def _validate_deadline(
