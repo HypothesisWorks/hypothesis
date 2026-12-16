@@ -1212,6 +1212,26 @@ def test_nonempty_filter_on_always_empty_collection_is_unsatisfiable(strategy, p
 
 
 @pytest.mark.parametrize(
+    "strategy",
+    [
+        st.lists(st.none(), max_size=1),
+        st.lists(st.none(), max_size=2),
+        st.lists(st.booleans(), unique=True),
+        st.sets(st.sampled_from("ab")),
+        st.dictionaries(st.booleans(), st.none()),
+        st.text(max_size=2),
+        st.binary(max_size=2),
+    ],
+    ids=repr,
+)
+@pytest.mark.parametrize("pred", [bool, len, lambda x: x], ids=["bool", "len", "id"])
+def test_nonempty_filter_on_small_collections(strategy, pred):
+    s = strategy.filter(pred)
+    assert_all_examples(s, lambda x: 1 <= len(x) <= 2)
+    find_any(s, lambda x: len(x) == 1)
+
+
+@pytest.mark.parametrize(
     "predicate, min_value, max_value",
     [
         # Bounds that round down to float
