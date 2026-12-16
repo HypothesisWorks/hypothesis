@@ -47,7 +47,12 @@ from hypothesis.core import (
 from hypothesis.database import ListenerEventT
 from hypothesis.errors import StopTest
 from hypothesis.extra.hypofuzz import detection
-from hypothesis.extra.hypofuzz.bayes import behaviors_per_second, softmax
+from hypothesis.extra.hypofuzz.bayes import (
+    BehaviorRate,
+    Ewma,
+    commitment,
+    thompson_sample,
+)
 from hypothesis.extra.hypofuzz.collection import collect_tests
 from hypothesis.extra.hypofuzz.database import (
     ChoicesT,
@@ -88,6 +93,10 @@ from hypothesis.internal.scrutineer import explanatory_lines
 
 # 1 hour
 SHRINK_TIMEOUT = 60 * 60
+# The least time in seconds for which we commit to a choice, beyond what it
+# costs to switch to it. For a test without fixtures, switching costs so little
+# that this is all which limits how often we choose.
+MIN_COMMITMENT = 0.25
 
 
 class HitShrinkTimeoutError(Exception):
@@ -178,6 +187,10 @@ class FuzzTarget:
         self._pytest_item_instance = None
         # whether we have called unittest's setUp
         self._ran_set_up = False
+
+        # Our posterior over how quickly mutation is discovering behaviors for
+        # this target.
+        self.rate = BehaviorRate()
 
     def _fail_fatally(self, exception: BaseException) -> NoReturn:
         cause: BaseException | None = exception
@@ -502,6 +515,21 @@ class FuzzTarget:
             raise HitShrinkTimeoutError
 
     @property
+    def age(self) -> float:
+        """How many seconds we have spent looking for behaviors in this target."""
+        return self.rate.total_seconds
+
+    def _update_rates(self) -> None:
+        by_origin = self.provider.behaviors_by_origin
+        self.rate.observe(by_origin[None], self.provider.elapsed_time_mutated)
+
+    def sample_rate(self, random: Random) -> float:
+        """Draw from our posterior over how quickly we would discover
+        behaviors for this target."""
+        self._update_rates()
+        return self.rate.sample(random)
+
+    @property
     def has_found_failure(self) -> bool:
         """If we've already found a failing example we might reprioritize."""
         corpus = self.provider.corpus
@@ -548,6 +576,10 @@ class FuzzWorker:
         self.dropped_targets: dict[str, FuzzTarget] = {}
 
         self._current_target: FuzzTarget | None = None
+        # how long it takes to tear down one target's fixtures and set up
+        # another's, and when we'll next consider doing so.
+        self._switch_cost = Ewma()
+        self._choose_target_at = -math.inf
         self.db: HypofuzzDatabase | None = None
         self.worker_identity: WorkerIdentity | None = None
         self.event_dispatch: dict[bytes, list[FuzzTarget]] = defaultdict(list)
@@ -640,6 +672,7 @@ class FuzzWorker:
         if target == self._current_target:
             return
 
+        start = time.perf_counter()
         if self._current_target is not None:
             # first, clean up any fixtures from the old target.
             previous, self._current_target = self._current_target, None
@@ -660,6 +693,40 @@ class FuzzWorker:
                 target._exit_fixtures()
             raise
         self._current_target = target
+        self._switch_cost.update(time.perf_counter() - start)
+
+    def _choose_target(self) -> FuzzTarget:
+        """Choose the target which we expect to discover the most behaviors, if
+        we fuzz it for long enough to make switching to it worthwhile."""
+        targets = self.valid_targets
+        current = self._current_target
+        now = time.perf_counter()
+        if current in targets and now < self._choose_target_at:
+            assert current is not None
+            return current
+
+        cost = self._switch_cost.seconds
+        if current in targets:
+            assert current is not None
+            age = current.age
+            costs = [0.0 if target is current else cost for target in targets]
+        else:
+            # We have to switch to something, so what that costs is no reason
+            # to prefer one target to another.
+            age = sum(target.age for target in targets) / len(targets)
+            costs = [0.0] * len(targets)
+        # We commit for at least long enough to get something done after the
+        # switch, which is longer than commitment() says while a campaign is
+        # young - and then we rarely switch, having spent so little time on
+        # what we're doing that it's too soon to give up on it.
+        horizon = max(commitment(switch_cost=cost, age=age), cost + MIN_COMMITMENT)
+        self._choose_target_at = now + horizon
+        return thompson_sample(
+            targets,
+            [target.sample_rate(self.random) for target in targets],
+            costs=costs,
+            horizon=horizon,
+        )
 
     def start(self) -> None:
         self.setup()
@@ -709,30 +776,12 @@ class FuzzWorker:
         # exceeds n_tests, we still want to keep all workers alive, because the
         # hub will assign the same test to multiple workers simultaneously.
         if self.valid_targets:
-            # choose the next target to fuzz with probability equal to the softmax
-            # of its estimator. aka boltzmann exploration
-            estimators = [behaviors_per_second(target) for target in self.valid_targets]
-            estimators = softmax(estimators)
-            # softmax might return 0.0 probability for some targets if there is
-            # a substantial gap in estimator values (e.g. behaviors_per_second=1_000
-            # vs behaviors_per_second=1.0). We don't expect this to happen normally,
-            # but it might when our estimator state is just getting started.
-            #
-            # Mix in a uniform probability of 1%, so we will eventually get out of
-            # such a hole.
-            if self.random.random() < 0.01:
-                target = self.random.choice(self.valid_targets)
-            else:
-                target = self.random.choices(
-                    self.valid_targets, weights=estimators, k=1
-                )[0]
+            target = self._choose_target()
 
             try:
                 self._switch_to_target(target)
-                # TODO we should scale this n up if our estimator expects that it will
-                # take a long time to discover a new behavior, to reduce the overhead
-                # of switching targets.
-                # (possibly also scale with runtime?)
+                # We come back to the hub this often, and stay on this target
+                # for as long as _choose_target says.
                 for _ in range(100):
                     if target.has_found_failure:
                         # stop as soon as we find a failure. We don't need to
