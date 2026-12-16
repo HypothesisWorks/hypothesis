@@ -149,13 +149,23 @@ def _instant(value):
     return value.replace(tzinfo=None) - dt.datetime.min - value.utcoffset()
 
 
+def _fold_width(value, tz):
+    # The difference between the UTC offsets of the naive value in tz with
+    # each fold, which is nonzero inside a DST fold, i.e. for a wall time
+    # which occurs twice, at instants this far apart.
+    try:
+        return abs(
+            replace_tzinfo(value.replace(fold=0), tz).utcoffset()
+            - replace_tzinfo(value.replace(fold=1), tz).utcoffset()
+        )
+    except OverflowError:  # from pytz, very close to datetime.min or datetime.max
+        return dt.timedelta(0)
+
+
 def _ambiguous(value, tz):
-    # Whether the naive value is inside a DST fold, i.e. is a wall time which
-    # occurs twice in tz, so that its utcoffset depends on the fold attribute.
-    return (
-        replace_tzinfo(value.replace(fold=0), tz).utcoffset()
-        != replace_tzinfo(value.replace(fold=1), tz).utcoffset()
-    )
+    # Whether the naive value is inside a DST fold, so that its utcoffset
+    # depends on the fold attribute.
+    return bool(_fold_width(value, tz))
 
 
 def datetime_does_not_exist(value):
@@ -614,11 +624,19 @@ class DatetimeStrategy(SearchStrategy):
 
         min_local = wall_clock(self.min_value, dt.datetime.min)
         max_local = wall_clock(self.max_value, dt.datetime.max)
+        min_fold = _fold_width(min_local, tz)
+        max_fold = _fold_width(max_local, tz)
         if min_local > max_local or (
-            max_local - min_local <= dt.timedelta(days=1)
-            and (_ambiguous(min_local, tz) or _ambiguous(max_local, tz))
+            max_local - min_local <= dt.timedelta(days=1) and (min_fold or max_fold)
         ):
             return None
+        # The repeat of a fold can put in-bounds moments at wall times up to
+        # the fold's width beyond an ambiguous bound, so we widen the window
+        # to cover the whole fold and let in_bounds() reject the excess.
+        if min_fold:
+            min_local = max(min_local, dt.datetime.min + min_fold) - min_fold
+        if max_fold:
+            max_local = min(max_local, dt.datetime.max - max_fold) + max_fold
         return min_local, max_local
 
     def draw_naive_datetime(self, data, tz):
@@ -712,6 +730,10 @@ class DatetimeStrategy(SearchStrategy):
                 utc_value = value.astimezone(dt.timezone.utc)
             except OverflowError:
                 return Impossible(f"{value!r} is not representable in UTC")
+            if utc_value.astimezone(tz).fold != value.fold:
+                return Impossible(
+                    f"the UTC drawing frame cannot reproduce the fold of {value!r}"
+                )
             return self._invert_aware_fields(
                 utc_value, dt.timezone.utc, imaginary=False
             )
