@@ -1002,6 +1002,41 @@ def test_self_referential_strategies_do_not_recurse_forever():
     assert_roundtrip(y, 5)
 
 
+def test_self_referential_strategies_invert_nested_values():
+    # The guard is against re-inverting the same value, not against inverting
+    # a part of it.
+    x = st.deferred(lambda: st.integers() | st.lists(x))
+    assert x._invert(1) == (0, 1)
+    assert x._invert([1]) == (1, True, 0, 1, False)
+    assert_roundtrip(x, [[], [2, [3, []]], 4])
+    assert isinstance(x._invert([1, "a"]), Impossible)
+
+
+def test_self_referential_strategies_bound_the_work_of_ambiguous_branches():
+    # Both lists() branches recurse into every element, doubling the work at
+    # each level of nesting - so without a bound, this would never finish.
+    x = st.deferred(lambda: st.integers() | st.lists(x) | st.lists(x, min_size=1))
+    value = [1]
+    for _ in range(50):
+        value = [value]
+    assert x._invert(value) == (1, True) * 50 + (1, True, 0, 1) + (False,) * 51
+    assert_roundtrip(x, [[[1]]])
+
+
+class _InvertsACopy(SearchStrategy):
+    def __init__(self, strategy):
+        super().__init__()
+        self.strategy = strategy
+
+    def _invert(self, value):
+        return self.strategy._invert(list(value))
+
+
+def test_self_referential_strategies_do_not_recurse_forever_on_copies():
+    x = st.deferred(lambda: st.integers() | _InvertsACopy(x))
+    assert any(isinstance(c, ValueHole) for c in x._invert([1]))
+
+
 def test_lazy_strategy_delegates_invert():
     s = st.integers(123, 456)
     assert isinstance(s, LazyStrategy)
