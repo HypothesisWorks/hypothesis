@@ -1398,6 +1398,11 @@ class ConjectureData:
         from hypothesis.strategies._internal.lazy import unwrap_strategies
         from hypothesis.strategies._internal.utils import to_jsonable
 
+        if self._inverting:
+            # As in _draw: user code which draws from a strategy while we
+            # re-encode a ValueHole must not claim that hole itself.
+            raise ImpureInversion
+
         at_top_level = self.depth == 0
         start_time = None
         gc_start_time = None

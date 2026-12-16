@@ -1228,6 +1228,35 @@ def test_hole_budget_aborts_through_impure_filters():
     assert not isinstance(excinfo.value, ImpureInversion)
 
 
+def test_drawing_from_a_strategy_while_inverting_is_impure():
+    data = ConjectureData.for_choices((1,))
+    with BuildContext(data, wrapped_test=lambda: None):
+        with _inverting(data), pytest.raises(ImpureInversion):
+            data.draw(st.integers())
+        assert data.draw(st.integers()) == 1
+
+
+@pytest.mark.parametrize(
+    "impure_draw",
+    [lambda d: d.draw_integer(0, 3), lambda d: d.draw(st.integers(0, 3))],
+    ids=["draw_integer", "draw"],
+)
+def test_impure_claims_replay_to_the_drawn_value(impure_draw):
+    # A predicate which draws - whether a choice or from a strategy - must not
+    # claim the hole in the middle of our own attempt to.
+    data = ConjectureData(prefix=(ValueHole("ab"), 0, 0), random=Random(0))
+    strategy = st.integers(0, 5) | st.text(min_size=1).filter(
+        lambda s: impure_draw(data) < 3
+    )
+    with BuildContext(data, wrapped_test=lambda: None):
+        value = data.draw(strategy)
+    assert not data._inverting
+    assert data.misaligned_at is not None
+    replay = ConjectureData.for_choices(data.choices)
+    with BuildContext(replay, wrapped_test=lambda: None):
+        assert replay.draw(strategy) == value
+
+
 _IMPURE = {
     "sampled_from.filter": lambda d: (
         st.sampled_from([1, 2, 3]).filter(lambda x: d.draw_boolean())
