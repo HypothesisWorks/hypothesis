@@ -225,6 +225,8 @@ def test_erroring_rewrite_unsatisfiable_filter(s, pred):
         (st.floats(), math.isinf),
         (st.floats(0, math.inf), math.isinf),
         (st.floats(), math.isnan),
+        (st.floats(min_value=math.inf), math.isinf),
+        (st.floats(max_value=-math.inf), math.isinf),
     ],
 )
 @given(data=st.data())
@@ -241,6 +243,10 @@ def test_misc_sat_filter_rewrites(data, strategy, predicate):
         (st.floats(allow_infinity=False), math.isinf),
         (st.floats(0, math.inf), math.isnan),
         (st.floats(allow_nan=False), math.isnan),
+        (st.floats(min_value=math.inf), math.isfinite),
+        (st.floats(max_value=-math.inf), math.isfinite),
+        (st.floats(min_value=math.inf), math.isnan),
+        (st.floats(max_value=-math.inf), math.isnan),
     ],
 )
 @given(data=st.data())

@@ -223,6 +223,8 @@ class FloatStrategy(SearchStrategy[float]):
     def filter(self, condition):
         # Handle a few specific weird cases.
         if condition is math.isfinite:
+            if math.isinf(self.min_value) and self.min_value == self.max_value:
+                return nothing()
             return FloatStrategy(
                 min_value=max(self.min_value, next_up(float("-inf"))),
                 max_value=min(self.max_value, next_down(float("inf"))),
