@@ -59,6 +59,21 @@ def test_unique_indexes_of_many_small_values(ix):
     assert len(set(ix)) == len(ix)
 
 
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"dtype": float},
+        {"dtype": "datetime64[ns]"},
+        {"dtype": "timedelta64[ns]"},
+        {"elements": st.floats()},
+        {"elements": st.floats(width=32).map(np.float32)},
+        {"elements": st.sampled_from([pandas.NA, 1, 2]), "dtype": object},
+    ],
+)
+def test_unique_indexes_have_at_most_one_missing_value(kwargs):
+    assert_all_examples(pdst.indexes(**kwargs), lambda ix: ix.is_unique)
+
+
 @given(pdst.indexes(dtype="int8", name=st.just("test_name")))
 def test_name_passed_on_indexes(s):
     assert s.name == "test_name"

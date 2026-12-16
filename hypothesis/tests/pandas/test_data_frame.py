@@ -299,6 +299,11 @@ def test_can_generate_unique_columns(df):
     assert set(df[0]) == set(range(10))
 
 
+@given(pdst.data_frames([pdst.column("a", dtype=float, unique=True)]))
+def test_unique_columns_have_at_most_one_nan(df):
+    assert df["a"].is_unique
+
+
 @pytest.mark.skip(reason="Just works on Pandas 1.4, though the changelog is silent")
 @pytest.mark.parametrize("dtype", [None, object])
 def test_expected_failure_from_omitted_object_dtype(dtype):

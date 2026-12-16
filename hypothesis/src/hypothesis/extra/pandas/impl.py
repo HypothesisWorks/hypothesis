@@ -230,6 +230,18 @@ def elements_and_dtype(elements, dtype, source=None):
     return elements, dtype
 
 
+NAN_KEY = object()
+
+
+def unique_key(value):
+    # NaN and NaT are not equal to themselves, but they are still duplicates.
+    try:
+        is_nan = bool(value != value)
+    except Exception:
+        is_nan = False
+    return NAN_KEY if is_nan else value
+
+
 class ValueIndexStrategy(st.SearchStrategy):
     def __init__(self, elements, dtype, min_size, max_size, unique, name):
         super().__init__()
@@ -252,10 +264,11 @@ class ValueIndexStrategy(st.SearchStrategy):
             for _ in elements:
                 elt = data.draw(self.elements)
                 if self.unique:
-                    if elt in seen:
+                    key = unique_key(elt)
+                    if key in seen:
                         elements.reject()
                         continue
-                    seen.add(elt)
+                    seen.add(key)
                 result.append(elt)
 
         dtype = infer_dtype_if_necessary(
@@ -751,8 +764,9 @@ def data_frames(
                         if c.unique:
                             for _ in range(5):
                                 value = draw(c.elements)
-                                if value not in seen[c.name]:
-                                    seen[c.name].add(value)
+                                key = unique_key(value)
+                                if key not in seen[c.name]:
+                                    seen[c.name].add(key)
                                     break
                             else:
                                 reject()
