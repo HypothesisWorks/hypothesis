@@ -11,6 +11,7 @@
 import datetime as dt
 import operator as op
 import sys
+import time
 import warnings
 import zoneinfo
 from functools import cache, lru_cache, partial
@@ -20,6 +21,7 @@ from typing import TYPE_CHECKING, Annotated, Any, overload
 
 from hypothesis.errors import InvalidArgument
 from hypothesis.internal.conjecture.choice import Impossible, InvertResultT
+from hypothesis.internal.conjecture.junkdrawer import exclude_from_timing
 from hypothesis.internal.validation import check_type, check_valid_interval
 from hypothesis.strategies._internal.core import sampled_from
 from hypothesis.strategies._internal.lazy import unwrap_strategies
@@ -400,13 +402,35 @@ def _probe_transitions(tz, lo, hi):
     return tuple(transitions)
 
 
+class _IdentityKey:
+    """A cache key for an unhashable tzinfo object, e.g. from dateutil, which
+    like the default hash and equality distinguishes each instance."""
+
+    __slots__ = ("tz",)
+
+    def __init__(self, tz):
+        self.tz = tz
+
+    def __hash__(self):
+        return id(self.tz)
+
+    def __eq__(self, other):
+        return isinstance(other, _IdentityKey) and self.tz is other.tz
+
+
 # cap memory usage in case of manually constructed timezones in a tight loop
 @lru_cache(maxsize=2048)
-def _transitions(tz):
-    return _probe_transitions(tz, _SCAN_LO, _SCAN_HI)
+def _transitions(key):
+    tz = key.tz if isinstance(key, _IdentityKey) else key
+    # This scan is slow for some tzinfo implementations, but done only once
+    # per timezone, so we don't charge it to whichever draw came first.
+    start = time.perf_counter()
+    try:
+        return _probe_transitions(tz, _SCAN_LO, _SCAN_HI)
+    finally:
+        exclude_from_timing(time.perf_counter() - start)
 
 
-@lru_cache(maxsize=256)
 def _interesting_instants(tz, lo, hi):
     """The interesting instants for ``tz`` within the window of UTC instants
     [lo, hi], as a sorted tuple of naive datetimes, plus the index to shrink
@@ -414,6 +438,15 @@ def _interesting_instants(tz, lo, hi):
 
     Returns ``((), 0)`` if there are none.
     """
+    try:
+        return _cached_interesting_instants(tz, lo, hi)
+    except TypeError:
+        return _cached_interesting_instants(_IdentityKey(tz), lo, hi)
+
+
+@lru_cache(maxsize=256)
+def _cached_interesting_instants(key, lo, hi):
+    tz = key.tz if isinstance(key, _IdentityKey) else key
     try:
         if tz is None:
             transitions = ()
@@ -434,7 +467,7 @@ def _interesting_instants(tz, lo, hi):
                 floor = lo
             transitions = _probe_transitions(tz, max(lo, floor), hi)
         else:
-            transitions = _transitions(tz)
+            transitions = _transitions(key)
     except Exception:
         return (), 0
     instants = tuple(
@@ -528,10 +561,7 @@ class DatetimeStrategy(SearchStrategy):
 
     def draw_tricky_datetime(self, data, tz):
         """Draw a tricky datetime using the interesting instants."""
-        try:
-            instants, nearest = _interesting_instants(tz, *self.instant_window)
-        except TypeError:  # eg an unhashable tzinfo
-            instants, nearest = (), 0
+        instants, nearest = _interesting_instants(tz, *self.instant_window)
         if self.aware:
             try:
                 window = self._wall_clock_window(tz)
