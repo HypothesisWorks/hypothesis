@@ -409,6 +409,15 @@ def test_unique_sampled_lists(data):
 
 
 @given(st.data())
+def test_unique_sampled_lists_of_ranges(data):
+    steps = st.sampled_from([-3, -2, -1, 1, 2, 3])
+    bounds = st.integers(-10, 10)
+    elements = data.draw(st.builds(range, bounds, bounds, steps).filter(len))
+    check_roundtrip_many(st.lists(st.sampled_from(elements), unique=True), data)
+    check_roundtrip_many(st.sampled_from(elements), data)
+
+
+@given(st.data())
 def test_unique_lists_of_tuples(data):
     # rearranged into element_strategy=integers plus tuple_suffixes
     strategy = st.lists(st.tuples(st.integers(), st.text()), unique_by=lambda t: t[0])
@@ -880,6 +889,77 @@ def test_non_choices_from_invert_are_not_spliced_into_the_prefix():
     with BuildContext(data, wrapped_test=lambda: None):
         assert data.draw(_InvertsToNonChoices()) == 0
     assert data.misaligned_at is not None
+
+
+_HUGE = range(10, 10**18, 3)
+
+
+def test_sampled_from_inverts_huge_ranges_without_scanning():
+    strategy = st.sampled_from(_HUGE)
+    assert strategy._invert(_HUGE[-1]) == (len(_HUGE) - 1,)
+    assert_roundtrip(strategy, _HUGE[10**15])
+    for value in (11, 9, 10**18, True, 10.0, "10"):
+        assert isinstance(strategy._invert(value), Impossible)
+
+
+def test_sampled_from_range_distinguishes_types():
+    strategy = st.sampled_from(range(5))
+    assert strategy._invert(1) == (1,)
+    assert isinstance(strategy._invert(True), Impossible)
+    assert isinstance(strategy._invert(1.0), Impossible)
+
+
+def test_sampled_from_bounds_its_scan_of_transformed_elements():
+    calls = []
+    strategy = unwrap_strategies(st.sampled_from(_HUGE)).map(
+        lambda x: calls.append(x) or -x
+    )
+    assert strategy._invert(-13) == (1,)
+    calls.clear()
+    assert _is_single_hole(strategy._invert(1))
+    assert len(calls) == strategy._MAX_FILTER_CALLS
+
+
+def test_sampled_from_bounds_its_scan_of_long_sequences():
+    strategy = unwrap_strategies(st.sampled_from(["a"] * 20_000 + ["b"]))
+    assert strategy._invert("a") == (0,)
+    assert _is_single_hole(strategy._invert("b"))
+
+
+def test_unique_sampled_lists_invert_huge_ranges_without_scanning():
+    strategy = st.lists(st.sampled_from(_HUGE), unique=True)
+    value = [_HUGE[5], _HUGE[-1], _HUGE[2], _HUGE[10**15], _HUGE[3]]
+    assert_roundtrip(strategy, value)
+    assert_roundtrip(st.lists(st.sampled_from(range(10)), unique=True), [9, 0, 5, 4])
+    for bad in ([11], [10, True], [10.0]):
+        assert isinstance(strategy._invert(bad), Impossible)
+    # the same element under a key which does not notice the repeat
+    by_impure_key = st.lists(
+        st.sampled_from(_HUGE), unique_by=lambda x, c=[0]: c.append(0) or len(c)
+    )
+    assert isinstance(by_impure_key._invert([10, 10]), Impossible)
+
+
+def test_unique_sampled_lists_bound_their_scan_of_transformed_elements():
+    calls = []
+    elements = unwrap_strategies(st.sampled_from(_HUGE)).map(
+        lambda x: calls.append(x) or -x
+    )
+    strategy = st.lists(elements, unique=True)
+    assert_roundtrip(strategy, [-16, -10])
+    calls.clear()
+    assert _is_single_hole(strategy._invert([1]))
+    assert len(calls) == elements._MAX_FILTER_CALLS
+
+
+def test_shrinks_through_a_huge_sampled_range():
+    assert (
+        minimal(
+            st.none() | st.sampled_from(range(10**12)),
+            lambda x: x is not None and x >= 10**11,
+        )
+        == 10**11
+    )
 
 
 def test_nested_values_compare_elementwise_in_lists_and_tuples():

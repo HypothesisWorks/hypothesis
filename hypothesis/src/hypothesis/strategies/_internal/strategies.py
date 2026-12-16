@@ -15,6 +15,7 @@ import warnings
 from collections import abc, defaultdict
 from collections.abc import Callable, Sequence
 from functools import lru_cache
+from itertools import islice
 from random import shuffle
 from threading import RLock
 from types import FrameType
@@ -793,8 +794,14 @@ class SampledFromStrategy(SearchStrategy[Ex]):
         # equals value.  Our transformations might depend on external state and
         # give us a wrong answer here; that's fine, since inversion is allowed
         # to be fallible.
-        unknown = False
-        for i, element in enumerate(self.elements):
+        if isinstance(self.elements, range) and not self._transformations:
+            # equal_values requires identical types, so only an int can match
+            if type(value) is int and value in self.elements:
+                return (self.elements.index(value),)
+            return Impossible(f"{value!r} is not produced by {self!r}")
+        # Like do_filtered_draw, we give up rather than scan very many elements.
+        unknown = len(self.elements) > self._MAX_FILTER_CALLS
+        for i, element in enumerate(islice(self.elements, self._MAX_FILTER_CALLS)):
             try:
                 result, impure = self._invert_transform(element)
                 matches = equal_values(result, value)
