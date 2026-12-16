@@ -143,19 +143,15 @@ class CharactersBuilder:
     def strategy(self) -> SearchStrategy:
         """Returns resulting strategy that generates configured char set."""
         # A character class matches the union of its members
-        multi_chars = {c for c in self._whitelist_chars if len(c) > 1}
         intervals = self._intervals | IntervalSet.from_string(
-            "".join(self._whitelist_chars - multi_chars)
+            "".join(self._whitelist_chars)
         )
         # or the complement of that union, if it's a negated class
         if self._negate:
             intervals = charmap.query() - intervals
-            multi_chars.clear()
         # and finally we take the intersection with our alphabet
         intervals &= self._alphabet.intervals
         strategy = _intervals_to_strategy(intervals, description="This character class")
-        if multi_chars:
-            strategy |= st.sampled_from(sorted(multi_chars))
         if self._negate and self._flags & re.IGNORECASE:
             # Case-insensitive matching is not swapcase(): '\u0130' matches 'i',
             # 'k' matches the Kelvin sign '\u212a', and 's' matches the long s
@@ -163,9 +159,7 @@ class CharactersBuilder:
             # and its swapcase, so such characters would be generated even
             # though they match the class.  Ask the regex engine instead,
             # mirroring the NOT_LITERAL fix for single-char negation.
-            excluded = "".join(
-                sorted({c for c in self._whitelist_chars if len(c) == 1})
-            )
+            excluded = "".join(sorted(self._whitelist_chars))
             if excluded:
                 loc_flags = self._flags & (re.IGNORECASE | re.ASCII)
                 strategy = strategy.filter(
@@ -211,7 +205,9 @@ class CharactersBuilder:
     def add_char(self, c: str) -> None:
         """Add given char to the whitelist."""
         self._whitelist_chars.add(c)
-        swapped = c.swapcase()
+        # A character class only ever matches one character, but swapcase() can
+        # return two: for '\u0130' it's 'i\u0307', of which only the 'i' matches.
+        swapped = c.swapcase()[:1]
         if (
             self._flags & re.IGNORECASE
             and swapped != c
@@ -220,8 +216,7 @@ class CharactersBuilder:
             )
             is not None
         ):
-            # Note that it is possible that `len(c.swapcase()) > 1`, and that
-            # under re.ASCII non-ascii characters do not case-fold at all.
+            # Note that under re.ASCII non-ascii characters do not case-fold at all.
             self._whitelist_chars.add(swapped)
 
 

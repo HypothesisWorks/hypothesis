@@ -721,3 +721,17 @@ def test_negated_class_of_only_categories_with_ignorecase(pattern):
     assert_all_examples(
         base_regex_strategy(pattern, alphabet=st.characters()), pattern.fullmatch
     )
+
+
+def test_ignorecase_class_with_multi_character_swapcase():
+    # A character class matches exactly one character, but swapcase() doesn't
+    # always return one: "İ".swapcase() is "i" plus a combining dot above.
+    assert len("İ".swapcase()) == 2
+    pattern = re.compile("[İa]", re.IGNORECASE)
+    assert_all_examples(
+        st.from_regex(pattern, alphabet="aİ"), lambda s: set(s) <= set("aİ")
+    )
+    assert_all_examples(
+        base_regex_strategy(pattern, alphabet=st.characters()), pattern.fullmatch
+    )
+    find_any(base_regex_strategy(pattern, alphabet=st.characters()), "i".__eq__)
