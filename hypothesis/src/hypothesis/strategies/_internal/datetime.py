@@ -560,13 +560,22 @@ class DatetimeStrategy(SearchStrategy):
         center = min(max(instant, lo), hi)
         low = center - min(width, center - lo)
         high = center + min(width, hi - center)
-        result = draw_capped_multipart(data, low, high)
-        value = replace_tzinfo(dt.datetime(**result), timezone=tz)
+        value = self._localize(data, draw_capped_multipart(data, low, high), tz)
         if self.aware and not self.in_bounds(value):
             # An ambiguous wall time next to a bound, with the out-of-bounds
             # fold, like draw_aware_datetime.
             data.mark_invalid(f"{value!r} is outside the bounds")
         return value
+
+    def _localize(self, data, fields, tz):
+        try:
+            return replace_tzinfo(dt.datetime(**fields), timezone=tz)
+        except (ValueError, OverflowError):
+            # pytz cannot localize wall times very close to datetime.min/max
+            data.mark_invalid(
+                f"Failed to draw a datetime between {self.min_value!r} and "
+                f"{self.max_value!r} with timezone from {self.tz_strat!r}."
+            )
 
     def in_bounds(self, value):
         return self.min_instant <= _instant(value) <= self.max_instant
@@ -589,8 +598,7 @@ class DatetimeStrategy(SearchStrategy):
                 return value.astimezone(tz)
             except OverflowError:
                 data.mark_invalid(f"{value!r} is not representable in {tz!r}")
-        result = draw_capped_multipart(data, *window)
-        value = replace_tzinfo(dt.datetime(**result), timezone=tz)
+        value = self._localize(data, draw_capped_multipart(data, *window), tz)
         if not self.in_bounds(value):
             # An ambiguous wall time next to a bound, with the out-of-bounds fold.
             data.mark_invalid(f"{value!r} is outside the bounds")
@@ -610,12 +618,24 @@ class DatetimeStrategy(SearchStrategy):
             except OverflowError:
                 # UTC offsets are less than a day, so an overflowing bound
                 # must be within a day of datetime.min/max, converting to a
-                # moment beyond them.  If every wall time representable in tz
-                # is on the in-bounds side, the bound is simply vacuous here;
-                # otherwise nothing in tz is in bounds.
+                # moment beyond them.
                 near_min = bound.replace(tzinfo=None) - dt.datetime.min < dt.timedelta(
                     days=2
                 )
+                # It may only be the conversion via UTC which overflowed, so
+                # we try the offset which tz has at that limit, and check that
+                # this gives a wall time in tz for the same moment.
+                try:
+                    limit = dt.datetime.min if near_min else dt.datetime.max
+                    offset = replace_tzinfo(limit, tz).utcoffset()
+                    local = dt.datetime.min + (_instant(bound) + offset)
+                    if replace_tzinfo(local, tz).utcoffset() == offset:
+                        return local
+                except OverflowError:
+                    pass
+                # If every wall time representable in tz is on the in-bounds
+                # side, the bound is simply vacuous here; otherwise nothing
+                # in tz is in bounds.
                 if near_min == (extreme is dt.datetime.min):
                     return extreme
                 raise _UnrepresentableBound(
@@ -641,13 +661,7 @@ class DatetimeStrategy(SearchStrategy):
 
     def draw_naive_datetime(self, data, tz):
         result = draw_capped_multipart(data, self.min_value, self.max_value)
-        try:
-            return replace_tzinfo(dt.datetime(**result), timezone=tz)
-        except (ValueError, OverflowError):
-            data.mark_invalid(
-                f"Failed to draw a datetime between {self.min_value!r} and "
-                f"{self.max_value!r} with timezone from {self.tz_strat!r}."
-            )
+        return self._localize(data, result, tz)
 
     def _invert(self, value: Any) -> InvertResultT:
         # do_draw draws the tricky-path selector after the timezone, when one

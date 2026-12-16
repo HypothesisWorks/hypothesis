@@ -384,6 +384,41 @@ def test_bounds_unrepresentable_in_timezone_are_rejected():
         check_can_generate_examples(datetimes(min_value=lo, timezones=st.just(tz)))
 
 
+class _FarFromUTCAtTheLimits(dt.tzinfo):
+    def utcoffset(self, value):
+        naive = value.replace(tzinfo=None)
+        sign = (naive == dt.datetime.min) - (naive == dt.datetime.max)
+        return dt.timedelta(hours=14 * sign)
+
+    def dst(self, value):
+        return dt.timedelta(0)
+
+    def tzname(self, value):
+        return "Far"
+
+
+@pytest.mark.parametrize(
+    "bound, extreme, hours",
+    [("max_value", dt.datetime.min, 14), ("min_value", dt.datetime.max, -14)],
+)
+def test_bounds_representable_only_far_from_utc(bound, extreme, hours):
+    # These moments are beyond the range of datetimes in UTC, but not in a
+    # timezone as far from UTC as the bound's own.
+    offset = dt.timedelta(hours=hours)
+    value = extreme.replace(minute=30, tzinfo=dt.timezone(offset))
+    tz = dt.timezone(offset, "another tzinfo")
+    strategy = unwrap_strategies(datetimes(**{bound: value}, timezones=st.just(tz)))
+    assert_all_examples(strategy, strategy.in_bounds)
+    assert minimal(strategy, lambda d: d.minute == 30) == value
+    # Timezones closer to UTC cannot, including one which is only as far from
+    # UTC at the very limit of the range.
+    for closer in (dt.timezone(offset * 13 / 14), _FarFromUTCAtTheLimits()):
+        with pytest.raises(Unsatisfiable):
+            check_can_generate_examples(
+                datetimes(**{bound: value}, timezones=st.just(closer))
+            )
+
+
 @given(
     datetimes(
         dt.datetime.min.replace(tzinfo=UTC),
