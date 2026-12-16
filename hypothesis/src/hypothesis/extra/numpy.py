@@ -645,6 +645,11 @@ def arrays(
         "Array shape must be integer in each dimension, provided shape was {}",
         shape,
     )
+    check_argument(
+        all(s >= 0 for s in shape),
+        "Array shape must be non-negative in each dimension, provided shape was {}",
+        shape,
+    )
     fill = fill_for(elements=elements, unique=unique, fill=fill)
     return ArrayStrategy(
         elements, shape, dtype, fill, unique, cast_elements=cast_elements
@@ -1363,6 +1368,10 @@ def integer_array_indices(
     check_strategy(result_shape, "result_shape")
     check_argument(
         np.issubdtype(dtype, np.integer), f"{dtype=} must be an integer dtype"
+    )
+    check_argument(
+        max(shape) - 1 <= np.iinfo(dtype).max,
+        f"{dtype=} cannot represent every index into an array of {shape=}",
     )
     signed = np.issubdtype(dtype, np.signedinteger)
 
