@@ -133,6 +133,13 @@ def attach_timezone(obj, tz):
     return obj.tz_localize("UTC").tz_convert(tz)
 
 
+def integer_na_dtype(dtype):
+    """Convert the name of a nullable integer dtype, e.g. ``"Int64"``, to an
+    instance of that dtype, and return any other dtype unchanged."""
+    _get_subclasses = getattr(IntegerDtype, "__subclasses__", list)
+    return {t.name: t() for t in _get_subclasses()}.get(dtype, dtype)
+
+
 @check_function
 def elements_and_dtype(elements, dtype, source=None):
     if source is None:
@@ -193,8 +200,7 @@ def elements_and_dtype(elements, dtype, source=None):
             return tz_default_elements(tz_dtype), naive_datetime64_dtype(tz_dtype)
         return elements, tz_dtype
 
-    _get_subclasses = getattr(IntegerDtype, "__subclasses__", list)
-    dtype = {t.name: t() for t in _get_subclasses()}.get(dtype, dtype)
+    dtype = integer_na_dtype(dtype)
 
     is_na_dtype = False
     if isinstance(dtype, IntegerDtype):
@@ -349,7 +355,10 @@ def indexes(
     tz_dtype = datetime_tz_dtype(dtype)
     localize_tz = tz_dtype is not None and elements is None
 
-    elements, dtype = elements_and_dtype(elements, dtype)
+    elements, np_dtype = elements_and_dtype(elements, dtype)
+    dtype = integer_na_dtype(dtype)
+    if not isinstance(dtype, IntegerDtype):
+        dtype = np_dtype
 
     if max_size is None:
         max_size = min_size + DEFAULT_MAX_SIZE
