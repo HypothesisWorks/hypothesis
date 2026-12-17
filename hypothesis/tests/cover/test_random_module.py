@@ -23,6 +23,7 @@ from hypothesis import (
     settings,
     strategies as st,
 )
+from hypothesis.control import _random_state_changed
 from hypothesis.errors import HypothesisWarning, InvalidArgument
 from hypothesis.internal import entropy
 from hypothesis.internal.compat import GRAALPY, PYPY
@@ -336,3 +337,30 @@ def test_register_random_within_nested_function_scope():
     f()
     gc_collect()
     assert len(entropy.RANDOMS_TO_MANAGE) == n_registered
+
+
+def test_random_state_changed_notices_any_use_of_the_generator():
+    r = random.Random(0)
+    before = r.getstate()
+    assert not _random_state_changed(before, r.getstate())
+
+    r.random()
+    assert _random_state_changed(before, r.getstate())
+
+    # same index after 624 draws, but new words
+    before = r.getstate()
+    for _ in range(624):
+        r.getrandbits(32)
+    assert before[1][-1] == r.getstate()[1][-1]
+    assert _random_state_changed(before, r.getstate())
+
+    # a kept gauss() value only changes gauss_next
+    r.gauss()
+    before = r.getstate()
+    r.gauss()
+    assert before[1] == r.getstate()[1]
+    assert _random_state_changed(before, r.getstate())
+
+    before = r.getstate()
+    r.seed(1)
+    assert _random_state_changed(before, r.getstate())
