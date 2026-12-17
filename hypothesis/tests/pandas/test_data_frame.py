@@ -212,7 +212,7 @@ def test_arbitrary_data_frames(data):
     try:
         # Use raw data to work around pandas bug in repr. See
         # https://github.com/pandas-dev/pandas/issues/27484
-        df = data.conjecture_data.draw(pdst.data_frames(columns))
+        df = data._conjecture_data.draw(pdst.data_frames(columns))
     except Exception as e:
         if type(e).__name__ == "OutOfBoundsDatetime":
             # See https://github.com/HypothesisWorks/hypothesis/pull/826

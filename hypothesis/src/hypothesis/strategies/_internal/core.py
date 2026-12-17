@@ -2390,7 +2390,7 @@ def shared(
 @composite
 def _maybe_nil_uuids(draw, uuid):
     # Equivalent to `random_uuids | just(...)`, with a stronger bias to the former.
-    if draw(data()).conjecture_data.draw_boolean(1 / 64):
+    if draw(data())._conjecture_data.draw_boolean(1 / 64):
         return UUID("00000000-0000-0000-0000-000000000000")
     return uuid
 
@@ -2471,38 +2471,77 @@ class DataObject:
     # Note that "only exists" here really means "is only exported to users",
     # but we want to treat it as "semi-stable", not document it as "public API".
 
-    count: int
-    conjecture_data: ConjectureData
+    _count: int
+    _conjecture_data: ConjectureData
 
     def __init__(self, data: ConjectureData) -> None:
-        self.count = 0
-        self.conjecture_data = data
+        self._count = 0
+        self._conjecture_data = data
 
     __signature__ = Signature()  # hide internals from Sphinx introspection
 
     def __repr__(self) -> str:
         return "data(...)"
 
+    @property
+    def count(self) -> int:
+        note_deprecation(
+            "DataObject.count is private and will be removed in a future version.",
+            since="RELEASEDAY",
+            has_codemod=False,
+        )
+        return self._count
+
+    @property
+    def conjecture_data(self) -> ConjectureData:
+        note_deprecation(
+            "DataObject.conjecture_data is private and will be removed in a "
+            "future version.",
+            since="RELEASEDAY",
+            has_codemod=False,
+        )
+        return self._conjecture_data
+
     def draw(self, strategy: SearchStrategy[Ex], label: Any = None) -> Ex:
-        """Like :obj:`~hypothesis.strategies.DrawFn`."""
+        """
+        Draw a value from ``strategy`` inside a test which uses |st.data|,
+        and return it.
+
+        This works like the ``draw`` function passed to a |st.composite|
+        strategy, but lets you mix generation with test code, so later draws
+        can depend on earlier values or on what the test has done so far.
+
+        ``strategy`` is the strategy to draw from. ``label`` is an optional
+        object that identifies this draw: if the test fails, each draw is
+        printed as ``Draw 1: <value>``, and a draw with a label is printed as
+        ``Draw 1 (<label>): <value>``.
+
+        .. code-block:: python
+
+            @given(st.data())
+            def test_index_is_in_range(data):
+                xs = data.draw(st.lists(st.integers(), min_size=1), label="xs")
+                i = data.draw(st.integers(0, len(xs) - 1), label="index")
+                assert xs[i] in xs
+        """
         check_strategy(strategy, "strategy")
-        self.count += 1
-        desc = f"Draw {self.count}{'' if label is None else f' ({label})'}"
+        self._count += 1
+        desc = f"Draw {self._count}{'' if label is None else f' ({label})'}"
         with (
-            self.conjecture_data.track_arg_span() as span_index,
+            self._conjecture_data.track_arg_span() as span_index,
             deprecate_random_in_strategy("{}from {!r}", desc, strategy),
         ):
-            result = self.conjecture_data.draw(strategy, observe_as=f"generate:{desc}")
+            result = self._conjecture_data.draw(strategy, observe_as=f"generate:{desc}")
 
         # optimization to avoid needless printer.pretty
         if should_note():
             printer = RepresentationPrinter(context=current_build_context())
             printer.text(f"{desc}: ")
-            if self.conjecture_data.provider.avoid_realization:
+            if self._conjecture_data.provider.avoid_realization:
                 printer.text("<symbolic>")
             else:
                 printer.pretty(result)
-            if comment := self.conjecture_data.span_comments.get(span_index):
+            if comment := self._conjecture_data.span_comments.get(span_index):
                 printer.text(f"  # {comment}")
             note(printer.getvalue())
         return result

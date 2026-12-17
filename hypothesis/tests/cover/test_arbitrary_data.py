@@ -14,6 +14,8 @@ from pytest import raises
 from hypothesis import Phase, find, given, settings, strategies as st
 from hypothesis.errors import InvalidArgument
 
+from tests.common.utils import checks_deprecated_behaviour
+
 # The explain phase may append comments to draw output, which we don't want in these tests
 no_explain = settings(phases=set(settings.default.phases) - {Phase.explain})
 
@@ -76,7 +78,7 @@ def test_given_twice_is_same():
 )
 def test_data_supports_find():
     data = find(st.data(), lambda data: data.draw(st.integers()) >= 10)
-    assert data.conjecture_data.choices == (10,)
+    assert data._conjecture_data.choices == (10,)
 
 
 @pytest.mark.parametrize("f", ["filter", "map", "flatmap"])
@@ -95,3 +97,16 @@ def test_errors_when_normal_strategy_functions_are_used_with_keyword(f, kwarg):
 
 def test_nice_repr():
     assert repr(st.data()) == "data()"
+
+
+@checks_deprecated_behaviour
+@given(st.data())
+def test_count_is_deprecated(data):
+    data.draw(st.integers())
+    assert data.count == 1
+
+
+@checks_deprecated_behaviour
+@given(st.data())
+def test_conjecture_data_is_deprecated(data):
+    assert data.conjecture_data is data._conjecture_data

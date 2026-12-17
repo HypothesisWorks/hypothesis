@@ -20,10 +20,10 @@ from hypothesis.strategies import DataObject
 def test_discard_frozen() -> None:
     @given(st.data())
     def discard_frozen(data: DataObject) -> None:
-        # Accessing .conjecture_data is internal API. Other possible ways of freezing
+        # Accessing ._conjecture_data is internal API. Other possible ways of freezing
         # data might go through ConjectureRunner.cached_test_function_ir or
         # ConjectureRunner.test_function
-        data.conjecture_data.freeze()
+        data._conjecture_data.freeze()
         # Raising Frozen doesn't actually do anything, what matters is
         # whether the data is frozen.
         raise ExceptionGroup("", [Frozen()])
@@ -34,7 +34,7 @@ def test_discard_frozen() -> None:
 def test_discard_multiple_frozen() -> None:
     @given(st.data())
     def discard_multiple_frozen(data: DataObject) -> None:
-        data.conjecture_data.freeze()
+        data._conjecture_data.freeze()
         raise ExceptionGroup("", [Frozen(), Frozen()])
 
     discard_multiple_frozen()
@@ -61,7 +61,7 @@ def test_user_error_and_stoptest() -> None:
     @given(st.data())
     def user_error_and_stoptest(data: DataObject) -> None:
         raise BaseExceptionGroup(
-            "", [StopTest(data.conjecture_data.testcounter), TypeError()]
+            "", [StopTest(data._conjecture_data.testcounter), TypeError()]
         )
 
     with pytest.raises(BaseExceptionGroup) as excinfo:
@@ -93,7 +93,7 @@ def test_nested_stoptest() -> None:
     def nested_stoptest(data: DataObject) -> None:
         raise BaseExceptionGroup(
             "",
-            [BaseExceptionGroup("", [StopTest(data.conjecture_data.testcounter)])],
+            [BaseExceptionGroup("", [StopTest(data._conjecture_data.testcounter)])],
         )
 
     nested_stoptest()
@@ -105,7 +105,7 @@ def test_frozen_and_stoptest() -> None:
     @given(st.data())
     def frozen_and_stoptest(data: DataObject) -> None:
         raise BaseExceptionGroup(
-            "", [StopTest(data.conjecture_data.testcounter), Frozen()]
+            "", [StopTest(data._conjecture_data.testcounter), Frozen()]
         )
 
     frozen_and_stoptest()
@@ -115,18 +115,18 @@ def test_multiple_stoptest_1() -> None:
     # multiple stoptest, reraise the one with lowest testcounter
     @given(st.data())
     def multiple_stoptest(data: DataObject) -> None:
-        c = data.conjecture_data.testcounter
+        c = data._conjecture_data.testcounter
         raise BaseExceptionGroup("", [StopTest(c), StopTest(c + 1)])
 
     multiple_stoptest()
 
 
 def test_multiple_stoptest_2() -> None:
-    # the lower value is raised, which does not match data.conjecture_data.testcounter
+    # the lower value is raised, which does not match data._conjecture_data.testcounter
     # so it is not handled by the engine
     @given(st.data())
     def multiple_stoptest_2(data: DataObject) -> None:
-        c = data.conjecture_data.testcounter
+        c = data._conjecture_data.testcounter
         raise BaseExceptionGroup("", [StopTest(c), StopTest(c - 1)])
 
     with pytest.raises(StopTest):
@@ -137,7 +137,7 @@ def test_stoptest_and_hypothesisexception() -> None:
     # current code raises the first hypothesisexception and throws away stoptest
     @given(st.data())
     def stoptest_and_hypothesisexception(data: DataObject) -> None:
-        c = data.conjecture_data.testcounter
+        c = data._conjecture_data.testcounter
         raise BaseExceptionGroup("", [StopTest(c), Flaky()])
 
     with pytest.raises(Flaky):
@@ -148,7 +148,7 @@ def test_multiple_hypothesisexception() -> None:
     # this can happen in several ways, see nocover/test_exceptiongroup.py
     @given(st.data())
     def stoptest_and_hypothesisexception(data: DataObject) -> None:
-        c = data.conjecture_data.testcounter
+        c = data._conjecture_data.testcounter
         raise BaseExceptionGroup("", [StopTest(c), Flaky()])
 
     with pytest.raises(Flaky):

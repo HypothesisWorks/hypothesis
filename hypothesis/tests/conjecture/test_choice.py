@@ -620,7 +620,7 @@ def test_trivial_nodes(node):
 
     @st.composite
     def values(draw):
-        data = draw(st.data()).conjecture_data
+        data = draw(st.data())._conjecture_data
         return getattr(data, f"draw_{node.type}")(**node.constraints)
 
     # if we're trivial, then shrinking should produce the same value.
@@ -695,7 +695,7 @@ def test_nontrivial_nodes(node):
 
     @st.composite
     def values(draw):
-        data = draw(st.data()).conjecture_data
+        data = draw(st.data())._conjecture_data
         return getattr(data, f"draw_{node.type}")(**node.constraints)
 
     # if we're nontrivial, then shrinking should produce something different.
@@ -744,7 +744,7 @@ def test_conservative_nontrivial_nodes(node):
 
     @st.composite
     def values(draw):
-        data = draw(st.data()).conjecture_data
+        data = draw(st.data())._conjecture_data
         return getattr(data, f"draw_{node.type}")(**node.constraints)
 
     assert choice_equal(minimal(values()), node.value)
