@@ -18,6 +18,14 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.177.1:
+
+--------------------
+6.177.1 - 2026-12-17
+--------------------
+
+This patch renames some internals for clarity (:issue:`4166`). There is no user-visible change.
+
 .. _v6.177.0:
 
 --------------------
