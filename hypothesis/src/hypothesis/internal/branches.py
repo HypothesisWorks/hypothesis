@@ -29,6 +29,12 @@ it is taken. Before the next test case we re-enable them by turning the local
 events of those code objects off and on, which unlike ``restart_events()``
 doesn't disturb other tools such as coverage.
 
+When the last tracer which wanted lines exits we take those ``LINE`` events off
+the code objects which got them. On Python 3.12 and 3.13, where CPython skips
+other tools' ``INSTRUCTION`` events at an instruction whose ``LINE`` callback
+returned ``DISABLE``, leaving them armed would starve a debugger or a tool such
+as CrossHair for the rest of the process (:issue:`5055`).
+
 Before Python 3.12 we fall back to ``sys.settrace``, and branches are
 transitions between lines. We don't trace at all on PyPy without
 ``sys.monitoring``, where a trace function would cost us the JIT.
@@ -233,6 +239,10 @@ _local_all_files = False
 # Code objects where we have disabled an event since we last re-enabled them,
 # by id because code objects are slow to hash.
 _disabled_in: dict[int, types.CodeType] = {}
+# Code objects which have local events from us, so that we can take those events
+# off them again when nobody wants them. Weak, so that a code object which
+# nothing else holds is still freed, and takes its events with it.
+_events_in: "weakref.WeakSet[types.CodeType]" = weakref.WeakSet()
 _installed = False
 _lock = threading.RLock()
 
@@ -260,6 +270,8 @@ def _on_py_start(
             # We gave up our tool id, as the interpreter exits, after this event
             # was sent. Whatever we raise would be raised in the code we watch.
             pass
+        else:
+            _events_in.add(code)
     # Either way, we never need to hear about this code object again.
     return sys.monitoring.DISABLE
 
@@ -356,19 +368,53 @@ def uninstall() -> None:
             sys.monitoring.register_callback(TOOL_ID, event, None)
         # free_tool_id leaves local events in place on Python 3.12 and 3.13, so
         # we take them off the code objects we know about.
-        while _disabled_in:
-            sys.monitoring.set_local_events(TOOL_ID, _disabled_in.popitem()[1], 0)
+        _local_branches = _local_lines = _local_all_files = False
+        while _events_in:
+            sys.monitoring.set_local_events(TOOL_ID, _events_in.pop(), 0)
+        _disabled_in.clear()
         sys.monitoring.free_tool_id(TOOL_ID)
         atexit.unregister(uninstall)
         _installed = _local_branches = _local_lines = _local_all_files = False
+
+
+def _give_events_to(code: types.CodeType) -> bool:
+    """Give a code object the events which the current tracers want.
+
+    Setting the events to nothing first is what re-enables any which we disabled,
+    and unlike ``restart_events()`` it leaves other tools alone. Returns whether
+    the code object has any events now.
+    """
+    sys.monitoring.set_local_events(TOOL_ID, code, 0)
+    if events := _local_events(code.co_filename):
+        sys.monitoring.set_local_events(TOOL_ID, code, events)
+        return True
+    return False
 
 
 def _reenable() -> None:
     # Another thread might add to this while we work through it.
     while _disabled_in:
         _, code = _disabled_in.popitem()
-        sys.monitoring.set_local_events(TOOL_ID, code, 0)
-        sys.monitoring.set_local_events(TOOL_ID, code, _local_events(code.co_filename))
+        if not _give_events_to(code):
+            _events_in.discard(code)
+
+
+def _stop_listening_to_lines() -> None:
+    """Take our ``LINE`` events off the code objects which have them.
+
+    We do this when the last tracer which wanted lines exits, rather than leaving
+    them to be disabled as each code object next runs: on Python 3.12 and 3.13 a
+    ``LINE`` callback which returns ``DISABLE`` makes CPython skip other tools'
+    ``INSTRUCTION`` events at the same instruction, and they re-arm whenever
+    another tool calls ``restart_events()`` (:issue:`5055`). Branches, which
+    HypoFuzz wants from every test case, stay in place.
+    """
+    global _local_lines, _local_all_files
+    _local_lines = _local_all_files = False
+    for code in list(_events_in):
+        if not _give_events_to(code):
+            _events_in.discard(code)
+    _disabled_in.clear()
 
 
 def _set_local_events(*, branches: bool, lines: bool, all_files: bool) -> None:
@@ -512,3 +558,6 @@ class Tracer:
             _depth -= 1
             if _depth == 0:
                 _owner = None
+                if _local_lines:
+                    # Nothing will want lines until another tracer does.
+                    _stop_listening_to_lines()

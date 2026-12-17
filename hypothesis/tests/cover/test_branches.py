@@ -223,7 +223,8 @@ def test_collects_the_lines_of_each_use():
         seen.append(tracer.lines.keys() & lines_of(loop))
         assert not tracer.branches
     assert seen[0] == seen[1] == seen[2] == lines_of(loop)
-    assert line_events(loop.__code__)
+    # and the events we gave it are gone, so that they don't starve other tools
+    assert not line_events(loop.__code__)
 
 
 @needs_monitoring
@@ -275,7 +276,9 @@ def test_code_loses_the_events_which_nobody_wants():
 
     with Tracer(lines=True):
         loop(10)
-    assert local_events() == sys.monitoring.events.LINE
+    # we take the line events off as soon as nobody wants them, because on
+    # Python 3.12 and 3.13 they would starve other tools' INSTRUCTION events
+    assert local_events() == 0
     for _ in range(2):
         with Tracer(branches=True) as tracer:
             loop(10)
@@ -285,7 +288,8 @@ def test_code_loses_the_events_which_nobody_wants():
         loop(10)
     assert lines_of(loop) <= tracer.lines.keys()
     assert within(tracer.branches, loop)
-    assert local_events() == sys.monitoring.events.LINE | branches._BRANCH_EVENT_SET
+    # the branches stay, because HypoFuzz wants them from the next test case
+    assert local_events() == branches._BRANCH_EVENT_SET
 
 
 @needs_monitoring
