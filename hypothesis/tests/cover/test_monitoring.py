@@ -17,6 +17,7 @@ from hypothesis import given, settings, strategies as st
 from hypothesis.errors import HypothesisWarning
 from hypothesis.internal import branches
 from hypothesis.internal.branches import TOOL_ID
+from hypothesis.internal.compat import PYPY
 
 from tests.common.utils import skipif_threading
 
@@ -118,6 +119,9 @@ def instruction_events_at_the_call(function):
 
 
 @skipif_threading
+@pytest.mark.skipif(
+    PYPY, reason="PyPy does not skip INSTRUCTION events for disabled LINE events"
+)
 def test_other_tools_hear_instructions_after_explaining_a_failure():
     # gh-5055: we take our line events off the code objects which have them when
     # the last tracer which wanted lines exits, so that another tool which
