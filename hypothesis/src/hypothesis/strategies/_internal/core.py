@@ -2069,7 +2069,10 @@ class CompositeStrategy(SearchStrategy):
         self.kwargs = kwargs
 
     def do_draw(self, data):
-        return self.definition(data.draw, *self.args, **self.kwargs)
+        def draw(strategy: SearchStrategy[Ex], label: object = None) -> Ex:
+            return data.draw(strategy)
+
+        return self.definition(draw, *self.args, **self.kwargs)
 
     def calc_label(self) -> int:
         return combine_labels(
@@ -2081,6 +2084,8 @@ class CompositeStrategy(SearchStrategy):
 class DrawFn(Protocol):
     """This type only exists so that you can write type hints for functions
     decorated with :func:`@composite <hypothesis.strategies.composite>`.
+
+    The optional ``label`` argument is accepted for backwards compatibility.
 
     .. code-block:: python
 

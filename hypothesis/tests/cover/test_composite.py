@@ -194,6 +194,14 @@ def test_drawfn_cannot_be_instantiated():
         st.DrawFn()
 
 
+def test_drawfn_accepts_labels():
+    @st.composite
+    def labelled(draw: st.DrawFn):
+        return draw(st.just(1), label="first"), draw(st.just(2), "second")
+
+    assert minimal(labelled()) == (1, 2)
+
+
 def test_warns_on_strategy_annotation():
     with pytest.warns(HypothesisWarning, match="Return-type annotation") as w:
 
