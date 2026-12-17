@@ -23,7 +23,13 @@ from typing import Literal, NoReturn, NotRequired, TypedDict, cast
 
 from hypothesis import HealthCheck, Phase, Verbosity, settings as Settings
 from hypothesis._settings import local_settings
-from hypothesis.database import ExampleDatabase, choices_from_bytes, choices_to_bytes
+from hypothesis.database import (
+    ExampleDatabase,
+    choices_from_bytes,
+    choices_to_bytes,
+    pareto_key,
+    unshrunk_key,
+)
 from hypothesis.errors import (
     BackendCannotProceed,
     FlakyBackendFailure,
@@ -710,7 +716,7 @@ class ConjectureRunner:
             and self.pareto_front is not None
             and self.pareto_front.add(data.as_result())
         ):
-            self.save_choices(data.choices, sub_key=b"pareto")
+            self.save_choices(data.choices, key=self.pareto_key)
 
         if data.status >= Status.VALID:
             for k, v in data.target_observations.items():
@@ -986,29 +992,28 @@ class ConjectureRunner:
             )
 
     def save_choices(
-        self, choices: Sequence[ChoiceT], sub_key: bytes | None = None
+        self, choices: Sequence[ChoiceT], *, key: bytes | None = None
     ) -> None:
         if self.database is not None:
-            self.database.save(self.sub_key(sub_key), choices_to_bytes(choices))
+            if key is None:
+                assert self.database_key is not None
+                key = self.database_key
+            self.database.save(key, choices_to_bytes(choices))
 
     def downgrade_choices(self, choices: Sequence[ChoiceT]) -> None:
         buffer = choices_to_bytes(choices)
         if self.settings.database is not None and self.database_key is not None:
-            self.settings.database.move(self.database_key, self.secondary_key, buffer)
-
-    def sub_key(self, sub_key: bytes | None) -> bytes:
-        assert self.database_key is not None
-        if sub_key is None:
-            return self.database_key
-        return b".".join((self.database_key, sub_key))
+            self.settings.database.move(self.database_key, self.unshrunk_key, buffer)
 
     @property
-    def secondary_key(self) -> bytes:
-        return self.sub_key(b"secondary")
+    def unshrunk_key(self) -> bytes:
+        assert self.database_key is not None
+        return unshrunk_key(self.database_key)
 
     @property
     def pareto_key(self) -> bytes:
-        return self.sub_key(b"pareto")
+        assert self.database_key is not None
+        return pareto_key(self.database_key)
 
     def debug(self, message: str) -> None:
         if self.settings.verbosity >= Verbosity.debug:
@@ -1067,16 +1072,16 @@ class ConjectureRunner:
         if self.has_existing_test_cases():
             self.debug("Reusing test cases from database")
             # We have to do some careful juggling here. We have two database
-            # corpora: The primary and secondary. The primary corpus is a
+            # corpora: The shrunk and unshrunk. The shrunk corpus is a
             # small set of minimized test cases each of which has at one point
             # demonstrated a distinct bug. We want to retry all of these.
 
-            # We also have a secondary corpus of test cases that have at some
+            # We also have an unshrunk corpus of test cases that have at some
             # point demonstrated interestingness (currently only ones that
             # were previously non-minimal test cases for a bug, but this will
             # likely expand in future). These are a good source of potentially
             # interesting test cases, but there are a lot of them, so we down
-            # sample the secondary corpus to a more manageable size.
+            # sample the unshrunk corpus to a more manageable size.
 
             db = self.settings.database
             db_key = self.database_key
@@ -1086,10 +1091,10 @@ class ConjectureRunner:
             corpus = sorted(db.fetch(db_key), key=shortlex)
             factor = 0.1 if (Phase.generate in self.settings.phases) else 1
             desired_size = max(2, ceil(factor * self.settings.max_examples))
-            primary_corpus_size = len(corpus)
+            shrunk_corpus_size = len(corpus)
 
             if len(corpus) < desired_size:
-                extra_corpus = list(db.fetch(self.secondary_key))
+                extra_corpus = list(db.fetch(self.unshrunk_key))
 
                 shortfall = desired_size - len(corpus)
 
@@ -1100,13 +1105,13 @@ class ConjectureRunner:
                 extra.sort(key=shortlex)
                 corpus.extend(extra)
 
-            # We want a fast path where every primary entry in the database was
+            # We want a fast path where every shrunk entry in the database was
             # interesting.
-            found_interesting_in_primary = False
-            all_interesting_in_primary_were_exact = True
+            found_interesting_in_shrunk = False
+            all_interesting_in_shrunk_were_exact = True
 
             for i, existing in enumerate(corpus):
-                if i >= primary_corpus_size and found_interesting_in_primary:
+                if i >= shrunk_corpus_size and found_interesting_in_shrunk:
                     break
                 choices = choices_from_bytes(existing)
                 if choices is None:
@@ -1116,17 +1121,17 @@ class ConjectureRunner:
                 data = self.cached_test_function(choices, suffix_limit=None)
                 if data.status != Status.INTERESTING:
                     db.delete(db_key, existing)
-                    db.delete(self.secondary_key, existing)
+                    db.delete(self.unshrunk_key, existing)
                 else:
-                    if i < primary_corpus_size:
-                        found_interesting_in_primary = True
+                    if i < shrunk_corpus_size:
+                        found_interesting_in_shrunk = True
                         assert not isinstance(data, _Overrun)
                         if choices_key(choices) != choices_key(data.choices):
-                            all_interesting_in_primary_were_exact = False
+                            all_interesting_in_shrunk_were_exact = False
                     if not self.settings.report_multiple_bugs:
                         break
-            if found_interesting_in_primary:
-                if all_interesting_in_primary_were_exact:
+            if found_interesting_in_shrunk:
+                if all_interesting_in_shrunk_were_exact:
                     self.reused_previously_shrunk_test_case = True
 
             # Because self.database is not None (because self.has_existing_test_cases())
@@ -1566,7 +1571,7 @@ class ConjectureRunner:
         with self._log_phase_statistics("reuse"):
             self.reuse_existing_test_cases()
         # Fast path for development: If the database gave us interesting
-        # test cases from the previously stored primary key, don't try
+        # test cases from the previously stored shrunk key, don't try
         # shrinking it again as it's unlikely to work.
         if self.reused_previously_shrunk_test_case:
             self.exit_with(ExitReason.finished)
@@ -1632,7 +1637,7 @@ class ConjectureRunner:
             if data.status != Status.INTERESTING:
                 self.exit_with(ExitReason.flaky)
 
-        self.clear_secondary_key()
+        self.prune_unshrunk_failures()
 
         while len(self.shrunk_test_cases) < len(self.interesting_test_cases):
             target, result = min(
@@ -1661,9 +1666,9 @@ class ConjectureRunner:
 
             self.shrunk_test_cases.add(target)
 
-    def clear_secondary_key(self) -> None:
+    def prune_unshrunk_failures(self) -> None:
         if self.has_existing_test_cases():
-            # If we have any smaller test cases in the secondary corpus, now is
+            # If we have any smaller test cases in the unshrunk corpus, now is
             # a good time to try them to see if they work as shrinks. They
             # probably won't, but it's worth a shot and gives us a good
             # opportunity to clear out the database.
@@ -1671,26 +1676,26 @@ class ConjectureRunner:
             db = self.settings.database
             assert db is not None
 
-            # It's not worth trying the primary corpus because we already
+            # It's not worth trying the shrunk corpus because we already
             # tried all of those in the initial phase.
-            corpus = sorted(db.fetch(self.secondary_key), key=shortlex)
+            corpus = sorted(db.fetch(self.unshrunk_key), key=shortlex)
             for c in corpus:
                 choices = choices_from_bytes(c)
                 if choices is None:
-                    db.delete(self.secondary_key, c)
+                    db.delete(self.unshrunk_key, c)
                     continue
-                primary = {
+                shrunk = {
                     choices_to_bytes(v.choices)
                     for v in self.interesting_test_cases.values()
                 }
-                if shortlex(c) > max(map(shortlex, primary)):
+                if shortlex(c) > max(map(shortlex, shrunk)):
                     break
 
                 self.cached_test_function(choices)
-                # We unconditionally remove c from the secondary key as it
-                # is either now primary or worse than our primary test case
+                # We unconditionally remove c from the unshrunk key as it
+                # is either now shrunk or worse than our shrunk test case
                 # for this reason for interestingness.
-                db.delete(self.secondary_key, c)
+                db.delete(self.unshrunk_key, c)
 
     def shrink(
         self,

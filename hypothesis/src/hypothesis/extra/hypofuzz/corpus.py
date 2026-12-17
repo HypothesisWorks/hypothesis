@@ -306,7 +306,7 @@ class Corpus:
         previous = self.interesting_examples.get(origin)
         choices = tuple(n.value for n in observation.metadata.choice_nodes)
         self.interesting_examples[origin] = observation
-        # We save interesting examples to the unshrunk/secondary database
+        # We save interesting examples to the unshrunk database
         # so they can appear immediately without waiting for shrinking to
         # finish. (also in case of a fatal hypofuzz error etc).
         self._db.failures(state=FailureState.UNSHRUNK).save(

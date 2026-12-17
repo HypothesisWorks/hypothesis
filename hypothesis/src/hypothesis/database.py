@@ -62,6 +62,24 @@ ListenerEventT: TypeAlias = (
 ListenerT: TypeAlias = Callable[[ListenerEventT], Any]
 
 
+# Each test stores its minimal ("shrunk") failing examples under a key derived
+# from the test function, and related corpora under the keys below.  The byte
+# suffixes are shared between Hypothesis versions and must not change.
+def unshrunk_key(key: bytes) -> bytes:
+    """The key for failing examples of ``key`` which are not known to be minimal."""
+    return key + b".secondary"
+
+
+def pareto_key(key: bytes) -> bytes:
+    """The key for the pareto front of ``key``, as scored by ``target()``."""
+    return key + b".pareto"
+
+
+def covering_key(key: bytes) -> bytes:
+    """The key for the minimal covering examples of ``key``."""
+    return key + b".hypofuzz.corpus"
+
+
 def _usable_dir(path: StrPathT) -> bool:
     """
     Returns True if the desired path can be used as database path because

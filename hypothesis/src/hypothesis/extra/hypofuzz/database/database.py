@@ -31,6 +31,8 @@ from hypothesis.database import (
     ListenerEventT,
     choices_from_bytes,
     choices_to_bytes,
+    covering_key,
+    unshrunk_key,
 )
 from hypothesis.extra.hypofuzz.database.models import (
     FailureState,
@@ -51,7 +53,7 @@ worker_identity_key = b"hypofuzz.worker_identity"
 
 reports_key = b".hypofuzz.reports"
 rolling_observations_key = b".hypofuzz.observations"
-corpus_key = b".hypofuzz.corpus"
+corpus_key = covering_key(b"")
 failures_key = b".hypofuzz.failures"
 fatal_failure_key = b".hypofuzz.fatal_failure"
 
@@ -90,7 +92,7 @@ def _failure_postfix(*, state: FailureState) -> bytes:
     # because the failure choice sequence keys have to line up with hypothesis.
     return {
         FailureState.SHRUNK: b"",
-        FailureState.UNSHRUNK: b".secondary",
+        FailureState.UNSHRUNK: unshrunk_key(b""),
         FailureState.FIXED: b".fixed",
     }[state]
 

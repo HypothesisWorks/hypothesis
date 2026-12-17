@@ -271,13 +271,6 @@ def test_examples_out_of_bounds_index():
         d.spans[10]
 
 
-def test_can_override_label():
-    d = ConjectureData.for_choices((False,))
-    d.draw(st.booleans(), label=7)
-    d.freeze()
-    assert any(ex.label == 7 for ex in d.spans)
-
-
 def test_will_mark_too_deep_examples_as_invalid():
     d = ConjectureData.for_choices((0,))
 

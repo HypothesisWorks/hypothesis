@@ -55,7 +55,7 @@ from hypothesis.control import (
     current_build_context,
     currently_in_test_context,
 )
-from hypothesis.database import choices_from_bytes, choices_to_bytes
+from hypothesis.database import choices_from_bytes, choices_to_bytes, unshrunk_key
 from hypothesis.errors import (
     BackendCannotProceed,
     DeadlineExceeded,
@@ -2451,7 +2451,7 @@ def given(
                 wrapped_test,
                 thread_overlap=thread_overlap,
             )
-            database_key = function_digest(test) + b".secondary"
+            database_key = unshrunk_key(function_digest(test))
             # We track the minimal-so-far test case for each distinct origin, so
             # that we track log-n instead of n test cases for long runs.  In particular
             # it means that we saturate for common errors in long runs instead of
