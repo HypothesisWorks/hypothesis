@@ -1,0 +1,690 @@
+/* The ghostwriter demo, at /demo/ghostwriter/ */
+
+.gw {
+  --gw-border: #d0d7de;
+  --gw-surface: #f6f8fa;
+  --gw-muted: #57606a;
+  --gw-accent: hsl(var(--primary-h), 80%, 46%);
+  --gw-pass: #1a7f37;
+  --gw-fail: #cf222e;
+  --gw-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --gw-code-size: 0.8125rem;
+  --gw-code-leading: 1.55;
+}
+
+.gw__intro {
+  margin-bottom: 1.5rem;
+}
+
+.gw__title {
+  font-size: 2.5rem;
+  font-weight: 600;
+  color: var(--color-primary);
+}
+
+.gw__tagline {
+  font-size: 1.125rem;
+  color: var(--gw-muted);
+  max-width: 44rem;
+}
+
+.gw code {
+  font-family: var(--gw-mono);
+}
+
+.gw__label {
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--gw-muted);
+  padding: 0;
+}
+
+/* the form */
+
+.gw__controls {
+  display: grid;
+  gap: 0.9rem;
+  padding: 1.1rem;
+  border: 1px solid var(--gw-border);
+  border-radius: 10px;
+  background: var(--gw-surface);
+}
+
+.gw__command {
+  display: flex;
+  align-items: stretch;
+  background: white;
+  border: 1px solid var(--gw-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.gw__command:focus-within {
+  border-color: var(--gw-accent);
+  box-shadow: 0 0 0 3px hsl(var(--primary-h), 80%, 46%, 0.18);
+}
+
+.gw__prompt {
+  display: flex;
+  align-items: center;
+  padding: 0 0.2rem 0 0.9rem;
+  font-family: var(--gw-mono);
+  font-size: 0.95rem;
+  color: var(--gw-muted);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.gw__prompt::before {
+  content: "$";
+  margin-right: 0.6ch;
+  opacity: 0.55;
+}
+
+.gw__names {
+  flex: 1;
+  min-width: 6rem;
+  padding: 0.7rem 0.6rem;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-family: var(--gw-mono);
+  font-size: 0.95rem;
+  color: var(--text-color);
+}
+
+.gw__command .gw-button {
+  border-radius: 0;
+  border: none;
+  padding: 0 1.2rem;
+}
+
+.gw__help {
+  margin-top: -0.5rem;
+  font-size: 0.875rem;
+  color: var(--gw-muted);
+}
+
+.gw__presets,
+.gw__locally {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+}
+
+.gw__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.gw-chip {
+  padding: 0.2rem 0.7rem;
+  border: 1px solid var(--gw-border);
+  border-radius: 999px;
+  background: white;
+  font-size: 0.875rem;
+  color: var(--text-color);
+  cursor: pointer;
+}
+
+.gw-chip:hover {
+  border-color: var(--gw-accent);
+  color: var(--gw-accent);
+}
+
+.gw-chip[aria-pressed="true"] {
+  background: var(--gw-accent);
+  border-color: var(--gw-accent);
+  color: white;
+}
+
+.gw__more {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.gw__more > summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.gw__more .gw__help {
+  margin: 0.5rem 0 0.9rem;
+}
+
+.gw__options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.9rem 1.25rem;
+}
+
+.gw-field {
+  display: grid;
+  gap: 0.3rem;
+  border: none;
+  padding: 0;
+  min-width: 0;
+}
+
+/* The gaps between the options show the background, as dividing lines. */
+.gw-segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-self: start;
+  gap: 1px;
+  border: 1px solid var(--gw-border);
+  border-radius: 7px;
+  background: var(--gw-border);
+  overflow: hidden;
+}
+
+.gw-segmented label {
+  position: relative;
+  flex: 1 1 auto;
+  justify-content: center;
+  padding: 0.3rem 0.6rem;
+  background: white;
+  font-size: 0.875rem;
+  text-align: center;
+  cursor: pointer;
+}
+
+.gw-segmented input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.gw-segmented label:hover {
+  background: var(--gw-surface);
+}
+
+.gw-segmented label:has(input:checked) {
+  background: var(--gw-accent);
+  color: white;
+}
+
+.gw-segmented label:has(input:focus-visible) {
+  outline: 2px solid var(--gw-accent);
+  outline-offset: -4px;
+}
+
+.gw-segmented label:has(input:checked:focus-visible) {
+  outline-color: white;
+}
+
+.gw__except {
+  width: 10rem;
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--gw-border);
+  border-radius: 7px;
+  background: white;
+  font-family: var(--gw-mono);
+  font-size: 0.8125rem;
+  line-height: 1.6;
+}
+
+.gw__except:focus-visible {
+  outline: 2px solid var(--gw-accent);
+  outline-offset: -1px;
+}
+
+.gw__locally {
+  padding-top: 0.8rem;
+  border-top: 1px solid var(--gw-border);
+  min-width: 0;
+}
+
+.gw .gw__cli {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  padding: 0;
+  background: none;
+  color: var(--text-color);
+  font-size: 0.8125rem;
+}
+
+/* buttons */
+
+.gw-button {
+  padding: 0.3rem 0.8rem;
+  border: 1px solid var(--gw-border);
+  border-radius: 6px;
+  background: white;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text-color);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.gw-button:hover {
+  background: var(--gw-surface);
+}
+
+.gw-button:focus-visible {
+  outline: 2px solid var(--gw-accent);
+  outline-offset: 2px;
+}
+
+.gw-button--primary {
+  background: var(--gw-accent);
+  border-color: var(--gw-accent);
+  color: white;
+}
+
+.gw-button--primary:hover {
+  background: hsl(var(--primary-h), 80%, 40%);
+}
+
+.gw-button--quiet {
+  font-weight: 400;
+  color: var(--gw-muted);
+}
+
+.gw-button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* panes */
+
+.gw__panes {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.gw-pane[hidden] {
+  display: none;
+}
+
+.gw-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--gw-border);
+  border-radius: 10px;
+  background: white;
+  overflow: hidden;
+}
+
+.gw-pane--results {
+  margin-top: 1rem;
+}
+
+.gw-pane__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.75rem;
+  min-height: 2.75rem;
+  padding: 0.4rem 0.5rem 0.4rem 0.9rem;
+  border-bottom: 1px solid var(--gw-border);
+  background: var(--gw-surface);
+}
+
+.gw-pane__title {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 0.875rem;
+  font-weight: 400;
+  color: var(--gw-muted);
+}
+
+.gw-pane__file {
+  font-family: var(--gw-mono);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-color);
+}
+
+.gw-pane__actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-left: auto;
+}
+
+.gw-pane__note {
+  padding: 0.5rem 0.9rem;
+  border-top: 1px solid var(--gw-border);
+  background: var(--gw-surface);
+  font-size: 0.875rem;
+  color: var(--gw-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.gw-pane__note--error {
+  background: #fff5f5;
+  color: var(--gw-fail);
+  font-family: var(--gw-mono);
+  font-size: 0.8125rem;
+}
+
+/* A code editor is a textarea, laid over a highlighted copy of its text. */
+
+.gw-editor {
+  flex: 1 0 26rem;
+  min-height: 0;
+  overflow: auto;
+  background: white;
+}
+
+.gw-editor:focus-within {
+  box-shadow: inset 0 0 0 2px hsl(var(--primary-h), 80%, 46%, 0.35);
+}
+
+.gw-editor__layers {
+  display: grid;
+  min-width: max-content;
+  min-height: 100%;
+}
+
+.gw-editor__view,
+.gw-editor__input {
+  grid-area: 1 / 1;
+  margin: 0;
+  padding: 0.8rem 0.9rem;
+  border: none;
+  border-radius: 0;
+  background: none;
+  font-family: var(--gw-mono);
+  font-size: var(--gw-code-size);
+  line-height: var(--gw-code-leading);
+  letter-spacing: 0;
+  tab-size: 4;
+  white-space: pre;
+  overflow: visible;
+}
+
+.gw-editor__view code {
+  padding: 0;
+  background: none;
+  font: inherit;
+  color: #24292e;
+}
+
+.gw-editor__input {
+  /* above anything which is positioned in the highlighted copy */
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  resize: none;
+  outline: none;
+  overflow: hidden;
+  color: transparent;
+  caret-color: #24292e;
+}
+
+.gw-editor__input::selection {
+  background: hsl(var(--primary-h), 90%, 60%, 0.3);
+}
+
+/* a placeholder which the ghostwriter left for you to replace */
+.gw-editor .token.nothing {
+  position: relative;
+  border-radius: 3px;
+  background: #fff8c5;
+  box-shadow: 0 0 0 1px #d4a72c;
+}
+
+.gw-tooltip {
+  position: fixed;
+  z-index: 10;
+  max-width: 22rem;
+  padding: 0.5rem 0.7rem;
+  border-radius: 6px;
+  background: #24292e;
+  color: white;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+  pointer-events: none;
+}
+
+.gw-tooltip[hidden] {
+  display: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .gw-editor .token.nothing::after {
+    content: "i";
+    position: absolute;
+    top: -7px;
+    right: -9px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #9a6700;
+    color: white;
+    font: italic 700 9px/12px Georgia, "Times New Roman", serif;
+    text-align: center;
+  }
+}
+
+.gw-editor--stale .gw-editor__view {
+  opacity: 0.45;
+}
+
+/* results */
+
+.gw-terminal {
+  min-height: 8rem;
+  max-height: 30rem;
+  margin: 0;
+  padding: 0.8rem 0.9rem;
+  border: none;
+  border-radius: 0;
+  background: white;
+  overflow: auto;
+  font-family: var(--gw-mono);
+  font-size: var(--gw-code-size);
+  line-height: var(--gw-code-leading);
+  color: #24292e;
+  white-space: pre;
+}
+
+.gw-terminal:focus-visible {
+  outline: 2px solid var(--gw-accent);
+  outline-offset: -2px;
+}
+
+.gw-terminal--stale {
+  color: #8c959f;
+}
+
+.gw-terminal__placeholder {
+  color: #8c959f;
+  font-family: var(--font-family);
+  font-size: 0.875rem;
+}
+
+.gw-terminal__fail {
+  color: var(--gw-fail);
+}
+
+.gw-terminal__pass {
+  color: var(--gw-pass);
+}
+
+.gw-terminal__example {
+  background: #fff8c5;
+  font-weight: 600;
+}
+
+.gw-badge {
+  padding: 0.05rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: white;
+  background: var(--gw-muted);
+}
+
+.gw-badge--pass {
+  background: var(--gw-pass);
+}
+
+.gw-badge--fail {
+  background: var(--gw-fail);
+}
+
+.gw__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.8125rem;
+  color: var(--gw-muted);
+}
+
+.gw__status--busy::before {
+  content: "";
+  width: 0.8rem;
+  height: 0.8rem;
+  border: 2px solid var(--gw-border);
+  border-top-color: var(--gw-accent);
+  border-radius: 50%;
+  animation: gw-spin 0.8s linear infinite;
+}
+
+@keyframes gw-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gw__status--busy::before {
+    animation-duration: 4s;
+  }
+}
+
+.gw__about {
+  max-width: 44rem;
+  margin-top: 2.5rem;
+}
+
+.gw__about h2 {
+  margin-bottom: 0.75rem;
+  color: var(--color-primary);
+}
+
+.gw__about p,
+.gw__about ul {
+  margin-bottom: 1rem;
+}
+
+.gw__about a {
+  color: var(--link-color);
+}
+
+@media (max-width: 900px) {
+  .gw__panes {
+    grid-auto-flow: row;
+  }
+
+  .gw-editor {
+    flex-basis: 20rem;
+  }
+}
+
+/* Touch screens: bigger targets, and text which iOS won't zoom in on. */
+@media (pointer: coarse) {
+  .gw {
+    --gw-code-size: 1rem;
+  }
+
+  .gw__names,
+  .gw__except {
+    font-size: 1rem;
+  }
+
+  .gw-chip,
+  .gw-button,
+  .gw-segmented label {
+    min-height: 2.75rem;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .gw-chip {
+    padding-inline: 0.9rem;
+  }
+
+  .gw__more > summary,
+  .gw__except {
+    min-height: 2.75rem;
+    align-content: center;
+  }
+}
+
+@media (max-width: 600px) {
+  /* Scroll the page, not boxes within the page. */
+  .gw-editor {
+    flex-basis: auto;
+    min-height: 8rem;
+  }
+
+  .gw-terminal {
+    max-height: 70vh;
+  }
+
+  .gw__options {
+    flex-direction: column;
+  }
+
+  .gw-segmented {
+    justify-self: stretch;
+  }
+
+  .gw__except {
+    width: 100%;
+  }
+
+  .gw__title {
+    font-size: 2rem;
+  }
+
+  .gw__command {
+    flex-wrap: wrap;
+  }
+
+  .gw__prompt {
+    width: 100%;
+    padding-top: 0.6rem;
+  }
+
+  .gw__names {
+    padding-left: 0.9rem;
+  }
+
+  .gw__command .gw-button {
+    padding: 0.6rem 1rem;
+  }
+
+  .gw__presets,
+  .gw__locally {
+    flex-direction: column;
+    gap: 0.3rem;
+  }
+
+  .gw__locally .gw-button {
+    align-self: flex-start;
+  }
+
+  .gw .gw__cli {
+    max-width: 100%;
+  }
+}

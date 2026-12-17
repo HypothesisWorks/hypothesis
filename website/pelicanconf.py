@@ -8,6 +8,7 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import re
 from pathlib import Path
 
 SITENAME = AUTHOR = "Hypothesis"
@@ -62,6 +63,18 @@ for _file in sorted(HYPOFUZZ_DEMO.rglob("*")):
         _static_path = f"../../hypothesis/frontend/dist-browser/{_name}"
         STATIC_PATHS.append(_static_path)
         EXTRA_PATH_METADATA[_static_path] = {"path": f"demo/hypofuzz/app/{_name}"}
+
+# The page at /demo/ghostwriter/ runs Hypothesis under Pyodide too, using the
+# wheel which was built for the HypoFuzz demo, or else the latest release.
+PYODIDE_VERSION = re.search(
+    r"^VITE_PYODIDE_VERSION=(.+)$",
+    (HYPOFUZZ_DEMO.parent / ".env.browser").read_text(encoding="utf-8"),
+    flags=re.MULTILINE,
+).group(1)
+HYPOTHESIS_WHEEL = next(
+    (f"/demo/hypofuzz/app/{f.name}" for f in HYPOFUZZ_DEMO.glob("hypothesis-*.whl")),
+    "hypothesis",
+)
 
 PROFILE_IMAGE_URL = "/dragonfly-rainbow.svg"
 
