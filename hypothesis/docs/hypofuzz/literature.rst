@@ -42,7 +42,7 @@ a great resource for anyone involved in software testing.
 Fuzz / Fuzz Revisited / Fuzz 2020
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-`Bart Miller's pioneering work on fuzzing <http://pages.cs.wisc.edu/-bart/fuzz/>`__
+`Bart Miller's pioneering work on fuzzing <https://pages.cs.wisc.edu/~bart/fuzz/>`__
 defined the field, and proved that unguided random fuzzing works scarily well.
 From 1990 :cite:`Fuzz1990` to 1995 :cite:`FuzzRevisited`, and again in 2020 :cite:`Fuzz2020`,
 the persistence of bugs which can be caught by such simple tools seems timeless.

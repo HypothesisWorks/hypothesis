@@ -75,7 +75,7 @@ Add support for pytest fixtures. This includes support for all fixture scopes, i
 
 Substantial improvements to the dashboard UI and coverage tracking. Most notably:
 
--  The dashboard now includes `Hypothesis observability <https://hypothesis.readthedocs.io/en/latest/reference/internals.html#observability>`__, showing details about what inputs passed or failed an ``assume`` statement, custom ``event`` occurrences, and more.
+-  The dashboard now includes `Hypothesis observability <https://hypothesis.readthedocs.io/en/latest/reference/integrations.html#observability>`__, showing details about what inputs passed or failed an ``assume`` statement, custom ``event`` occurrences, and more.
 -  HypoFuzz now separately tracks coverage of "Behaviors" (branches, ``event``, etc) and "Fingerprints" (unique sets of behaviors).
 
 25.05.01
@@ -226,17 +226,17 @@ Requires `Hypothesis 6.121 <https://hypothesis.readthedocs.io/en/latest/changes.
 24.09.1
 -------
 
-Fixed compatibility with Pytest 8.1 (`#35 <https://github.com/Zac-HD/hypofuzz/issues/35>`__). Requires `Hypothesis 6.103 <https://hypothesis.readthedocs.io/en/latest/changes.html#v6-103-0>`__ or newer, for compatibility with the new and improved shrinker.
+Fixed compatibility with Pytest 8.1 (`#35 <https://github.com/HypothesisWorks/hypofuzz/issues/35>`__). Requires `Hypothesis 6.103 <https://hypothesis.readthedocs.io/en/latest/changes.html#v6-103-0>`__ or newer, for compatibility with the new and improved shrinker.
 
 24.02.3
 -------
 
-Fixed compatibility with Pytest 8.0 (`#32 <https://github.com/Zac-HD/hypofuzz/issues/32>`__).
+Fixed compatibility with Pytest 8.0 (`#32 <https://github.com/HypothesisWorks/hypofuzz/issues/32>`__).
 
 24.02.2
 -------
 
-Fixed a dashboard bug (`#31 <https://github.com/Zac-HD/hypofuzz/issues/31>`__).
+Fixed a dashboard bug (`#31 <https://github.com/HypothesisWorks/hypofuzz/issues/31>`__).
 
 24.02.1
 -------
