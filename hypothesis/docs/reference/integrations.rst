@@ -40,11 +40,11 @@ Ghostwriter inspects the function name, argument names and types, and docstrings
 It can be used on buggy or incomplete code, runs in a few seconds, and produces
 a single semantically-meaningful test per function or group of functions.
 Rather than detecting regressions, these tests check semantic properties such as
-`encode/decode or save/load round-trips <https://zhd.dev/ghostwriter/?q=gzip.compress>`__,
+`encode/decode or save/load round-trips <https://hypothesis.works/demo/ghostwriter/?q=gzip.compress>`__,
 for `commutative, associative, and distributive operations
-<https://zhd.dev/ghostwriter/?q=operator.mul>`__,
-`equivalence between methods <https://zhd.dev/ghostwriter/?q=operator.add+numpy.add>`__,
-`array shapes <https://zhd.dev/ghostwriter/?q=numpy.matmul>`__,
+<https://hypothesis.works/demo/ghostwriter/?q=operator.mul>`__,
+`equivalence between methods <https://hypothesis.works/demo/ghostwriter/?q=operator.add+numpy.add>`__,
+`array shapes <https://hypothesis.works/demo/ghostwriter/?q=numpy.matmul>`__,
 and idempotence.  Where no property is detected, we simply check for
 'no error on valid input' and allow the user to supply their own invariants.
 

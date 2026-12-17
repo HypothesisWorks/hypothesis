@@ -1,0 +1,7 @@
+{# How a page starts Python, as attributes for ghostwriter-worker.js. Using
+   the same urls on every page means that they share the browser's cache with
+   each other, and with the HypoFuzz demo. See pelicanconf.py for the values. #}
+data-pyodide-url="https://cdn.jsdelivr.net/pyodide/v{{ PYODIDE_VERSION }}/full/"
+data-wheel="{{ HYPOTHESIS_WHEEL }}"
+data-worker-url="{{ SITEURL }}/theme/ghostwriter-worker.js"
+data-driver-url="{{ SITEURL }}/theme/ghostwriter.py"

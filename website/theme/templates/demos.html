@@ -1,0 +1,12 @@
+{% extends "page.html" %}
+
+{# Anyone reading the list of demos is likely to open one, so start fetching
+   what they all need: see demos-preload.js. #}
+{% block head %}
+<script
+  type="module"
+  id="demos-preload"
+  src="{{ SITEURL }}/theme/demos-preload.js"
+  {% include "pyodide-attrs.html" %}
+></script>
+{% endblock head %}
