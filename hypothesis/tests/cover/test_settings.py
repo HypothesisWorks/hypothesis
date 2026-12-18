@@ -523,9 +523,12 @@ def test_deprecated_settings_not_in_settings_all_list():
 
 
 @skipif_emscripten
-def test_check_defaults_to_derandomize_when_running_on_ci():
+@pytest.mark.parametrize("ci_var", ["CI", "HYPOTHESIS_CI"])
+def test_check_defaults_to_derandomize_when_running_on_ci(ci_var):
     env = dict(os.environ)
-    env["CI"] = "true"
+    for key in _CI_VARS:
+        env.pop(key, None)
+    env[ci_var] = "true"
 
     assert (
         subprocess.check_output(

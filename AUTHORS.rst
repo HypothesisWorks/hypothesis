@@ -32,6 +32,7 @@ their individual contributions.
 * `Arjun Aravind <https://github.com/Arjun-Aravind>`_
 * `Asım Mirza Çiftler <https://github.com/Asimmirzac>`_
 * `Ben Anhalt <https://github.com/benanhalt>`_
+* `Ben McCann <https://github.com/benmccann>`_
 * `Ben Peterson <https://github.com/killthrush>`_ (killthrush@hotmail.com)
 * `Benjamin Lee <https://github.com/Benjamin-Lee>`_ (benjamindlee@me.com)
 * `Benjamin Palmer <https://github.com/benjpalmer>`_

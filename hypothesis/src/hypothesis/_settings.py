@@ -397,6 +397,9 @@ _CI_VARS = {
     "CI": None,  # various, including GitHub Actions, Travis CI, and AppVeyor
     # see https://github.com/tox-dev/tox/issues/3442
     "__TOX_ENVIRONMENT_VARIABLE_ORIGINAL_CI": None,
+    # Hypothesis-specific, for build systems such as Nixpkgs that want the ci
+    # profile without setting CI, which also changes the behavior of other tools.
+    "HYPOTHESIS_CI": None,
     "TF_BUILD": "true",  # Azure Pipelines
     "bamboo.buildKey": None,  # Bamboo
     "BUILDKITE": "true",  # Buildkite
@@ -629,6 +632,8 @@ class settings(metaclass=settingsMeta):
     By default, the ``default`` profile is active. If the ``CI`` environment
     variable is set to any value, the ``ci`` profile is active by default. Hypothesis
     also automatically detects various vendor-specific CI environment variables.
+    To activate the ``ci`` profile without setting ``CI``, which other tools also
+    read, set the ``HYPOTHESIS_CI`` environment variable to any value.
 
     The attributes of the currently active settings profile can be retrieved with
     ``settings()`` (so ``settings().max_examples`` is the currently active default
