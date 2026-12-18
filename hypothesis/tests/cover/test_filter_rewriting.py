@@ -1049,3 +1049,89 @@ def test_float_filter_rewriting_treats_zeros_as_equal():
     find_any(st.floats().filter(lambda x: x <= -0.0), is_positive_zero)
     assert_all_examples(st.floats().filter(lambda x: x > -0.0), lambda x: x != 0)
     assert_all_examples(st.floats().filter(lambda x: x < 0.0), lambda x: x != 0)
+
+
+@pytest.mark.parametrize(
+    "predicate, min_value, max_value",
+    [
+        # Bounds that round down to float
+        (partial(operator.le, decimal.Decimal("0.3")), next_up(0.3), math.inf),
+        (partial(operator.lt, decimal.Decimal("0.3")), next_up(0.3), math.inf),
+        (partial(operator.ge, decimal.Decimal("0.3")), -math.inf, 0.3),
+        (partial(operator.gt, decimal.Decimal("0.3")), -math.inf, 0.3),
+        (partial(operator.le, Fraction(1, 3)), next_up(1 / 3), math.inf),
+        (partial(operator.ge, Fraction(1, 3)), -math.inf, 1 / 3),
+        (partial(operator.le, 2**53 + 1), float(2**53 + 2), math.inf),
+        (partial(operator.ge, 2**53 + 1), -math.inf, float(2**53)),
+        # Bounds that round up to float
+        (partial(operator.le, decimal.Decimal("0.1")), 0.1, math.inf),
+        (partial(operator.lt, decimal.Decimal("0.1")), 0.1, math.inf),
+        (partial(operator.ge, decimal.Decimal("0.1")), -math.inf, next_down(0.1)),
+        (partial(operator.gt, decimal.Decimal("0.1")), -math.inf, next_down(0.1)),
+        (partial(operator.le, 2**53 + 3), float(2**53 + 4), math.inf),
+        (partial(operator.ge, 2**53 + 3), -math.inf, float(2**53 + 2)),
+        # Subnormal-underflowing bounds
+        (partial(operator.le, Fraction(1, 10**400)), next_up(0.0), math.inf),
+        (partial(operator.ge, Fraction(1, 10**400)), -math.inf, 0.0),
+        (partial(operator.le, Fraction(-1, 10**400)), -0.0, math.inf),
+        (partial(operator.ge, Fraction(-1, 10**400)), -math.inf, next_down(-0.0)),
+        # Bounds larger than sys.float_info.max
+        (partial(operator.le, 10**400), math.inf, math.inf),
+        (partial(operator.lt, 10**400), math.inf, math.inf),
+        (partial(operator.ge, 10**400), -math.inf, float_info.max),
+        (partial(operator.gt, 10**400), -math.inf, float_info.max),
+        (partial(operator.le, -(10**400)), -float_info.max, math.inf),
+        (partial(operator.ge, -(10**400)), -math.inf, -math.inf),
+        # Infinite bounds still exclude NaN
+        (partial(operator.le, -math.inf), -math.inf, math.inf),
+        (partial(operator.ge, math.inf), -math.inf, math.inf),
+        (lambda x: x >= -1e309, -math.inf, math.inf),
+        (lambda x: x <= 1e309, -math.inf, math.inf),
+    ],
+    ids=get_pretty_function_description,
+)
+def test_float_filter_rewriting_non_float_and_infinite_bounds(
+    predicate, min_value, max_value
+):
+    s = unwrap_strategies(st.floats().filter(predicate))
+    assert isinstance(s, FloatStrategy)
+    assert s.min_value == min_value
+    assert s.max_value == max_value
+    assert not s.allow_nan
+    assert predicate(min_value)
+    assert predicate(max_value)
+    if math.isfinite(min_value) or min_value == math.inf:
+        prev = next_down(-0.0 if min_value == 0 else min_value)
+        if not math.isnan(prev):
+            assert not predicate(prev)
+    if math.isfinite(max_value) or max_value == -math.inf:
+        nxt = next_up(0.0 if max_value == 0 else max_value)
+        if not math.isnan(nxt):
+            assert not predicate(nxt)
+    assert_all_examples(s, predicate)
+
+
+def test_int_filter_rewriting_large_bounds_do_not_overflow():
+    big = 10**400
+    s_min = unwrap_strategies(st.integers().filter(partial(operator.le, big)))
+    assert isinstance(s_min, IntegersStrategy)
+    assert (s_min.start, s_min.end) == (big, None)
+
+    s_max = unwrap_strategies(st.integers().filter(partial(operator.ge, -big)))
+    assert isinstance(s_max, IntegersStrategy)
+    assert (s_max.start, s_max.end) == (None, -big)
+
+    s_inf = unwrap_strategies(st.integers().filter(lambda x: x >= -1e309))
+    assert isinstance(s_inf, IntegersStrategy)
+    assert (s_inf.start, s_inf.end) == (None, None)
+
+
+def test_float_filter_rewriting_strict_infinite_bounds_are_empty():
+    assert st.floats().filter(partial(operator.lt, math.inf)).is_empty
+    assert st.floats().filter(partial(operator.gt, -math.inf)).is_empty
+    assert (
+        st.floats().filter(partial(operator.lt, decimal.Decimal("Infinity"))).is_empty
+    )
+    assert (
+        st.floats().filter(partial(operator.gt, decimal.Decimal("-Infinity"))).is_empty
+    )

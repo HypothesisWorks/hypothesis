@@ -264,11 +264,7 @@ class FloatStrategy(SearchStrategy[float]):
 
         if not sign_aware_lte(min_bound, max_bound):
             return nothing()
-        if (
-            min_bound > self.min_value
-            or self.max_value > max_bound
-            or (self.allow_nan and (-math.inf < min_bound or max_bound < math.inf))
-        ):
+        if min_bound > self.min_value or self.max_value > max_bound or self.allow_nan:
             self = type(self)(
                 min_value=min_bound,
                 max_value=max_bound,

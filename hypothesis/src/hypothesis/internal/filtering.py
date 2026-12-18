@@ -134,9 +134,7 @@ def comp_to_constraints(x: ast.AST, op: ast.AST, y: ast.AST, *, argname: str) ->
 def merge_preds(*con_predicates: ConstructivePredicate) -> ConstructivePredicate:
     # This function is just kinda messy.  Unfortunately the neatest way
     # to do this is just to roll out each case and handle them in turn.
-    base = {
-        "min_value": -math.inf,
-        "max_value": math.inf,
+    base: dict[str, Any] = {
         "exclude_min": False,
         "exclude_max": False,
     }
@@ -147,13 +145,13 @@ def merge_preds(*con_predicates: ConstructivePredicate) -> ConstructivePredicate
         ), "Can't merge two partially-constructive preds"
         predicate = p or predicate
         if "min_value" in kw:
-            if kw["min_value"] > base["min_value"]:
+            if "min_value" not in base or kw["min_value"] > base["min_value"]:
                 base["exclude_min"] = kw.get("exclude_min", False)
                 base["min_value"] = kw["min_value"]
             elif kw["min_value"] == base["min_value"]:
                 base["exclude_min"] |= kw.get("exclude_min", False)
         if "max_value" in kw:
-            if kw["max_value"] < base["max_value"]:
+            if "max_value" not in base or kw["max_value"] < base["max_value"]:
                 base["exclude_max"] = kw.get("exclude_max", False)
                 base["max_value"] = kw["max_value"]
             elif kw["max_value"] == base["max_value"]:
@@ -166,12 +164,8 @@ def merge_preds(*con_predicates: ConstructivePredicate) -> ConstructivePredicate
 
     if not base["exclude_min"]:
         del base["exclude_min"]
-        if base["min_value"] == -math.inf:
-            del base["min_value"]
     if not base["exclude_max"]:
         del base["exclude_max"]
-        if base["max_value"] == math.inf:
-            del base["max_value"]
     return ConstructivePredicate(base, predicate)
 
 
@@ -248,9 +242,9 @@ def get_numeric_predicate_bounds(predicate: Predicate) -> ConstructivePredicate:
             assert func not in (min_len, max_len)  # sanity-check; these are private
 
         if (
-            (isinstance(arg, Decimal) and Decimal.is_snan(arg))
-            or not isinstance(arg, (int, float, Fraction, Decimal))
-            or math.isnan(arg)
+            not isinstance(arg, (int, float, Fraction, Decimal))
+            or (isinstance(arg, float) and math.isnan(arg))
+            or (isinstance(arg, Decimal) and arg.is_nan())
         ):
             return unchanged
         options = {
@@ -307,7 +301,7 @@ def get_integer_predicate_bounds(predicate: Predicate) -> ConstructivePredicate:
     if "min_value" in constraints:
         if constraints["min_value"] == -math.inf:
             del constraints["min_value"]
-        elif math.isinf(constraints["min_value"]):
+        elif constraints["min_value"] == math.inf:
             return ConstructivePredicate({"min_value": 1, "max_value": -1}, None)
         elif constraints["min_value"] != int(constraints["min_value"]):
             constraints["min_value"] = ceil(constraints["min_value"])
@@ -317,7 +311,7 @@ def get_integer_predicate_bounds(predicate: Predicate) -> ConstructivePredicate:
     if "max_value" in constraints:
         if constraints["max_value"] == math.inf:
             del constraints["max_value"]
-        elif math.isinf(constraints["max_value"]):
+        elif constraints["max_value"] == -math.inf:
             return ConstructivePredicate({"min_value": 1, "max_value": -1}, None)
         elif constraints["max_value"] != int(constraints["max_value"]):
             constraints["max_value"] = floor(constraints["max_value"])
@@ -329,34 +323,41 @@ def get_integer_predicate_bounds(predicate: Predicate) -> ConstructivePredicate:
     return ConstructivePredicate(constraints, new_predicate)
 
 
+def _to_float(value: int | float | Fraction | Decimal) -> float:
+    try:
+        return float(value)
+    except OverflowError:
+        return math.inf if value > 0 else -math.inf
+
+
 def get_float_predicate_bounds(predicate: Predicate) -> ConstructivePredicate:
     constraints, new_predicate = get_numeric_predicate_bounds(predicate)
 
     if "min_value" in constraints:
         min_value = constraints["min_value"]
-        constraints["min_value"] = float(constraints["min_value"])
-        if min_value < constraints["min_value"] or (
-            min_value == constraints["min_value"]
-            and constraints.get("exclude_min", False)
+        bound = _to_float(min_value)
+        if min_value > bound or (
+            min_value == bound and constraints.get("exclude_min", False)
         ):
-            constraints["min_value"] = next_up(
-                abs(constraints["min_value"])
-                if constraints["min_value"] == 0
-                else constraints["min_value"]
-            )
+            if bound == math.inf:
+                return ConstructivePredicate(
+                    {"min_value": 1.0, "max_value": -1.0}, None
+                )
+            bound = next_up(abs(bound) if bound == 0 else bound)
+        constraints["min_value"] = bound
 
     if "max_value" in constraints:
         max_value = constraints["max_value"]
-        constraints["max_value"] = float(constraints["max_value"])
-        if max_value > constraints["max_value"] or (
-            max_value == constraints["max_value"]
-            and constraints.get("exclude_max", False)
+        bound = _to_float(max_value)
+        if max_value < bound or (
+            max_value == bound and constraints.get("exclude_max", False)
         ):
-            constraints["max_value"] = next_down(
-                -abs(constraints["max_value"])
-                if constraints["max_value"] == 0
-                else constraints["max_value"]
-            )
+            if bound == -math.inf:
+                return ConstructivePredicate(
+                    {"min_value": 1.0, "max_value": -1.0}, None
+                )
+            bound = next_down(-abs(bound) if bound == 0 else bound)
+        constraints["max_value"] = bound
 
     # Comparisons treat the two zeros as equal, but our bounds are sign-aware,
     # so an inclusive bound of zero has to include both.
