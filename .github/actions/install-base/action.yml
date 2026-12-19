@@ -26,7 +26,28 @@ runs:
     run: |
       rustup target add i686-pc-windows-msvc
       echo "CARGO_BUILD_TARGET=i686-pc-windows-msvc" >> "$GITHUB_ENV"
-  - name: Restore cache
+  # Pull requests only restore: each PR entry is ~0.8 GB per task and only that PR
+  # can read it, so saving them pushes the master entries out of the 10 GB quota.
+  - name: Restore cache (pull requests)
+    if: ${{ github.event_name == 'pull_request' }}
+    uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    with:
+      path: |
+        .tox/
+        vendor/bundle
+        ~/.cache
+        ~/.local
+        ~/appdata/local/pip/cache
+        ~/Library/Caches/pip
+        ~/wheelhouse
+        hypothesis/rust/target
+      key: deps-${{ runner.os }}-${{ hashFiles('requirements/*.txt') }}-${{ inputs.python-version }}-${{ inputs.python-architecture }}-${{ inputs.task }}
+      restore-keys: |
+        deps-${{ runner.os }}-${{ hashFiles('requirements/*.txt') }}-${{ inputs.python-version }}-${{ inputs.python-architecture }}
+        deps-${{ runner.os }}-${{ hashFiles('requirements/*.txt') }}
+        deps-${{ runner.os }}
+  - name: Restore and save cache
+    if: ${{ github.event_name != 'pull_request' }}
     uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
     with:
       path: |
