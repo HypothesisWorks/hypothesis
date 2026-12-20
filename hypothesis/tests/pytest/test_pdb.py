@@ -61,7 +61,7 @@ def test_pdb_postmortem_lands_in_test_body_for_multiple_failures(pytester):
             assert "test_multi.py" in line
     assert "\n> " in output
     pdb_current_idx = output.rfind("\n> ")
-    pdb_snippet = output[pdb_current_idx : pdb_current_idx + 200]
+    pdb_snippet = "\n".join(output[pdb_current_idx:].lstrip("\n").splitlines()[:2])
     assert "@given" not in pdb_snippet, pdb_snippet
     assert (
         'raise ValueError("big")' in pdb_snippet
