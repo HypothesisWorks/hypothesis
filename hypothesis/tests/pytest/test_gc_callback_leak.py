@@ -12,6 +12,8 @@ import gc
 
 import pytest
 
+from hypothesis.internal.compat import PYPY
+
 pytest_plugins = "pytester"
 
 TESTSUITE = """
@@ -36,7 +38,9 @@ def test_b(x):
 """
 
 
-@pytest.mark.skipif(not hasattr(gc, "callbacks"), reason="CPython gc.callbacks only")
+@pytest.mark.skipif(
+    PYPY or not hasattr(gc, "callbacks"), reason="CPython gc.callbacks only"
+)
 @pytest.mark.parametrize("plugin_disabled", [False, True])
 def test_gc_callback_does_not_leak_parametrized_objects(pytester, plugin_disabled):
     # See https://github.com/HypothesisWorks/hypothesis/issues/5053
