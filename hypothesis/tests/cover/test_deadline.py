@@ -174,3 +174,19 @@ def test_should_not_fail_deadline_due_to_gc():
         test()
     finally:
         gc.callbacks.remove(delay)
+
+
+@pytest.mark.skipif(
+    PYPY or not hasattr(gc, "callbacks"), reason="CPython specific gc callback"
+)
+def test_remove_gc_callback():
+    from hypothesis.internal.conjecture.junkdrawer import _remove_gc_callback
+
+    def dummy(phase, info):
+        pass
+
+    gc.callbacks.append(dummy)
+    _remove_gc_callback(dummy)
+    assert dummy not in gc.callbacks
+    # Calling again when already removed is a no-op.
+    _remove_gc_callback(dummy)
