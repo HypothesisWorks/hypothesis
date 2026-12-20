@@ -11,7 +11,6 @@
 import subprocess
 import sys
 
-
 from tests.common.utils import skipif_emscripten
 
 pytest_plugins = "pytester"
@@ -45,6 +44,7 @@ def test_pdb_postmortem_lands_in_test_body_for_multiple_failures(pytester):
         ],
         input="w\nq\n",
         text=True,
+        encoding="utf-8",
         capture_output=True,
         timeout=60,
         check=False,
