@@ -349,7 +349,7 @@ else:
         if report.when != "teardown":
             return
 
-        terminalreporter = item.config.pluginmanager.getplugin("terminalreporter")
+        terminalreporter = item.config.pluginmanager.get_plugin("terminalreporter")
 
         if hasattr(item, "hypothesis_statistics"):
             stats = item.hypothesis_statistics
@@ -371,7 +371,7 @@ else:
                 report.__dict__[STATS_KEY] = stats
 
             # If there's an HTML report, include our summary stats for each test
-            pytest_html = item.config.pluginmanager.getplugin("html")
+            pytest_html = item.config.pluginmanager.get_plugin("html")
             if pytest_html is not None:  # pragma: no cover
                 report.extra = [
                     *getattr(report, "extra", []),
