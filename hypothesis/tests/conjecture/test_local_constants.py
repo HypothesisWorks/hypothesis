@@ -10,6 +10,8 @@
 
 import math
 import sys
+import time
+from random import Random
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +20,7 @@ from hypothesis import given, settings, strategies as st
 from hypothesis.configuration import StorageDirectory
 from hypothesis.internal.conjecture import providers
 from hypothesis.internal.conjecture.choice import choice_equal
+from hypothesis.internal.conjecture.data import ConjectureData
 from hypothesis.internal.conjecture.providers import CONSTANTS_CACHE
 from hypothesis.internal.constants_ast import Constants
 
@@ -106,3 +109,26 @@ def test_unhashable_sys_modules_entry(monkeypatch):
     monkeypatch.setitem(sys.modules, "_unhashable_test_mod", SimpleNamespace())
 
     providers._get_local_constants()
+
+
+def test_scanning_new_modules_does_not_count_as_draw_time(monkeypatch):
+    # Pretend that exactly one module was imported since the last scan, and
+    # that looking at it is slow.
+    scanned = []
+
+    def slow_is_local_module_file(path):
+        scanned.append(path)
+        time.sleep(1)
+        return False
+
+    unseen = next(m for m in sys.modules.values() if getattr(m, "__file__", None))
+    seen = {id(m) for m in sys.modules.values()} - {id(unseen)}
+    monkeypatch.setattr(providers, "_seen_modules", seen)
+    monkeypatch.setattr(providers, "_sys_modules_len", None)
+    monkeypatch.setattr(providers, "is_local_module_file", slow_is_local_module_file)
+
+    data = ConjectureData(random=Random(0))
+    while not scanned:
+        data.draw(st.integers(), observe_as=f"generate:{len(data.draw_times)}")
+    assert unseen.__file__ in scanned
+    assert sum(data.draw_times.values()) < 0.5

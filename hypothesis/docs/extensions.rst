@@ -251,9 +251,9 @@ hypothesis-urandom
     ``/dev/urandom`` is not available on Windows, so we emit a warning and fall back to the
     hypothesis backend there.
 hypofuzz
-    Generates inputs using coverage-guided fuzzing. See `HypoFuzz <https://hypofuzz.com/>`_ for details.
+    Generates inputs using coverage-guided fuzzing. See :doc:`HypoFuzz </hypofuzz/index>` for details.
 
-    Requires ``pip install hypofuzz``.
+    Requires ``pip install "hypothesis[fuzz]"``.
 crosshair
     Generates inputs using SMT solvers like z3, which is particularly effective at satisfying
     difficult checks in your code, like ``if`` or ``==`` statements.

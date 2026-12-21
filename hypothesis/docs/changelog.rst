@@ -18,6 +18,505 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.177.1:
+
+--------------------
+6.177.1 - 2026-12-17
+--------------------
+
+This patch renames some internals for clarity (:issue:`4166`). There is no user-visible change.
+
+.. _v6.177.0:
+
+--------------------
+6.177.0 - 2026-12-16
+--------------------
+
+This release fixes another batch of bugs.
+
+Using ``--hypothesis-seed`` on a test with
+|settings.derandomize| now emits a warning, because the seed has no effect
+on such tests.
+
+Strategies which could generate values they should not have:
+
+- :func:`~hypothesis.strategies.decimals` with ``allow_infinity=True`` and only
+  one of ``min_value`` or ``max_value`` generated the infinity beyond that bound.
+- :func:`~hypothesis.strategies.complex_numbers` with a tiny ``min_magnitude``
+  and ``width=32`` or ``width=64`` could generate zero.  A ``max_magnitude``
+  too large for the ``width`` is no longer an error when drawing.
+- :func:`~hypothesis.strategies.from_regex` padded matches of patterns like
+  ``a$`` with a newline, even if that was excluded by the ``alphabet``.
+- :func:`~hypothesis.strategies.slices` could generate an empty slice with
+  different start and stop, and never generated slices like ``x[2:]``
+  or ``x[:2:-1]``.
+- :func:`~hypothesis.strategies.randoms` ignored the ``weights`` and
+  ``cum_weights`` arguments to ``choices()`` and the ``counts`` argument to
+  ``sample()``, and several methods could return a value which the real method
+  never would - for example, ``gauss(mu, 0)`` now always returns ``mu``.
+- :func:`~hypothesis.strategies.from_regex` could generate characters which
+  match a case-insensitive negated character class, such as the Kelvin sign
+  ``K`` for ``(?i)[^a-z]``.  Thanks to waw666waw666 for this fix!
+- ``.filter(pattern.match)`` on :func:`~hypothesis.strategies.text` or
+  :func:`~hypothesis.strategies.binary` allowed non-matching strings for
+  multiline patterns, and raised an error for some valid patterns.
+  Thanks to Angel Rodriguez for this fix!
+- ``.filter(str.split)`` allowed whitespace-only strings, and
+  ``.filter(str.isascii)`` excluded the empty string, with the same for bytes.
+- Filtering :func:`~hypothesis.strategies.floats` by a comparison to zero
+  could mishandle ``-0.0``.
+- :func:`~hypothesis.extra.numpy.arrays` ignored a dictionary of ``elements``
+  arguments for ``datetime64`` and ``timedelta64`` dtypes without a unit.
+- :func:`~hypothesis.extra.pandas.data_frames` with ``rows=`` and anything
+  other than a range index changed the dtype of integer and boolean columns.
+
+And other fixes:
+
+- :class:`~hypothesis.database.BackgroundWriteDatabase` hung forever after
+  the wrapped database raised an error.  The error is now raised from the next
+  operation on the database.
+- A truncated database entry could be replayed as a different test case,
+  rather than being discarded.
+- :class:`~hypothesis.extra.redis.RedisExampleDatabase` never called its
+  change listeners.
+- :ref:`Observability <observability>` reported a failing |@example| with the
+  status ``"gave_up"``, and without a traceback.
+- The ``hypothesis codemod`` for positional arguments used the wrong keywords
+  for :func:`~hypothesis.strategies.recursive` and
+  :func:`~hypothesis.strategies.characters`.
+- HypoFuzz never stopped shrinking at its timeout.
+- Scanning modules which were imported during a test for constants no longer
+  counts towards the generation time of the next test, where it could fail
+  :obj:`HealthCheck.too_slow <hypothesis.HealthCheck.too_slow>` (:issue:`5051`).
+
+.. _v6.176.1:
+
+--------------------
+6.176.1 - 2026-12-16
+--------------------
+
+:doc:`HypoFuzz </hypofuzz/index>` now chooses which test to fuzz next by
+estimating how quickly each test is discovering new behaviors, and how much it
+would cost to switch to it. This spends less time setting up and tearing down
+fixtures, and more on the tests where there is most left to find.
+
+.. _v6.176.0:
+
+--------------------
+6.176.0 - 2026-12-16
+--------------------
+
+The |Phase.explain| phase now reports the first line which was always and
+only run by failing test cases, and the first in your code if that's a
+different line, rather than up to five such lines in no particular order.
+With |Verbosity.verbose|, it reports them all in the order they ran. It also
+makes half as many attempts to vary each argument before reporting that it
+could be any other generated value.
+
+Collecting coverage for :ref:`observability <observability>`, and shrinking a
+failing test with the |Phase.explain| phase enabled, are faster on Python 3.12
+and later, and both now work on PyPy 3.12.
+
+:doc:`HypoFuzz </hypofuzz/index>` now collects branch coverage with much less
+overhead on Python 3.14 and later, especially for tests which spend their time
+in loops. If it cannot collect coverage at all, it now raises an error rather
+than fuzzing without it. When it finds a failing test, it now shrinks each
+distinct failure, and the dashboard shows which lines were always and only run
+by failing test cases.
+
+.. _v6.175.0:
+
+--------------------
+6.175.0 - 2026-12-15
+--------------------
+
+This release fixes several bugs:
+
+- :func:`~hypothesis.strategies.lists` of tuples with a ``unique_by`` lambda
+  such as ``lambda t: t[0] ** 2`` could raise an error.
+- |settings.deadline| was not enforced for the rules and invariants of
+  :ref:`stateful tests <stateful>`.
+- :func:`~hypothesis.strategies.floats` with only one of ``min_value`` or
+  ``max_value`` generated infinite or enormous values far too often.
+- :func:`~hypothesis.strategies.floats` with ``allow_subnormal=False`` and
+  bounds permitting only zero could generate subnormal floats, or hang.
+- :func:`~hypothesis.extra.numpy.arrays` did not notice on NumPy 2 that float
+  or complex elements could not be exactly represented in the array dtype,
+  so that ``unique=True`` arrays could contain duplicates.  This is an
+  error again, as on NumPy 1; for example pass ``width=32`` to
+  :func:`~hypothesis.strategies.floats` for a ``float32`` array.
+- :func:`~hypothesis.strategies.randoms` could return a result from an earlier
+  call with different arguments, after re-seeding or restoring the state.
+
+It also fixes some internal bugs which made targeted property-based testing
+and shrinking slightly less effective.
+
+.. _v6.174.1:
+
+--------------------
+6.174.1 - 2026-12-15
+--------------------
+
+This patch improves shrinking of strings and bytestrings. The shrinker can now
+treat each character or byte much like any other choice, so we can for example
+delete from the middle of a string, move a value from one byte to its neighbour,
+or lower a character together with an integer.
+
+.. _v6.174.0:
+
+--------------------
+6.174.0 - 2026-12-15
+--------------------
+
+This release stabilizes :ref:`observability <observability>`, which is no
+longer experimental.
+
+When observability is enabled, Hypothesis records data about each test case -
+including a timing breakdown, coverage information, a representation of the
+arguments, and the outcome - and by default writes it to the
+``.hypothesis/observed`` directory in an analysis-ready
+`jsonlines <https://jsonlines.org/>`_ format.
+
+Observability can now be enabled with the new |settings.observability| setting.
+For fine-grained control - including in-memory delivery to your own callbacks,
+and opt-in recording of the choice sequence - pass the new |ObservabilityConfig|
+class, which is not yet stable and may change in a minor release.
+See :ref:`Configuring observability <observability-configuration>` for details.
+
+The experimental ``HYPOTHESIS_EXPERIMENTAL_OBSERVABILITY``,
+``HYPOTHESIS_EXPERIMENTAL_OBSERVABILITY_CHOICES``, and
+``HYPOTHESIS_EXPERIMENTAL_OBSERVABILITY_NOCOVER`` environment variables are
+deprecated in favor of |settings.observability| - to configure observability
+from your environment, use a settings profile conditioned on an environment
+variable of your choice.
+
+.. _v6.173.4:
+
+--------------------
+6.173.4 - 2026-12-15
+--------------------
+
+:doc:`HypoFuzz </hypofuzz/index>` now mutates inputs along the structure of
+your strategies, instead of splicing together two earlier inputs at arbitrary
+points. It can replace one part of an input with the matching part of another,
+remove, repeat, or reorder the elements of a list or the steps of a state
+machine, and draw one part of an input afresh while keeping the rest.
+
+The |Phase.explain| phase checks whether each argument could be "any other
+generated value" by trying new values for it. It now draws those from the
+argument's strategy, as it would when generating, rather than by varying each
+underlying choice of the minimal example in place.
+
+.. _v6.173.3:
+
+--------------------
+6.173.3 - 2026-12-14
+--------------------
+
+This patch fixes a bug where, on Windows, Hypothesis did not identify
+installed packages from their path. It resolved the paths of installed
+modules on disk while collecting constants from local modules, which after
+a large import could make a later test fail the |HealthCheck.too_slow|
+health check, and it collected constants from packages in the user site
+directory (:issue:`5042`).
+
+Thanks to Aleksandr Filippov for this fix!
+
+.. _v6.173.2:
+
+--------------------
+6.173.2 - 2026-12-11
+--------------------
+
+This patch fixes several bugs in :doc:`HypoFuzz </hypofuzz/index>`:
+
+- ``setUpClass`` and ``tearDownClass`` were each called twice for
+  :class:`python:unittest.TestCase` tests, and ``tearDown`` ran after
+  ``tearDownClass`` rather than before it.
+- A fuzz worker crashed if it spent more than an hour shrinking a failure.
+- Interrupting ``hypothesis fuzz`` could report a fatal error in whichever
+  test was running at the time.
+- Failures which no longer reproduce were kept in the database forever,
+  instead of for eight days.
+- Saving the same failure or covering example twice lost the details which
+  the dashboard shows for it.
+- Stopping a fuzz worker just as it finished shrinking a failure could lose
+  that failure.
+- Some workers were left with nothing to do when there were fewer tests than
+  workers.
+- The dashboard could crash when a browser tab disconnected at the wrong
+  moment.
+- A fuzz worker reported an error for any test which uses a function-scoped
+  pytest fixture, the second time it switched to that test.
+
+The ``fuzz`` extra now also requires the oldest versions of :pypi:`hypercorn`,
+:pypi:`starlette` and :pypi:`trio` which the dashboard works with.
+
+Using the ``hypofuzz`` :ref:`backend <alternative-backends>` without its
+dependencies installed now suggests installing ``hypothesis[fuzz]``, and an
+internal error no longer hides the original error when a backend fails to load.
+
+It also fixes :class:`~hypothesis.database.BackgroundWriteDatabase` on
+`Pyodide <https://pyodide.org>`__, where it previously raised an error because
+there are no threads to write from. It now writes immediately instead.
+
+.. _v6.173.1:
+
+--------------------
+6.173.1 - 2026-12-11
+--------------------
+
+This patch fixes union ``dtype`` handling in :func:`~hypothesis.extra.numpy.arrays`
+and :func:`~hypothesis.strategies.from_type` for ``NDArray`` annotations so both
+:obj:`typing.Union` and ``|`` unions work, including non-numeric scalar types such as
+``np.str_``, ``np.bytes_``, and ``np.object_``.
+
+.. _v6.173.0:
+
+--------------------
+6.173.0 - 2026-12-11
+--------------------
+
+This release adds |PrimitiveProvider.observability|, which lets
+:ref:`alternative backends <alternative-backends>` declare what
+:ref:`observability <observability>` data they need - such as choice sequences
+without coverage information - and which callbacks should receive it. This
+replaces ``PrimitiveProvider.add_observability_callback`` and
+|PrimitiveProvider.on_observation|, which are now deprecated.
+
+Backends now also no longer enable coverage collection as a side effect of
+opting into observations.
+
+.. _v6.172.0:
+
+--------------------
+6.172.0 - 2026-12-11
+--------------------
+
+This release adds |lowlevel|, a new namespace for "low level" APIs. |lowlevel| is intended for power uses of Hypothesis, and trades off ergonomics and safety for power and control.
+
+To start, |lowlevel| contains the following new APIs:
+
+- |weighted_booleans|, a low-level strategy that generates ``True`` with probability ``p``.
+- |many|, a low-level utility for control over collection sizing.
+
+``hypothesis.lowlevel`` is quite stable in practice, but is subject to a weaker policy than :ref:`our standard deprecation policy <deprecation-policy>`: we may make breaking changes in a major version update with no deprecation period, or in a minor version update after a three-month deprecation period.
+
+.. _v6.171.0:
+
+--------------------
+6.171.0 - 2026-12-11
+--------------------
+
+This release merges :doc:`HypoFuzz </hypofuzz/index>`, our coverage-guided
+fuzzer and dashboard for Hypothesis tests, into Hypothesis itself.
+To use it, ``pip install "hypothesis[fuzz]"`` and run ``hypothesis fuzz``.
+
+HypoFuzz is now released under the MPL-2.0, like the rest of Hypothesis.
+You no longer need the standalone ``hypofuzz`` package, and if it is still
+installed Hypothesis will ignore its plugin.
+
+.. _v6.170.44:
+
+---------------------
+6.170.44 - 2026-12-11
+---------------------
+
+This patch updates the type annotations for :func:`~hypothesis.extra.numpy.arrays`
+and :func:`~hypothesis.extra.numpy.integer_array_indices` to accept NumPy scalar
+types (such as ``np.int8`` or ``np.float64``) and preserve the concrete scalar
+element type in the returned ``NDArray`` strategy.
+
+.. _v6.170.43:
+
+---------------------
+6.170.43 - 2026-12-11
+---------------------
+
+This patch fixes a race condition where listeners on a
+|DirectoryBasedExampleDatabase| could receive an incomplete key or value, if the
+database was on a different filesystem from the temporary directory.
+
+.. _v6.170.42:
+
+---------------------
+6.170.42 - 2026-12-11
+---------------------
+
+The ``django`` extra now also installs the ``zoneinfo`` extra, so
+``pip install hypothesis[django]`` pulls in :pypi:`tzdata` on platforms
+which need it (:issue:`4849`).
+
+Thanks to robin11030o for this contribution!
+
+.. _v6.170.41:
+
+---------------------
+6.170.41 - 2026-12-10
+---------------------
+
+This patch fixes a bug where tests could generate different examples on each run
+under the :obj:`~hypothesis.settings.derandomize` setting, if they constructed
+strategies while running - for example calling :func:`~hypothesis.strategies.sampled_from`
+on objects created during the test (:issue:`4958`).
+
+.. _v6.170.40:
+
+---------------------
+6.170.40 - 2026-12-10
+---------------------
+
+``import hypothesis`` now also makes all of Hypothesis's public submodules available without needing to explicitly import them, including ``hypothesis.stateful`` and ``hypothesis.provisional`` (:issue:`4917`).
+
+.. _v6.170.39:
+
+---------------------
+6.170.39 - 2026-12-10
+---------------------
+
+This patch fixes a bug where each :pypi:`pytest` invocation of a
+``@pytest.mark.parametrize``-ed test wrapped the test's settings object in
+one more layer, so the settings fallback chain grew with every parameter and
+attribute lookups on it eventually raised :exc:`RecursionError`
+(:issue:`5020`).
+
+Thanks to Vikash Gopalak for this fix!
+
+.. _v6.170.38:
+
+---------------------
+6.170.38 - 2026-12-10
+---------------------
+
+This patch refactors :ref:`observability <observability>` internals, in
+preparation for stabilizing observability (:issue:`4387`). There is no
+user-visible change.
+
+.. _v6.170.37:
+
+---------------------
+6.170.37 - 2026-12-10
+---------------------
+
+This release extends a recent shrinking improvement to values built by
+mapping string concatenation, single-field formatting, or ``str()`` itself
+over another strategy, such as ``st.text().map("id-{}".format)``,
+``st.sampled_from(...).map(lambda s: "id-" + s)``, or
+``st.integers().map(str)``.  When such a strategy is the wider branch of a
+union, values produced by a more specific branch can now be re-encoded and
+shrunk as if the mapped strategy had generated them.
+
+.. _v6.170.36:
+
+---------------------
+6.170.36 - 2026-12-09
+---------------------
+
+This patch further reduces Hypothesis' overhead for each test case, mostly by
+saving and restoring the global random state once per test rather than once
+per test case. For simple properties and strategies, generating test cases
+takes up to a quarter less time; most tests will see a smaller improvement.
+
+.. _v6.170.35:
+
+---------------------
+6.170.35 - 2026-12-08
+---------------------
+
+This patch fixes an ``IndexError`` in the shrinker's alternative-reduction pass
+when a re-randomised attempt has fewer or differently aligned spans than the
+initial shrink target (:issue:`4977`), which could occur during target
+optimisation with ``ParetoOptimiser``.
+
+Thanks to Asım Mirza Çiftler for this bug fix!
+
+.. _v6.170.34:
+
+---------------------
+6.170.34 - 2026-12-08
+---------------------
+
+This patch improves type annotations for :func:`~hypothesis.strategies.sampled_from`
+so that passing an :class:`~python:enum.Enum` subclass infers
+``SearchStrategy[MyEnum]`` instead of ``SearchStrategy[Any]``.
+
+.. _v6.170.33:
+
+---------------------
+6.170.33 - 2026-12-07
+---------------------
+
+This patch makes some minor internal type annotation improvements, with no
+user-visible change.
+
+.. _v6.170.32:
+
+---------------------
+6.170.32 - 2026-12-06
+---------------------
+
+:func:`~hypothesis.strategies.from_regex` no longer raises ``AttributeError``
+for a bytes pattern containing a negated single character, such as
+``rb"[^a]"``, compiled with ``re.IGNORECASE``.
+
+For case-insensitive string patterns, a negated single character such as
+``(?i)[^k]`` now also avoids every other character the regex engine treats as
+the same letter, such as the Kelvin sign ``K``, instead of generating and
+then rejecting it.
+
+.. _v6.170.31:
+
+---------------------
+6.170.31 - 2026-12-06
+---------------------
+
+This patch improves import-detection in :ref:`the Ghostwriter <ghostwriter>`
+(:issue:`4943`). Ghostwritten tests now import the :func:`functools.partial`
+filters that :pypi:`annotated-types` bounds give, including those of a
+:func:`~hypothesis.strategies.floats` strategy whose bounds absorb the filter,
+and write the metadata of an :obj:`~typing.Annotated` parameter with its module.
+
+Thanks to Zac Kienzle for this fix!
+
+.. _v6.170.30:
+
+---------------------
+6.170.30 - 2026-12-06
+---------------------
+
+This patch fixes the type annotations of
+:func:`~hypothesis.strategies.datetimes`, which since :v:`6.158.0` rejected
+naive bounds combined with a ``timezones`` strategy that can generate both
+``None`` and :class:`~python:datetime.tzinfo` objects.
+
+.. _v6.170.29:
+
+---------------------
+6.170.29 - 2026-12-05
+---------------------
+
+This patch improves the type annotations of
+:func:`~hypothesis.strategies.ip_addresses`, so that type checkers infer a
+strategy for :class:`~python:ipaddress.IPv4Address` from ``v=4`` or an
+:class:`~python:ipaddress.IPv4Network`, and for
+:class:`~python:ipaddress.IPv6Address` from ``v=6`` or an
+:class:`~python:ipaddress.IPv6Network`, rather than for either type of
+address.
+
+.. _v6.170.28:
+
+---------------------
+6.170.28 - 2026-12-04
+---------------------
+
+This patch fixes a bug where, in a nixpkgs ``python3.withPackages``
+environment, Hypothesis treated the standard library as local code. It
+collected constants from every imported standard library module, and
+included standard library lines in explanations of failing tests
+(:issue:`5004`).
+
+Thanks to Matthew DeSouza for this fix!
+
 .. _v6.170.27:
 
 ---------------------
@@ -2506,7 +3005,7 @@ Thanks to Chris Wesseling for this contribution!
 6.133.2 - 2025-06-03
 --------------------
 
-Internal changes to support `hypofuzz <https://hypofuzz.com>`__.
+Internal changes to support :doc:`HypoFuzz </hypofuzz/index>`.
 
 .. _v6.133.1:
 
@@ -5386,7 +5885,7 @@ Thanks to Cheuk Ting Ho for implementing this!
 If the :envvar:`HYPOTHESIS_NO_PLUGINS` environment variable is set, we'll avoid
 :ref:`loading plugins <entry-points>` such as `the old Pydantic integration
 <https://docs.pydantic.dev/latest/integrations/hypothesis/>`__ or
-`HypoFuzz' CLI options <https://hypofuzz.com/docs/quickstart.html#running-hypothesis-fuzz>`__.
+:ref:`HypoFuzz' CLI options <hypothesis-cli-fuzz>`.
 
 This is probably only useful for our own self-tests, but documented in case it might
 help narrow down any particularly weird bugs in complex environments.
@@ -5768,7 +6267,7 @@ to automatically replace it with ``list(Healthcheck)`` (:issue:`3596`).
 This release adds :class:`~hypothesis.database.GitHubArtifactDatabase`, a new database
 backend that allows developers to access the examples found by a Github Actions CI job.
 This is particularly useful for workflows that involve continuous fuzzing,
-like `HypoFuzz <https://hypofuzz.com/>`__.
+like :doc:`HypoFuzz </hypofuzz/index>`.
 
 Thanks to Agustín Covarrubias for this feature!
 

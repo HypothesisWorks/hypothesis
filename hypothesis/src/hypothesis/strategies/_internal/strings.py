@@ -16,14 +16,13 @@ from functools import cache, lru_cache, partial
 from typing import Any, cast
 
 from hypothesis.errors import (
-    CannotInvert,
     HypothesisWarning,
     InvalidArgument,
     NonRoundTrippableCharactersWarning,
 )
 from hypothesis.internal import charmap
 from hypothesis.internal.charmap import Categories
-from hypothesis.internal.conjecture.choice import ChoiceT
+from hypothesis.internal.conjecture.choice import Impossible, InvertResultT
 from hypothesis.internal.conjecture.data import ConjectureData
 from hypothesis.internal.conjecture.providers import COLLECTION_DEFAULT_MAX_SIZE
 from hypothesis.internal.filtering import max_len, min_len
@@ -200,11 +199,11 @@ class OneCharStringStrategy(SearchStrategy[str]):
     def do_draw(self, data: ConjectureData) -> str:
         return data.draw_string(self.intervals, min_size=1, max_size=1)
 
-    def _invert(self, value: Any) -> tuple[ChoiceT, ...]:
+    def _invert(self, value: Any) -> InvertResultT:
         if not isinstance(value, str) or len(value) != 1:
-            raise CannotInvert(f"{value!r} is not a single character")
+            return Impossible(f"{value!r} is not a single character")
         if ord(value) not in self.intervals:
-            raise CannotInvert(f"{value!r} is not in {self.intervals!r}")
+            return Impossible(f"{value!r} is not in {self.intervals!r}")
         return (value,)
 
 
@@ -213,8 +212,6 @@ _nonempty_names = (
     "expandtabs",
     "join",
     "lower",
-    "rsplit",
-    "split",
     "splitlines",
     "swapcase",
     "title",
@@ -225,7 +222,6 @@ _nonempty_and_content_names = (
     "isupper",
     "isalnum",
     "isalpha",
-    "isascii",
     "isdigit",
     "isspace",
     "istitle",
@@ -248,31 +244,29 @@ class TextStrategy(ListStrategy[str]):
                 min_size=self.min_size,
                 max_size=(
                     COLLECTION_DEFAULT_MAX_SIZE
-                    if self.max_size == float("inf")
+                    if self.max_size is None
                     else self.max_size
                 ),
             )
         return "".join(super().do_draw(data))
 
-    def _invert(self, value: Any) -> tuple[ChoiceT, ...]:
+    def _invert(self, value: Any) -> InvertResultT:
         if not isinstance(value, str):
-            raise CannotInvert(f"{value!r} is not a string")
+            return Impossible(f"{value!r} is not a string")
         elems = unwrap_strategies(self.element_strategy)
         if not isinstance(elems, OneCharStringStrategy):
             # a non-standard element strategy is drawn one character at a time
             return ListStrategy._invert(self, list(value))
         effective_max = (
-            COLLECTION_DEFAULT_MAX_SIZE
-            if self.max_size == float("inf")
-            else self.max_size
+            COLLECTION_DEFAULT_MAX_SIZE if self.max_size is None else self.max_size
         )
         if not (self.min_size <= len(value) <= effective_max):
-            raise CannotInvert(
+            return Impossible(
                 f"len({value!r})={len(value)} outside "
                 f"[{self.min_size}, {effective_max}]"
             )
         if any(ord(c) not in elems.intervals for c in value):
-            raise CannotInvert(f"{value!r} contains chars outside {elems!r}")
+            return Impossible(f"{value!r} contains chars outside {elems!r}")
         return (value,)
 
     def __repr__(self) -> str:
@@ -281,7 +275,7 @@ class TextStrategy(ListStrategy[str]):
             args.append(repr(self.element_strategy))
         if self.min_size:
             args.append(f"min_size={self.min_size}")
-        if self.max_size < float("inf"):
+        if self.max_size is not None:
             args.append(f"max_size={self.max_size}")
         return f"text({', '.join(args)})"
 
@@ -304,7 +298,7 @@ class TextStrategy(ListStrategy[str]):
         elems = unwrap_strategies(self.element_strategy)
         if (
             condition is str.isidentifier
-            and self.max_size >= 1
+            and self.max_size != 0
             and isinstance(elems, OneCharStringStrategy)
         ):
             from hypothesis.strategies import builds, nothing
@@ -318,7 +312,7 @@ class TextStrategy(ListStrategy[str]):
                 TextStrategy(
                     OneCharStringStrategy(elems.intervals & id_continue),
                     min_size=max(0, self.min_size - 1),
-                    max_size=self.max_size - 1,
+                    max_size=None if self.max_size is None else self.max_size - 1,
                 ),
                 # Filter to ensure that NFKC normalization keeps working in future
             ).filter(str.isidentifier)
@@ -349,21 +343,16 @@ def _string_filter_rewrite(self, kind, condition):
     ):
         from hypothesis.strategies._internal.regex import regex_strategy
 
-        if condition.__name__ == "match":
-            # Replace with an easier-to-handle equivalent condition
-            caret, close = ("^(?:", ")") if kind is str else (b"^(?:", b")")
-            pattern = re.compile(caret + pattern.pattern + close, flags=pattern.flags)
-            condition = pattern.search
-
-        if condition.__name__ in ("search", "findall", "fullmatch"):
+        if condition.__name__ in ("match", "search", "findall", "fullmatch"):
             s = regex_strategy(
                 pattern,
                 fullmatch=condition.__name__ == "fullmatch",
+                match=condition.__name__ == "match",
                 alphabet=self.element_strategy if kind is str else None,
             )
             if self.min_size > 0:
                 s = s.filter(partial(min_len, self.min_size))
-            if self.max_size < 1e999:
+            if self.max_size is not None:
                 s = s.filter(partial(max_len, self.max_size))
             return s
         elif condition.__name__ in ("finditer", "scanner"):
@@ -387,7 +376,7 @@ def _string_filter_rewrite(self, kind, condition):
     # We use ListStrategy filter logic for the conditions that *only* imply
     # the string is nonempty.  Here, we increment the min_size but still apply
     # the filter for conditions that imply nonempty *and specific contents*.
-    if condition in self._nonempty_and_content_filters and self.max_size >= 1:
+    if condition in self._nonempty_and_content_filters and self.max_size != 0:
         self = copy.copy(self)
         self.min_size = max(1, self.min_size)
         return ListStrategy.filter(self, condition)
@@ -459,11 +448,11 @@ class BytesStrategy(SearchStrategy):
     def do_draw(self, data: ConjectureData) -> bytes:
         return data.draw_bytes(self.min_size, self.max_size)
 
-    def _invert(self, value: Any) -> tuple[ChoiceT, ...]:
+    def _invert(self, value: Any) -> InvertResultT:
         if not isinstance(value, bytes):
-            raise CannotInvert(f"{value!r} is not bytes")
+            return Impossible(f"{value!r} is not bytes")
         if not (self.min_size <= len(value) <= self.max_size):
-            raise CannotInvert(
+            return Impossible(
                 f"len({value!r})={len(value)} outside "
                 f"[{self.min_size}, {self.max_size}]"
             )

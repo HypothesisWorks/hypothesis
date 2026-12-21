@@ -8,6 +8,9 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import re
+from pathlib import Path
+
 SITENAME = AUTHOR = "Hypothesis"
 SITESUBTITLE = "The property-based testing library for Python"
 # SITEURL = "https://hypothesis.works"
@@ -48,10 +51,36 @@ EXTRA_PATH_METADATA = {
     "../../brand/dragonfly-rainbow.svg": {"path": "dragonfly-rainbow.svg"},
     "../archive-redirect.html": {"path": "archives.html"},
 }
+
+# The page at /demo/hypofuzz/ shows the HypoFuzz dashboard, built to run in the
+# browser by `./build.sh build-browser-dashboard`, from app/ next to it.
+HYPOFUZZ_DEMO = (
+    Path(__file__).parent.parent / "hypothesis" / "frontend" / "dist-browser"
+)
+for _file in sorted(HYPOFUZZ_DEMO.rglob("*")):
+    if _file.is_file():
+        _name = _file.relative_to(HYPOFUZZ_DEMO).as_posix()
+        _static_path = f"../../hypothesis/frontend/dist-browser/{_name}"
+        STATIC_PATHS.append(_static_path)
+        EXTRA_PATH_METADATA[_static_path] = {"path": f"demo/hypofuzz/app/{_name}"}
+
+# The page at /demo/ghostwriter/ runs Hypothesis under Pyodide too, using the
+# wheel which was built for the HypoFuzz demo, or else the latest release.
+PYODIDE_VERSION = re.search(
+    r"^VITE_PYODIDE_VERSION=(.+)$",
+    (HYPOFUZZ_DEMO.parent / ".env.browser").read_text(encoding="utf-8"),
+    flags=re.MULTILINE,
+).group(1)
+HYPOTHESIS_WHEEL = next(
+    (f"/demo/hypofuzz/app/{f.name}" for f in HYPOFUZZ_DEMO.glob("hypothesis-*.whl")),
+    "hypothesis",
+)
+
 PROFILE_IMAGE_URL = "/dragonfly-rainbow.svg"
 
 MENUITEMS = (
     ("Blog", "/articles"),
+    ("Demos", "/demo/"),
     ("Docs", "https://hypothesis.readthedocs.io/en/latest/"),
     ("GitHub", "https://github.com/HypothesisWorks/hypothesis/"),
     ("PyPI", "https://pypi.org/project/hypothesis/"),

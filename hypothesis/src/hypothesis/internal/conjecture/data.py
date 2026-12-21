@@ -14,7 +14,7 @@ import time
 import types
 import weakref
 from collections import defaultdict
-from collections.abc import Callable, Generator, Hashable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Generator, Hashable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import IntEnum
@@ -32,7 +32,6 @@ from typing import (
 )
 
 from hypothesis.errors import (
-    CannotInvert,
     CannotProceedScopeT,
     ChoiceTooLarge,
     FlakyStrategyDefinition,
@@ -43,17 +42,24 @@ from hypothesis.errors import (
 from hypothesis.internal.cache import LRUCache
 from hypothesis.internal.compat import add_note
 from hypothesis.internal.conjecture.choice import (
+    HOLE_LIMIT,
     BooleanConstraints,
     BytesConstraints,
     ChoiceConstraintsT,
     ChoiceNode,
+    ChoicesHolesT,
+    ChoicesT,
     ChoiceT,
-    ChoiceTemplate,
     ChoiceTypeT,
     FloatConstraints,
+    Hole,
+    ImpureInversion,
     IntegerConstraints,
+    InvertAborted,
+    InvertResultT,
     StringConstraints,
     ValueHole,
+    _hole_budget,
     choice_constraints_key,
     choice_from_index,
     choice_permitted,
@@ -74,7 +80,11 @@ from hypothesis.internal.floats import (
     sign_aware_lte,
 )
 from hypothesis.internal.intervalsets import IntervalSet
-from hypothesis.internal.observability import PredicateCounts
+from hypothesis.internal.observability import (
+    CallbackThreadT,
+    ObservabilityConfig,
+    PredicateCounts,
+)
 from hypothesis.internal.reflection import function_location
 from hypothesis.reporting import debug_report
 from hypothesis.utils.conventions import UniqueIdentifier, not_set
@@ -302,16 +312,19 @@ class SpanProperty:
     def run(self) -> Any:
         """Rerun the test case with this visitor and return the
         results of ``self.finish()``."""
+        stop_span_discard = int(TrailType.STOP_SPAN_DISCARD)
+        stop_span_no_discard = int(TrailType.STOP_SPAN_NO_DISCARD)
+        choice = int(TrailType.CHOICE)
         for record in self.spans.trail:
-            if record == TrailType.STOP_SPAN_DISCARD:
+            if record == stop_span_discard:
                 self.__pop(discarded=True)
-            elif record == TrailType.STOP_SPAN_NO_DISCARD:
+            elif record == stop_span_no_discard:
                 self.__pop(discarded=False)
-            elif record == TrailType.CHOICE:
+            elif record == choice:
                 self.choice_count += 1
             else:
                 # everything after TrailType.CHOICE is the label of a span start.
-                self.__push(record - TrailType.CHOICE - 1)
+                self.__push(record - choice - 1)
 
         return self.finish()
 
@@ -369,6 +382,9 @@ class SpanRecord:
         # next span to start will get. Spans are indexed in start order.
         self.span_count = 0
         self.span_values: dict[int, Any] = {}
+        # The spans which are a strategy's draw, as opposed to those which mark
+        # some part of one.
+        self.draws: set[int] = set()
 
     def freeze(self) -> None:
         self.__index_of_labels = None
@@ -477,6 +493,8 @@ class _mutator_groups(SpanProperty):
         super().__init__(spans)
         self.groups: dict[int, set[tuple[int, int]]] = defaultdict(set)
         self._unique_stack: list[int] = []
+        self._starts = spans.starts
+        self._ends = spans.ends
 
     def start_span(self, i: int, label_index: int) -> None:
         # TODO should we discard start == end cases? occurs for eg st.data()
@@ -488,8 +506,7 @@ class _mutator_groups(SpanProperty):
         # filter and be discarded.  The collection's own span is still added,
         # so duplicating a collection as a whole remains possible.
         if not self._unique_stack:
-            key = (self.spans[i].start, self.spans[i].end)
-            self.groups[label_index].add(key)
+            self.groups[label_index].add((self._starts[i], self._ends[i]))
         if self.spans.labels[label_index] == UNIQUE_COLLECTION_LABEL:
             self._unique_stack.append(i)
 
@@ -497,10 +514,11 @@ class _mutator_groups(SpanProperty):
         if self._unique_stack and self._unique_stack[-1] == i:
             self._unique_stack.pop()
 
-    def finish(self) -> Iterable[set[tuple[int, int]]]:
+    def finish(self) -> list[list[tuple[int, int]]]:
         # Discard groups with only one span, since the mutator can't
-        # do anything useful with them.
-        return [g for g in self.groups.values() if len(g) >= 2]
+        # do anything useful with them.  We sort each group once here, rather
+        # than every time the mutator samples from it.
+        return [sorted(g) for g in self.groups.values() if len(g) >= 2]
 
 
 class Spans:
@@ -518,6 +536,7 @@ class Spans:
         self.trail = record.trail
         self.labels = record.labels
         self.span_values = record.span_values
+        self.draws = record.draws
         self.__length = self.trail.count(
             TrailType.STOP_SPAN_DISCARD
         ) + record.trail.count(TrailType.STOP_SPAN_NO_DISCARD)
@@ -552,7 +571,7 @@ class Spans:
         return _label_indices(self).run()
 
     @cached_property
-    def mutator_groups(self) -> list[set[tuple[int, int]]]:
+    def mutator_groups(self) -> list[list[tuple[int, int]]]:
         return _mutator_groups(self).run()
 
     @property
@@ -679,16 +698,14 @@ class ConjectureData:
     @classmethod
     def for_choices(
         cls,
-        choices: Sequence[ChoiceTemplate | ValueHole | ChoiceT],
+        choices: ChoicesHolesT,
         *,
         observer: DataObserver | None = None,
         provider: PrimitiveProvider | type[PrimitiveProvider] = HypothesisProvider,
         random: Random | None = None,
     ) -> "ConjectureData":
-        from hypothesis.internal.conjecture.engine import choice_count
-
         return cls(
-            max_choices=choice_count(choices),
+            suffix_limit=0,
             random=random,
             prefix=choices,
             observer=observer,
@@ -701,8 +718,10 @@ class ConjectureData:
         random: Random | None,
         observer: DataObserver | None = None,
         provider: PrimitiveProvider | type[PrimitiveProvider] = HypothesisProvider,
-        prefix: Sequence[ChoiceTemplate | ValueHole | ChoiceT] | None = None,
-        max_choices: int | None = None,
+        prefix: ChoicesHolesT = (),
+        suffix_limit: int | None = None,
+        suffix: Literal["fresh", "simplest"] = "fresh",
+        on_misalignment: Literal["simplest", "fresh"] = "simplest",
         provider_kw: dict[str, Any] | None = None,
     ) -> None:
         from hypothesis.internal.conjecture.engine import BUFFER_SIZE
@@ -719,7 +738,7 @@ class ConjectureData:
 
         assert isinstance(observer, DataObserver)
         self.observer = observer
-        self.max_choices = max_choices
+        self._suffix_limit = suffix_limit
         self.max_length = BUFFER_SIZE
         self.overdraw = 0
         self._random = random
@@ -740,7 +759,7 @@ class ConjectureData:
         self.max_depth: int = 0
         self.has_discards: bool = False
         # While positive, we are drawing an element of a unique collection, so
-        # a "simplest" ChoiceTemplate enumerates progressively larger choices
+        # the simplest choices after the prefix are progressively larger ones
         # (via the shared counter) instead of repeating guaranteed-duplicates.
         self.unique_element_depth: int = 0
         self.simplest_index: int = 0
@@ -749,6 +768,34 @@ class ConjectureData:
             provider(self, **provider_kw) if isinstance(provider, type) else provider
         )
         assert isinstance(self.provider, PrimitiveProvider)
+
+        # The observability configuration in effect for this test case, or
+        # None if observability is disabled: the user-level config, unioned
+        # with any config the provider declared. We only consult a provider
+        # passed in as an instance, which the engine does exactly when a
+        # lifetime = "test_function" backend generates this test case - so its
+        # callbacks only ever see observations for test cases it generated.
+        self.observability: ObservabilityConfig | None = ObservabilityConfig.current()
+        if not isinstance(provider, type):
+            provider_config = self.provider.observability
+            if provider_config is None and self.provider.add_observability_callback:
+                note_deprecation(
+                    "PrimitiveProvider.add_observability_callback and "
+                    "PrimitiveProvider.on_observation are deprecated. Define "
+                    "PrimitiveProvider.observability to return an "
+                    "ObservabilityConfig instead, with your callback in "
+                    "its callbacks.",
+                    since="2026-12-11",
+                    has_codemod=False,
+                )
+                # cast is safe because on_observation is only ever delivered
+                # test_case observations.
+                on_observation = cast(CallbackThreadT, self.provider.on_observation)
+                provider_config = ObservabilityConfig(
+                    coverage=False, callbacks=(on_observation,)
+                )
+            if provider_config is not None:
+                self.observability = self.observability | provider_config
 
         self.__result: ConjectureResult | None = None
 
@@ -798,6 +845,19 @@ class ConjectureData:
         self.expected_traceback: str | None = None
 
         self.prefix = prefix
+        # What to draw in place of a choice from the prefix which we can't use
+        # where it is: the simplest choice, so that a replay doesn't depend on
+        # chance, or a fresh one from the provider.
+        self.on_misalignment: Literal["simplest", "fresh"] = on_misalignment
+        # What to draw once the prefix runs out: fresh choices from the
+        # provider, or the simplest choices.
+        self.suffix: Literal["fresh", "simplest"] = suffix
+        self._limit_choices()
+        # Once the last hole in our prefix is filled, our choices are as good as
+        # made, and we call this with them. If it returns True then their result
+        # is known, so we stop there, and this wasn't a test case.
+        self.is_known: Callable[[ChoicesT], bool] | None = None
+        self.stopped_as_known = False
         self._inverting = False
         # Appending to a tuple is O(n), so we accumulate nodes in a list and
         # expose them as a (cached) tuple.
@@ -893,8 +953,7 @@ class ConjectureData:
         if self._inverting:
             # A strategy tried to draw while re-encoding a ValueHole - e.g. a
             # filter predicate which draws, like stateful's rule filters.
-            # Inversions must be pure, so treat this as unencodable.
-            raise CannotInvert("cannot draw during _invert")
+            raise ImpureInversion
         # this is somewhat redundant with the length > max_length check at the
         # end of the function, but avoids trying to use a null self.random when
         # drawing past the node of a ConjectureData.for_choices data.
@@ -905,14 +964,16 @@ class ConjectureData:
             debug_report(f"overrun because hit {self.max_choices=}")
             self.mark_overrun()
 
-        if observe and self.prefix is not None and self.index < len(self.prefix):
+        if observe and self.index < len(self.prefix):
             value = self._pop_choice(choice_type, constraints, forced=forced)
             if forced is not None:
                 value = forced
-        elif forced is None:
-            value = getattr(self.provider, f"draw_{choice_type}")(**constraints)
-        else:
+        elif forced is not None:
             value = forced
+        elif observe and self.suffix == "simplest":
+            value = self._simplest_choice(choice_type, constraints)
+        else:
+            value = getattr(self.provider, f"draw_{choice_type}")(**constraints)
 
         # nan values generated via int_to_float break list membership:
         #
@@ -1142,6 +1203,104 @@ class ConjectureData:
             POOLED_CONSTRAINTS_CACHE[key] = constraints
             return constraints
 
+    def _misaligned_choice(
+        self,
+        choice_type: ChoiceTypeT,
+        constraints: ChoiceConstraintsT,
+        *,
+        forced: ChoiceT | None,
+    ) -> ChoiceT:
+        # only track first misalignment for now.
+        if self.misaligned_at is None:
+            self.misaligned_at = (self.index, choice_type, constraints, forced)
+        if self.on_misalignment == "fresh" and forced is None:
+            return cast(
+                ChoiceT, getattr(self.provider, f"draw_{choice_type}")(**constraints)
+            )
+        try:
+            # Fill in any misalignments with index 0 choices. An alternative to
+            # this is using the index of the misaligned choice instead
+            # of index 0, which may be useful for maintaining
+            # "similarly-complex choices" in the shrinker. This requires
+            # attaching an index to every choice in ConjectureData.for_choices,
+            # which we don't always have (e.g. when reading from db).
+            #
+            # If we really wanted this in the future we could make this complexity
+            # optional, use it if present, and default to index 0 otherwise.
+            # This complicates our internal api and so I'd like to avoid it
+            # if possible.
+            #
+            # Additionally, I don't think slips which require
+            # slipping to high-complexity values are common. Though arguably
+            # we may want to expand a bit beyond *just* the simplest choice.
+            # (we could for example consider sampling choices from index 0-10).
+            return choice_from_index(0, choice_type, constraints)
+        except ChoiceTooLarge:
+            # should really never happen with a 0-index choice, but let's be safe.
+            self.mark_overrun()
+
+    def _hole_was_filled(self) -> None:
+        rest = self.prefix[self.index :]
+        if self.is_known is None or any(isinstance(c, Hole) for c in rest):
+            return
+        is_known, self.is_known = self.is_known, None
+        made = tuple(node.value for node in self._nodes)
+        if is_known(made + cast(ChoicesT, tuple(rest))):
+            self.stopped_as_known = True
+            # We won't see how this test case ends, which is what an observer
+            # would otherwise take our stopping here to be.
+            self.observer = DataObserver()
+            self.conclude_test(Status.VALID)
+
+    def _limit_choices(self) -> None:
+        # The most choices which we'll make: those of the prefix, and however
+        # many fresh ones may follow it. There's no such limit if the prefix
+        # has a hole, which stands for as many choices as its strategy draws,
+        # or if the simplest choices follow it, of which there's no fewer to make.
+        self.max_choices: int | None = None
+        if (
+            self._suffix_limit is not None
+            and self.suffix == "fresh"
+            and not any(isinstance(c, Hole) for c in self.prefix)
+        ):
+            self.max_choices = len(self.prefix) + self._suffix_limit
+
+    def set_prefix(
+        self,
+        choices: ChoicesHolesT,
+        *,
+        on_misalignment: Literal["simplest", "fresh"] = "simplest",
+    ) -> None:
+        """Replay these choices, as if they had been our prefix from the start.
+
+        This is for a provider, which only learns that a test case is starting
+        once we exist, and so can't pass ``prefix`` when we're made. We can
+        only replay one sequence of choices, so it's an error if we have some.
+        """
+        if self.prefix:
+            raise ValueError(f"already replaying {self.prefix!r}")
+        assert not self._nodes, "the limit on choices counts from the first of them"
+        self.prefix = choices
+        self.on_misalignment = on_misalignment
+        self._limit_choices()
+
+    def _simplest_choice(
+        self,
+        choice_type: ChoiceTypeT,
+        constraints: ChoiceConstraintsT,
+    ) -> ChoiceT:
+        index = 0
+        if self.unique_element_depth:
+            # imported here to break an import cycle
+            from hypothesis.internal.conjecture.datatree import compute_max_children
+
+            index = self.simplest_index % compute_max_children(choice_type, constraints)
+            self.simplest_index += 1
+        try:
+            return choice_from_index(index, choice_type, constraints)
+        except ChoiceTooLarge:
+            self.mark_overrun()
+
     def _pop_choice(
         self,
         choice_type: ChoiceTypeT,
@@ -1149,54 +1308,15 @@ class ConjectureData:
         *,
         forced: ChoiceT | None,
     ) -> ChoiceT:
-        assert self.prefix is not None
         # checked in _draw
         assert self.index < len(self.prefix)
 
         value = self.prefix[self.index]
-        if isinstance(value, ChoiceTemplate):
-            node: ChoiceTemplate = value
-            if node.count is not None:
-                assert node.count >= 0
-            # node templates have to be at the end for now, since it's not immediately
-            # apparent how to handle overruning a node template while generating a single
-            # node if the alternative is not "the entire data is an overrun".
-            assert self.index == len(self.prefix) - 1
-            if node.type == "simplest":
-                index = 0
-                if forced is None and self.unique_element_depth:
-                    # imported here to break an import cycle
-                    from hypothesis.internal.conjecture.datatree import (
-                        compute_max_children,
-                    )
-
-                    index = self.simplest_index % compute_max_children(
-                        choice_type, constraints
-                    )
-                    self.simplest_index += 1
-                try:
-                    choice = choice_from_index(index, choice_type, constraints)
-                except ChoiceTooLarge:
-                    self.mark_overrun()
-            else:
-                raise NotImplementedError
-
-            if node.count is not None:
-                node.count -= 1
-                if node.count < 0:
-                    self.mark_overrun()
-            return choice
-
-        if isinstance(value, ValueHole):
+        if isinstance(value, Hole):
             # A hole that no strategy claimed: either its value could not be
             # inverted, or it fell out of alignment with strategy draw
             # boundaries. Treat it as a misalignment.
-            if self.misaligned_at is None:
-                self.misaligned_at = (self.index, choice_type, constraints, forced)
-            try:
-                choice = choice_from_index(0, choice_type, constraints)
-            except ChoiceTooLarge:
-                self.mark_overrun()
+            choice = self._misaligned_choice(choice_type, constraints, forced=forced)
             self.index += 1
             return choice
 
@@ -1225,30 +1345,7 @@ class ConjectureData:
         # When the choice sequence becomes misaligned, we generate a new value of the
         # type and constraints the strategy expects.
         if node_choice_type != choice_type or not choice_permitted(choice, constraints):
-            # only track first misalignment for now.
-            if self.misaligned_at is None:
-                self.misaligned_at = (self.index, choice_type, constraints, forced)
-            try:
-                # Fill in any misalignments with index 0 choices. An alternative to
-                # this is using the index of the misaligned choice instead
-                # of index 0, which may be useful for maintaining
-                # "similarly-complex choices" in the shrinker. This requires
-                # attaching an index to every choice in ConjectureData.for_choices,
-                # which we don't always have (e.g. when reading from db).
-                #
-                # If we really wanted this in the future we could make this complexity
-                # optional, use it if present, and default to index 0 otherwise.
-                # This complicates our internal api and so I'd like to avoid it
-                # if possible.
-                #
-                # Additionally, I don't think slips which require
-                # slipping to high-complexity values are common. Though arguably
-                # we may want to expand a bit beyond *just* the simplest choice.
-                # (we could for example consider sampling choices from index 0-10).
-                choice = choice_from_index(0, choice_type, constraints)
-            except ChoiceTooLarge:
-                # should really never happen with a 0-index choice, but let's be safe.
-                self.mark_overrun()
+            choice = self._misaligned_choice(choice_type, constraints, forced=forced)
 
         self.index += 1
         return choice
@@ -1292,10 +1389,8 @@ class ConjectureData:
     def draw(
         self,
         strategy: "SearchStrategy[Ex]",
-        label: int | None = None,
         observe_as: str | None = None,
     ) -> "Ex":
-        from hypothesis.internal.observability import observability_enabled
         from hypothesis.strategies._internal.lazy import unwrap_strategies
         from hypothesis.strategies._internal.utils import to_jsonable
 
@@ -1321,43 +1416,69 @@ class ConjectureData:
         # Jump directly to the unwrapped strategy for the label and for do_draw.
         # This avoids adding an extra span to all lazy strategies.
         unwrapped = unwrap_strategies(strategy)
-        if label is None:
-            label = unwrapped.label
-            assert isinstance(label, int)
+        label = unwrapped.label
 
         # If the next prefix element is a ValueHole, we are the strategy being
-        # asked to re-encode its value: replace the hole with our inversion of
-        # it, and let do_draw consume those choices (under our own constraints)
-        # as usual. If we can't invert it, leave the hole for _pop_choice to
+        # asked to re-encode its value: if we can invert it completely, replace
+        # the hole with those choices and let do_draw consume them (under our
+        # own constraints) as usual. Otherwise - a partial or Impossible
+        # result, or an aborted inversion - leave the hole for _pop_choice to
         # treat as a misalignment.
-        if (
-            self.prefix is not None
-            and self.index < len(self.prefix)
-            and isinstance(hole := self.prefix[self.index], ValueHole)
-        ):
+        #
+        # Any other Hole which fits us is instead ours to fill with fresh choices,
+        # if we can make any. We do that by setting aside the rest of the prefix
+        # until our span ends.
+        rest_of_prefix = None
+        nodes_before = 0
+        drew = False
+        hole = None
+        if self.index < len(self.prefix):
+            hole = self.prefix[self.index]
+        if isinstance(hole, ValueHole):
             self._inverting = True
+            _hole_budget.remaining = HOLE_LIMIT
             try:
-                inverted = unwrapped._invert(hole.value)
-            except Exception:
-                # Usually CannotInvert, but _invert may execute arbitrary user code, eg
-                # if a .filter is involved.
-                pass
-            else:
+                result: InvertResultT | None = unwrapped._invert(hole.value)
+            except (InvertAborted, Exception):
+                # _invert may execute user code - e.g. a filter condition -
+                # whose exceptions must not escape into this replay: the
+                # resulting early stop would look like flaky data generation.
+                # Either way the hole is unclaimed.
+                result = None
+            finally:
+                _hole_budget.remaining = None
+                self._inverting = False
+            if isinstance(result, tuple) and not any(
+                isinstance(c, ValueHole) for c in result
+            ):
                 self.prefix = (
                     tuple(self.prefix[: self.index])
-                    + inverted
+                    + result
                     + tuple(self.prefix[self.index + 1 :])
                 )
-            finally:
-                self._inverting = False
+                self._hole_was_filled()
+
+        elif (
+            isinstance(hole, Hole)
+            and hole.fits(label, self.depth + 1)
+            and self.suffix == "fresh"
+            and self._random is not None
+        ):
+            # Until this draw is done, the prefix ends here, and what we draw
+            # once it has ended is what fills the hole.
+            rest_of_prefix = tuple(self.prefix[self.index + 1 :])
+            self.prefix = tuple(self.prefix[: self.index])
+            nodes_before = len(self._nodes)
 
         span_index = self.__span_record.span_count
+        self.__span_record.draws.add(span_index)
         self.start_span(label=label)
         try:
             if not at_top_level:
                 try:
                     v = unwrapped.do_draw(self)
                     self.__span_record.record_value_for_span(span_index, v)
+                    drew = True
                     return v
                 except FlakyStrategyDefinition as err:
                     # Record the strategy stack as the error unwinds, so that an
@@ -1383,13 +1504,26 @@ class ConjectureData:
                     f"while generating {key.removeprefix('generate:')!r} from {strategy!r}",
                 )
                 raise
-            if observability_enabled():
+            if self.observability:
                 avoid = self.provider.avoid_realization
                 self._observability_args[key] = to_jsonable(v, avoid_realization=avoid)
             self.__span_record.record_value_for_span(span_index, v)
+            drew = True
             return v
         finally:
             self.stop_span()
+            if rest_of_prefix is not None:
+                assert hole is not None
+                # If we drew nothing, the hole was made for a later span.
+                filled = len(self._nodes) > nodes_before
+                self.prefix = (
+                    *self.prefix,
+                    *(() if filled else (hole,)),
+                    *rest_of_prefix,
+                )
+                # not if we're stopping for some other reason, which this would hide
+                if filled and drew:
+                    self._hole_was_filled()
 
     @property
     def next_span_index(self) -> int:
@@ -1553,8 +1687,18 @@ class ConjectureData:
         return location or function_location(condition)
 
 
+# The provider only uses its ConjectureData for unobserved draws, which leave it
+# unchanged, so we can reuse one per Random rather than constructing a new (and
+# relatively expensive) ConjectureData for every call to draw_choice.
+_DRAW_CHOICE_DATA: "weakref.WeakKeyDictionary[Random, ConjectureData]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
 def draw_choice(
     choice_type: ChoiceTypeT, constraints: ChoiceConstraintsT, *, random: Random
 ) -> ChoiceT:
-    cd = ConjectureData(random=random)
+    cd = _DRAW_CHOICE_DATA.get(random)
+    if cd is None or cd.frozen:
+        cd = _DRAW_CHOICE_DATA[random] = ConjectureData(random=random)
     return cast(ChoiceT, getattr(cd.provider, f"draw_{choice_type}")(**constraints))

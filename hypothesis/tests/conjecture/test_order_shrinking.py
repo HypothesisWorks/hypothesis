@@ -50,3 +50,8 @@ def test_adaptively_shrinks_around_hole():
 
     assert list(shrinker.current) == intended_result
     assert shrinker.calls <= 60
+
+
+def test_sorts_around_gaps_by_key():
+    x = Ordering.shrink((1, 5, 2), lambda v: v[1] == 5, key=lambda x: -x, full=True)
+    assert x == (2, 5, 1)

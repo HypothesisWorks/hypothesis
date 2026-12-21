@@ -171,9 +171,28 @@ class HypothesisFixPositionalKeywonlyArgs(VisitorBasedCodemodCommand):
         "hypothesis.strategies.times",
     )
 
+    # Positional arguments were accepted in the order of the signature at the
+    # time, which is not always the order of the current signature.
+    arguments_added_since: ClassVar = {
+        "hypothesis.strategies.floats": ("allow_subnormal",),
+        "hypothesis.strategies.recursive": ("min_leaves",),
+    }
+    previous_argument_order: ClassVar = {
+        "hypothesis.strategies.characters": (
+            "categories",
+            "exclude_categories",
+            "exclude_characters",
+            "min_codepoint",
+            "max_codepoint",
+            "include_characters",
+        ),
+    }
+
     def leave_Call(self, original_node: cst.Call, updated_node: cst.Call) -> cst.Call:
         """Convert positional to keyword arguments."""
         metadata = self.get_metadata(cst.metadata.QualifiedNameProvider, original_node)
+        # libcst annotates get_metadata's sentinel default as the return type
+        # pyrefly: ignore [not-iterable]
         qualnames = {qn.name for qn in metadata}
 
         # If this isn't one of our known functions, or it has no posargs, stop there.
@@ -198,10 +217,12 @@ class HypothesisFixPositionalKeywonlyArgs(VisitorBasedCodemodCommand):
         except ModuleNotFoundError:
             return updated_node
 
-        # st.floats() has a new allow_subnormal kwonly argument not at the end,
-        # so we do a bit more of a dance here.
-        if qualnames == {"hypothesis.strategies.floats"}:
-            params = [p for p in params if p.name != "allow_subnormal"]
+        (qualname,) = qualnames
+        added = self.arguments_added_since.get(qualname, ())
+        params = [p for p in params if p.name not in added]
+        if order := self.previous_argument_order.get(qualname):
+            by_name = {p.name: p for p in params}
+            params = [by_name[name] for name in order]
 
         if len(updated_node.args) > len(params):
             return updated_node

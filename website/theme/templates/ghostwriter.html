@@ -1,0 +1,147 @@
+{% extends "base.html" %}
+
+{% block title %}{{ page.title }} - {{ SITENAME }}{% endblock title %}
+
+{% block head %}
+<link rel="stylesheet" type="text/css" href="{{ SITEURL }}/theme/ghostwriter.css"/>
+{% endblock head %}
+
+{# The ghostwriter runs under Pyodide, in a worker, using the same Hypothesis
+   wheel as the HypoFuzz demo. See pelicanconf.py for where these come from. #}
+{% block content %}
+<div
+  class="gw"
+  id="ghostwriter"
+  {% include "pyodide-attrs.html" %}
+>
+  <div class="gw__intro">
+    <h1 class="gw__title">Ghostwriter</h1>
+    <p class="gw__tagline">
+      Tired of writing tests? Name some functions, and Hypothesis will write
+      property-based tests for them.
+    </p>
+  </div>
+
+  <form class="gw__controls" id="gw-form">
+    <div class="gw__command">
+      <label class="gw__prompt" for="gw-names">hypothesis write</label>
+      <input
+        class="gw__names"
+        id="gw-names"
+        type="text"
+        spellcheck="false"
+        autocapitalize="off"
+        autocomplete="off"
+        aria-describedby="gw-names-help"
+        placeholder="module, or function names"
+      />
+      <button class="gw-button gw-button--primary" type="submit">Write tests</button>
+    </div>
+    <p class="gw__help" id="gw-names-help">
+      Functions or modules to test, separated by spaces:
+      <code>example</code> for code of your own, or anything in the standard
+      library or on PyPI.
+    </p>
+
+    <div class="gw__presets">
+      <span class="gw__label" id="gw-presets-label">Try</span>
+      <div class="gw__chips" id="gw-presets" role="group" aria-labelledby="gw-presets-label"></div>
+    </div>
+
+    {# open on a big screen, see ghostwriter.js #}
+    <details class="gw__more" id="gw-more">
+    <summary class="gw__label">Options</summary>
+    <div class="gw__options">
+      <fieldset class="gw-field">
+        <legend class="gw__label">Property</legend>
+        <div class="gw-segmented" id="gw-writer" aria-describedby="gw-writer-help"></div>
+      </fieldset>
+      <fieldset class="gw-field">
+        <legend class="gw__label">Style</legend>
+        <div class="gw-segmented" id="gw-style"></div>
+      </fieldset>
+      <fieldset class="gw-field">
+        <legend class="gw__label">Type annotations</legend>
+        <div class="gw-segmented" id="gw-annotate"></div>
+      </fieldset>
+      <div class="gw-field">
+        <label class="gw__label" for="gw-except">Ignore errors</label>
+        <input
+          class="gw__except"
+          id="gw-except"
+          type="text"
+          spellcheck="false"
+          autocapitalize="off"
+          autocomplete="off"
+          placeholder="e.g. ValueError"
+        />
+      </div>
+    </div>
+    <p class="gw__help" id="gw-writer-help"></p>
+
+    <div class="gw__locally">
+      <span class="gw__label">On your machine</span>
+      <code class="gw__cli" id="gw-cli"></code>
+      <button class="gw-button gw-button--quiet" type="button" id="gw-copy-cli">Copy</button>
+    </div>
+    </details>
+  </form>
+
+  <div class="gw__panes">
+    <section class="gw-pane" id="gw-source-pane" aria-labelledby="gw-source-title">
+      <header class="gw-pane__header">
+        <h2 class="gw-pane__title" id="gw-source-title">
+          <span class="gw-pane__file">example.py</span> your code
+        </h2>
+        <div class="gw-pane__actions">
+          <button class="gw-button gw-button--quiet" type="button" id="gw-reset-source">Reset</button>
+        </div>
+      </header>
+      <div class="gw-editor" id="gw-source"></div>
+      <p class="gw-pane__note" id="gw-source-note" hidden></p>
+    </section>
+
+    <section class="gw-pane" id="gw-tests-pane" aria-labelledby="gw-tests-title">
+      <header class="gw-pane__header">
+        <h2 class="gw-pane__title" id="gw-tests-title">
+          <span class="gw-pane__file">test_ghostwritten.py</span>
+          <span id="gw-tests-state">ghostwritten tests</span>
+        </h2>
+        <div class="gw-pane__actions">
+          <button class="gw-button gw-button--quiet" type="button" id="gw-rewrite" hidden>Discard edits</button>
+          <button class="gw-button gw-button--quiet" type="button" id="gw-copy-tests">Copy</button>
+          <button class="gw-button gw-button--quiet" type="button" id="gw-download">Download</button>
+        </div>
+      </header>
+      <div class="gw-editor" id="gw-tests"></div>
+      <p class="gw-pane__note" id="gw-tests-note" hidden></p>
+    </section>
+  </div>
+
+  <section class="gw-pane gw-pane--results" id="gw-results" aria-labelledby="gw-results-title">
+    <header class="gw-pane__header">
+      <h2 class="gw-pane__title" id="gw-results-title">
+        <span class="gw-pane__file">pytest</span>
+        <span class="gw-badge" id="gw-badge" hidden></span>
+      </h2>
+      <div class="gw-pane__actions">
+        <span class="gw__status" id="gw-status" role="status" aria-live="polite"></span>
+        <button class="gw-button gw-button--quiet" type="button" id="gw-stop" hidden>Stop</button>
+        <button class="gw-button gw-button--quiet" type="button" id="gw-share">Copy link</button>
+        <button class="gw-button gw-button--primary" type="button" id="gw-run" title="Ctrl+Enter">
+          Run tests
+        </button>
+      </div>
+    </header>
+    <pre class="gw-terminal" id="gw-output" tabindex="0" aria-label="Test output"></pre>
+  </section>
+
+  <div class="gw-tooltip" id="gw-tooltip" role="tooltip" hidden></div>
+
+  <div class="gw__about page-body">
+    {{ page.content }}
+  </div>
+</div>
+
+<script type="module" src="{{ SITEURL }}/theme/ghostwriter.js"></script>
+{% endblock content %}

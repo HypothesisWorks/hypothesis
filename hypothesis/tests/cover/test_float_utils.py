@@ -72,6 +72,11 @@ def test_next_float_equal(func, val):
 @example(float_constr(1, 4, smallest_nonzero_magnitude=4), -6.0)
 @example(float_constr(-5e-324, -0.0), 3.0)
 @example(float_constr(0.0, 0.0), -0.0)
+@example(float_constr(-1e-310, 1e-310, smallest_nonzero_magnitude=float_info.min), 1.0)
+@example(float_constr(-1e-310, -0.0, smallest_nonzero_magnitude=float_info.min), 1.0)
+@example(float_constr(-math.inf, 5.0, allow_nan=False), math.nan)
+@example(float_constr(allow_nan=False), math.nan)
+@example(float_constr(-5.0, 0.5, smallest_nonzero_magnitude=1.0), 1.875)
 @example(float_constr(-0.0, -0.0), 0.0)
 @given(float_constraints(), st.floats())
 def test_float_clamper(constraints, input_value):
@@ -93,6 +98,7 @@ def test_float_clamper(constraints, input_value):
         # otherwise, we should have clamped to something in the permitted range.
         assert sign_aware_lte(min_value, clamped)
         assert sign_aware_lte(clamped, max_value)
+        assert choice_permitted(clamped, constraints)
 
     # if input_value was permitted in the first place, then the clamped value should
     # be the same as the input value.
@@ -106,3 +112,19 @@ def test_float_clamper(constraints, input_value):
         },
     ):
         assert choice_equal(input_value, clamped)
+
+
+@pytest.mark.parametrize(
+    "min_value, max_value, expected",
+    [
+        (-math.inf, 5.0, -5.0),
+        (5.0, math.inf, 15.0),
+        (5.0, float_info.max, 15.0),
+        (-float_info.max, 5.0, -5.0),
+    ],
+)
+def test_float_clamper_keeps_magnitude_in_huge_ranges(min_value, max_value, expected):
+    clamper = make_float_clamper(
+        min_value, max_value, allow_nan=False, smallest_nonzero_magnitude=0.0
+    )
+    assert clamper(10.0 if max_value == 5.0 else -10.0) == expected

@@ -156,6 +156,21 @@ class CharactersBuilder:
         strategy = _intervals_to_strategy(intervals, description="This character class")
         if multi_chars:
             strategy |= st.sampled_from(sorted(multi_chars))
+        if self._negate and self._flags & re.IGNORECASE:
+            # Case-insensitive matching is not swapcase(): '\u0130' matches 'i',
+            # 'k' matches the Kelvin sign '\u212a', and 's' matches the long s
+            # '\u017f'.  The intervals above only exclude each listed member
+            # and its swapcase, so such characters would be generated even
+            # though they match the class.  Ask the regex engine instead,
+            # mirroring the NOT_LITERAL fix for single-char negation.
+            excluded = "".join(
+                sorted({c for c in self._whitelist_chars if len(c) == 1})
+            )
+            if excluded:
+                loc_flags = self._flags & (re.IGNORECASE | re.ASCII)
+                strategy = strategy.filter(
+                    re.compile(f"[^{re.escape(excluded)}]", loc_flags).fullmatch
+                )
         return strategy
 
     def add_category(self, category):
@@ -232,15 +247,15 @@ class BytesBuilder(CharactersBuilder):
 
 
 @st.composite
-def maybe_pad(draw, regex, strategy, left_pad_strategy, right_pad_strategy):
+def maybe_pad(draw, matcher, strategy, left_pad_strategy, right_pad_strategy):
     """Attempt to insert padding around the result of a regex draw while
     preserving the match."""
     result = draw(strategy)
     left_pad = draw(left_pad_strategy)
-    if left_pad and regex.search(left_pad + result):
+    if left_pad and matcher(left_pad + result):
         result = left_pad + result
     right_pad = draw(right_pad_strategy)
-    if right_pad and regex.search(result + right_pad):
+    if right_pad and matcher(result + right_pad):
         result += right_pad
     return result
 
@@ -270,6 +285,7 @@ def regex_strategy(
     regex: AnyStr | Pattern[AnyStr],
     fullmatch: bool,
     *,
+    match: bool = False,
     alphabet: SearchStrategy | None,
     _temp_jsonschema_hack_no_end_newline: bool = False,
 ) -> SearchStrategy:
@@ -298,7 +314,9 @@ def regex_strategy(
         assert alphabet is not None
         base_padding_strategy: SearchStrategy = st.text(alphabet=alphabet)
         empty: SearchStrategy = st.just("")
-        newline: SearchStrategy = st.just("\n")
+        newline: SearchStrategy = (
+            st.nothing() if chars_not_in_alphabet(alphabet, "\n") else st.just("\n")
+        )
     else:
         base_padding_strategy = st.binary()
         empty = st.just(b"")
@@ -326,7 +344,9 @@ def regex_strategy(
             if _temp_jsonschema_hack_no_end_newline:
                 right_pad = empty
 
-    if parsed[0][0] == sre.AT:
+    if match:
+        left_pad = empty
+    elif parsed[0][0] == sre.AT:
         if parsed[0][1] == sre.AT_BEGINNING_STRING:
             left_pad = empty
         elif parsed[0][1] == sre.AT_BEGINNING:
@@ -335,11 +355,10 @@ def regex_strategy(
             else:
                 left_pad = empty
 
-    base = base_regex_strategy(regex, parsed=parsed, alphabet=alphabet).filter(
-        regex.search
-    )
+    matcher = regex.match if match else regex.search
+    base = base_regex_strategy(regex, parsed=parsed, alphabet=alphabet).filter(matcher)
 
-    return maybe_pad(regex, base, left_pad, right_pad)
+    return maybe_pad(matcher, base, left_pad, right_pad)
 
 
 def _strategy(
@@ -446,41 +465,23 @@ def _strategy(
         elif code == sre.NOT_LITERAL:
             # Regex '[^a]' (negation of a single char)
             c = to_char(value)
-            blacklist = {c}
-            if (
-                context.flags & re.IGNORECASE
-                and re.match(
-                    re.escape(c),
-                    c.swapcase(),
-                    re.IGNORECASE | (context.flags & re.ASCII),
-                )
-                is not None
-            ):
-                # There are a few cases where .swapcase() returns two characters,
-                # but is still a case-insensitive match.  In such cases we add *both*
-                # characters to our blacklist, to avoid doing the wrong thing for
-                # patterns such as r"[^\u0130]+" where "i\u0307" matches.
-                #
-                # (that's respectively 'Latin letter capital I with dot above' and
-                # 'latin latter i' + 'combining dot above'; see issue #2657)
-                #
-                # As a final additional wrinkle, "latin letter capital I" *also*
-                # case-insensitive-matches, with or without combining dot character.
-                # We therefore have to chain .swapcase() calls until a fixpoint.
-                stack = [c.swapcase()]
-                while stack:
-                    for char in stack.pop():
-                        blacklist.add(char)
-                        stack.extend(set(char.swapcase()) - blacklist)
+            if not is_unicode:
+                # bytes patterns case-fold ASCII letters only, like bytes.swapcase()
+                blacklist = {c, c.swapcase()} if context.flags & re.IGNORECASE else {c}
+                return BINARY_CHAR.filter(lambda b: b not in blacklist)
 
-            if is_unicode:
-                return _intervals_to_strategy(
-                    unwrap_strategies(alphabet).intervals
-                    & charmap.query(exclude_characters=blacklist),
-                    description=f"The negated literal {c!r}",
+            strategy = _intervals_to_strategy(
+                unwrap_strategies(alphabet).intervals - IntervalSet.from_string(c),
+                description=f"The negated literal {c!r}",
+            )
+            if context.flags & re.IGNORECASE:
+                # Case-insensitive matching is not swapcase(): '\u0130' matches 'i',
+                # 'k' matches the Kelvin sign '\u212a'.  So we ask the regex engine.
+                loc_flags = context.flags & (re.IGNORECASE | re.ASCII)
+                return strategy.filter(
+                    re.compile(f"[^{re.escape(c)}]", loc_flags).fullmatch
                 )
-            else:
-                return BINARY_CHAR.filter(lambda c: c not in blacklist)
+            return strategy
 
         elif code == sre.CATEGORY:  # pragma: no cover  # python 3.16+
             # For single-element category regexes like '\w' or '[\w]', python 3.16+

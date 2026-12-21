@@ -20,12 +20,12 @@ import asyncio
 import collections
 import dataclasses
 import inspect
+import time
 import unittest
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from io import StringIO
-from time import perf_counter
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -53,7 +53,7 @@ from hypothesis.internal.conjecture.engine import BUFFER_SIZE
 from hypothesis.internal.conjecture.junkdrawer import gc_cumulative_time
 from hypothesis.internal.conjecture.utils import calc_label_from_name
 from hypothesis.internal.healthcheck import fail_health_check
-from hypothesis.internal.observability import PredicateCounts, observability_enabled
+from hypothesis.internal.observability import PredicateCounts
 from hypothesis.internal.reflection import (
     function_digest,
     get_pretty_function_description,
@@ -194,7 +194,7 @@ def get_state_machine_test(
                     # See https://github.com/HypothesisWorks/hypothesis/issues/3618
                     must_stop = True
 
-                start_draw = perf_counter()
+                start_draw = time.perf_counter()
                 start_gc = gc_cumulative_time()
                 if cd.draw_boolean(p=2**-16, forced=must_stop):
                     break
@@ -216,13 +216,15 @@ def get_state_machine_test(
                 draw_label = f"generate:rule:{rule.function.__name__}"
                 cd.draw_times.setdefault(draw_label, 0.0)
                 in_gctime = gc_cumulative_time() - start_gc
-                cd.draw_times[draw_label] += perf_counter() - start_draw - in_gctime
+                cd.draw_times[draw_label] += (
+                    time.perf_counter() - start_draw - in_gctime
+                )
 
                 # Pretty-print the values this rule was called with *before* calling
                 # _add_results_to_targets, to avoid printing arguments which are also
                 # a return value using the variable name they are assigned to.
                 # See https://github.com/HypothesisWorks/hypothesis/issues/2341
-                if print_steps or observability_enabled():
+                if print_steps or cd.observability:
                     data_to_print = {
                         k: machine._pretty_print(v) for k, v in data.items()
                     }
@@ -240,11 +242,13 @@ def get_state_machine_test(
                             data[k] = [machine.names_to_values[item.name] for item in v]
 
                     label = f"execute:rule:{rule.function.__name__}"
-                    start = perf_counter()
+                    start = time.perf_counter()
                     start_gc = gc_cumulative_time()
                     result = machine._call(rule.function, machine, **data)
                     in_gctime = gc_cumulative_time() - start_gc
-                    cd._stateful_run_times[label] += perf_counter() - start - in_gctime
+                    cd._stateful_run_times[label] += (
+                        time.perf_counter() - start - in_gctime
+                    )
 
                     if rule.targets:
                         if isinstance(result, MultipleResults):
@@ -259,7 +263,7 @@ def get_state_machine_test(
                             HealthCheck.return_value,
                         )
                 finally:
-                    if print_steps or observability_enabled():
+                    if print_steps or cd.observability:
                         # 'result' is only used if the step has target bundles.
                         # If it does, and the result is a 'MultipleResult',
                         # then 'print_step' prints a multi-variable assignment.
@@ -546,12 +550,12 @@ class RuleBasedStateMachine(metaclass=StateMachineMeta):
             if (
                 current_build_context().is_final
                 or settings.verbosity >= Verbosity.debug
-                or observability_enabled()
+                or current_build_context().data.observability
             ):
                 output(f"state.{name}()")
-            start = perf_counter()
+            start = time.perf_counter()
             result = self._call(invar.function, self)
-            runtimes[f"execute:invariant:{name}"] += perf_counter() - start
+            runtimes[f"execute:invariant:{name}"] += time.perf_counter() - start
             if result is not None:
                 fail_health_check(
                     settings,
@@ -639,7 +643,6 @@ class Rule:
     arguments: Any
     preconditions: Any
     bundles: tuple["Bundle", ...] = field(init=False)
-    _cached_hash: int | None = field(init=False, default=None)
     _cached_repr: str | None = field(init=False, default=None)
     arguments_strategies: dict[Any, Any] = field(init=False, default_factory=dict)
 
@@ -675,21 +678,6 @@ class Rule:
             ]
             self._cached_repr = f"{self.__class__.__name__}({', '.join(bits)})"
         return self._cached_repr
-
-    def __hash__(self):
-        # sampled_from uses hash in calc_label, and we want this to be fast when
-        # sampling stateful rules, so we cache here.
-        if self._cached_hash is None:
-            self._cached_hash = hash(
-                (
-                    self.targets,
-                    self.function,
-                    tuple(self.arguments.items()),
-                    self.preconditions,
-                    self.bundles,
-                )
-            )
-        return self._cached_hash
 
 
 self_strategy: Final[SearchStrategy[Any]] = st.runner()
@@ -879,14 +867,6 @@ class Bundle(SearchStrategy[Ex]):
         machine = data.draw(self_strategy)
         return not bool(machine.bundle(self.name))
 
-    def __hash__(self) -> int:
-        # Making this hashable means we hit the fast path of "everything is
-        # hashable" in st.sampled_from label calculation when sampling which rule
-        # to invoke next.
-
-        # Mix in "Bundle" for collision resistance
-        return hash(("Bundle", self.name))
-
 
 def consumes(bundle: Bundle[Ex]) -> SearchStrategy[Ex]:
     """When introducing a rule in a RuleBasedStateMachine, this function can
@@ -1016,6 +996,7 @@ def rule(
 
 
 @overload
+# pyrefly: ignore [inconsistent-overload-default]
 def rule(
     *, target: Bundle[Ex], targets: _OmittedArgument = ..., **kwargs: SearchStrategy
 ) -> _RuleWrapper[Ex]: ...
@@ -1108,6 +1089,7 @@ def initialize(
 
 
 @overload
+# pyrefly: ignore [inconsistent-overload-default]
 def initialize(
     *, target: Bundle[Ex], targets: _OmittedArgument = ..., **kwargs: SearchStrategy
 ) -> _RuleWrapper[Ex]: ...

@@ -121,7 +121,11 @@ def lint():
     # in Claude Code remote sessions.
     if os.getenv("CLAUDE_CODE_REMOTE") != "true":
         pip_tool("zizmor", ".github/")
-    vendored_data = ("tlds-alpha-by-domain.txt", "leap-seconds.txt")
+    vendored_data = (
+        "tlds-alpha-by-domain.txt",
+        "leap-seconds.txt",
+        "package-lock.json",
+    )
     codespell(*(p for p in all_files() if p.name not in vendored_data))
 
     failed = False
@@ -298,7 +302,7 @@ def format(*, format_all=False):
                     if l[:2] == "#!":
                         shebang = l
                         continue
-                elif in_header and l.rstrip() == last_header_line:
+                if in_header and l.rstrip() == last_header_line:
                     in_header = False
                     lines = []
                 else:
@@ -491,9 +495,9 @@ def update_python_versions():
 
 
 DJANGO_VERSIONS = {
-    "5.2": "5.2.19",
-    "6.0": "6.0.10",
-    "6.1": "6.1.3",
+    "5.2": "5.2.20",
+    "6.0": "6.0.11",
+    "6.1": "6.1.4",
 }
 
 
@@ -604,6 +608,16 @@ def update_pyodide_versions():
         )
     this_file.write_text(config, encoding="utf-8")
 
+    # the dashboard loads this Pyodide when it runs HypoFuzz in the browser
+    env_file = FRONTEND / ".env.browser"
+    config = env_file.read_text(encoding="utf-8")
+    config = re.sub(
+        f"VITE_PYODIDE_VERSION={vers_re}",
+        f"VITE_PYODIDE_VERSION={pyodide_version}",
+        config,
+    )
+    env_file.write_text(config, encoding="utf-8")
+
     ci_file = ROOT / ".github/workflows/release.yml"
     config = ci_file.read_text(encoding="utf-8")
     for name, var in [
@@ -679,6 +693,23 @@ def update_gha_pins():
         )
 
 
+FRONTEND = Path(HYPOTHESIS, "frontend")
+
+
+def npm(*args):
+    subprocess.check_call(["npm", *args], cwd=FRONTEND)
+
+
+def update_frontend_dependencies():
+    # npm-check-updates is pinned in package-lock.json like everything else, and
+    # we don't let any package run install scripts in this privileged job.
+    npm("ci", "--ignore-scripts")
+    subprocess.check_call(
+        ["npx", "--no-install", "npm-check-updates", "--upgrade"], cwd=FRONTEND
+    )
+    npm("install", "--ignore-scripts")
+
+
 def update_uv():
     subprocess.run(["uv", "self", "update"], check=True)
 
@@ -738,6 +769,7 @@ def upgrade_requirements():
     update_pyodide_versions()
     update_django_versions()
     update_gha_pins()
+    update_frontend_dependencies()
     # Reformat every file, not just changed ones: upgrading the formatters in
     # tools.txt can change how they format files we didn't otherwise touch, and
     # we want those changes in this PR rather than leaking into a later one.
@@ -780,11 +812,16 @@ def documentation():
 
 @task()
 def website():
+    # pelicanconf.py includes the HypoFuzz demo, as built here, in the site
+    build_browser_dashboard()
     subprocess.check_call([sys.executable, "-m", "pelican"], cwd=ROOT / "website")
 
 
 @task()
 def live_website():
+    # Building the demo is slow, so reuse whatever we built last time.
+    if not (FRONTEND / "dist-browser" / "index.html").exists():
+        build_browser_dashboard()
     subprocess.call(
         [sys.executable, "-m", "pelican", "--autoreload", "--listen"],
         cwd=ROOT / "website",
@@ -899,6 +936,7 @@ for key, version in PYTHONS.items():
         "rest",
         "nocover",
         "niche",
+        "hypofuzz",
         "custom",
     ):
         TASKS[f"check-{name}-{subtask}"] = python_tests(
@@ -920,6 +958,7 @@ def standard_tox_task(name, py=ci_version_python):
     )
 
 
+standard_tox_task("py311-oldestfuzz", py="3.11")
 standard_tox_task("py311-pytest62", py="3.11")  # hits "ast.Str is deprecated" in 3.12+
 standard_tox_task("pytest74")
 standard_tox_task("pytest84")
@@ -982,6 +1021,42 @@ def setup_pyodide():
     pyodide = os.path.join(os.path.dirname(python), "pyodide")
     subprocess.check_call([pyodide, "xbuildenv", "install", PYODIDE_VERSION])
     return pyodide
+
+
+@task()
+def build_frontend():
+    npm("ci")
+    npm("run", "build")
+
+
+@task()
+def build_browser_dashboard():
+    """Build a static site which runs HypoFuzz, and its dashboard, entirely in
+    the browser. The result is in hypothesis/frontend/dist-browser."""
+    pyodide = setup_pyodide()
+    out = FRONTEND / "dist-browser"
+    with tempfile.TemporaryDirectory() as wheel_dir:
+        subprocess.check_call(
+            [pyodide, "build", "hypothesis", "--outdir", wheel_dir],
+            cwd=ROOT,
+            env={**os.environ, **rust_build_env(profile="release")},
+        )
+        (wheel,) = Path(wheel_dir).glob("*.whl")
+        npm("ci")
+        subprocess.check_call(
+            ["npm", "run", "build:browser"],
+            cwd=FRONTEND,
+            env={**os.environ, "VITE_HYPOTHESIS_WHEEL": wheel.name},
+        )
+        shutil.copy(wheel, out)
+
+
+@task()
+def check_frontend():
+    npm("ci")
+    npm("run", "format:check")
+    npm("run", "test")
+    npm("run", "build")
 
 
 @task()

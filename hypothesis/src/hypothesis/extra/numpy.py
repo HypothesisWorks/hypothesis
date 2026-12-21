@@ -10,7 +10,6 @@
 
 import importlib
 import math
-import types
 from collections.abc import Mapping, Sequence
 from typing import (
     TYPE_CHECKING,
@@ -46,10 +45,10 @@ from hypothesis.extra._array_helpers import (
     order_check,
     valid_tuple_axes as _valid_tuple_axes,
 )
-from hypothesis.internal.conjecture import utils as cu
 from hypothesis.internal.coverage import check_function
 from hypothesis.internal.reflection import proxies
 from hypothesis.internal.validation import check_type
+from hypothesis.lowlevel import many
 from hypothesis.strategies._internal.lazy import unwrap_strategies
 from hypothesis.strategies._internal.numbers import Real
 from hypothesis.strategies._internal.strategies import (
@@ -58,6 +57,7 @@ from hypothesis.strategies._internal.strategies import (
     T,
     check_strategy,
 )
+from hypothesis.strategies._internal.types import is_a_union
 from hypothesis.strategies._internal.utils import defines_strategy
 from hypothesis.utils.deprecation import note_deprecation
 
@@ -288,8 +288,13 @@ class ArrayStrategy(st.SearchStrategy):
                 f"{result.dtype!r} - possible mismatch of time units in dtypes?"
             ) from err
 
+        stored = result[idx]
+        if self.dtype.kind in "fc" and not isinstance(val, np.generic):
+            # NumPy 2 casts a Python scalar to the dtype of the array scalar it
+            # is compared to, which would hide any loss of precision.
+            stored = stored.item()
         try:
-            elem_changed = self._check_elements and val != result[idx] and val == val
+            elem_changed = self._check_elements and val != stored and val == val
         except Exception as err:  # pragma: no cover
             # This branch only exists to help debug weird behaviour in Numpy,
             # such as the string problems we had a while back.
@@ -372,8 +377,7 @@ class ArrayStrategy(st.SearchStrategy):
 
             needs_fill = np.full(self.array_size, True)
             seen = set()
-            with cu.many(
-                data,
+            with many(
                 min_size=0,
                 max_size=self.array_size,
                 # sqrt isn't chosen for any particularly principled reason. It
@@ -465,7 +469,12 @@ G = TypeVar("G", bound="np.generic")
 
 @overload
 def arrays(
-    dtype: Union["np.dtype[G]", st.SearchStrategy["np.dtype[G]"]],
+    dtype: Union[
+        "np.dtype[G]",
+        "type[G]",
+        st.SearchStrategy["np.dtype[G]"],
+        st.SearchStrategy["type[G]"],
+    ],
     shape: int | st.SearchStrategy[int] | Shape | st.SearchStrategy[Shape],
     *,
     elements: st.SearchStrategy[Any] | Mapping[str, Any] | None = None,
@@ -558,8 +567,13 @@ def arrays(
     """
     # Our dtype argument might be a union, e.g. `np.float64 | np.complex64`; we handle
     # that by turning it into a strategy up-front.
-    if type(dtype) in (getattr(types, "UnionType", object()), Union):
-        dtype = st.one_of(*(from_dtype(np.dtype(d)) for d in dtype.__args__))  # type: ignore
+    if is_a_union(dtype):
+        args = get_args(dtype)
+        for d in args:
+            _reject_dtype_class(d)
+        return st.sampled_from([np.dtype(d) for d in args]).flatmap(
+            lambda d: arrays(d, shape, elements=elements, fill=fill, unique=unique)
+        )
 
     # We support passing strategies as arguments for convenience, or at least
     # for legacy reasons, but don't want to pay the perf cost of a composite
@@ -587,7 +601,11 @@ def arrays(
             return (
                 st.sampled_from(TIME_RESOLUTIONS)
                 .map((dtype.str + "[{}]").format)
-                .flatmap(lambda d: arrays(d, shape=shape, fill=fill, unique=unique))
+                .flatmap(
+                    lambda d: arrays(
+                        d, shape=shape, elements=elements, fill=fill, unique=unique
+                    )
+                )
             )
         elements = from_dtype(dtype, **(elements or {}))
     check_strategy(elements, "elements")
@@ -1262,7 +1280,7 @@ def integer_array_indices(
     shape: Shape,
     *,
     result_shape: st.SearchStrategy[Shape] = array_shapes(),
-    dtype: "np.dtype[I]",
+    dtype: "np.dtype[I] | type[I]",
 ) -> "st.SearchStrategy[tuple[NDArray[I], ...]]": ...
 
 
@@ -1271,7 +1289,7 @@ def integer_array_indices(
     shape: Shape,
     *,
     result_shape: st.SearchStrategy[Shape] = array_shapes(),
-    dtype: "np.dtype[I] | np.dtype[np.signedinteger[Any] | np.bool[bool]]" = np.dtype(
+    dtype: "np.dtype[I] | type[I] | np.dtype[np.signedinteger[Any] | np.bool[bool]]" = np.dtype(
         int
     ),
 ) -> "st.SearchStrategy[tuple[NDArray[I], ...]]":
@@ -1339,7 +1357,7 @@ def integer_array_indices(
 
 def _unpack_dtype(dtype):
     dtype_args = getattr(dtype, "__args__", ())
-    if dtype_args and type(dtype) not in (getattr(types, "UnionType", object()), Union):
+    if dtype_args and not is_a_union(dtype):
         assert len(dtype_args) == 1
         if isinstance(dtype_args[0], TypeVar):
             # numpy.dtype[+ScalarType]
@@ -1363,7 +1381,7 @@ def _dtype_from_args(args):
 
     if dtype is Any:
         return scalar_dtypes()
-    elif type(dtype) in (getattr(types, "UnionType", object()), Union):
+    elif is_a_union(dtype):
         return dtype
     return np.dtype(dtype)
 
@@ -1400,6 +1418,7 @@ def _from_type(thing: type[Ex]) -> st.SearchStrategy[Ex] | None:
 
     if thing == np.dtype:
         # Note: Parameterized dtypes and DTypeLike are not supported.
+        # pyrefly: ignore [bad-return]
         return st.one_of(
             scalar_dtypes(),
             byte_string_dtypes(),
@@ -1420,6 +1439,7 @@ def _from_type(thing: type[Ex]) -> st.SearchStrategy[Ex] | None:
         #     *scalars,
         #     _NestedSequence[Union[*scalars]]
         # ]
+        # pyrefly: ignore [bad-return]
         return st.one_of(
             # *scalars
             base_strats,
@@ -1449,6 +1469,7 @@ def _from_type(thing: type[Ex]) -> st.SearchStrategy[Ex] | None:
         # resolution of ArrayLike, above.
         assert len(args) <= 1
         base_strat = st.from_type(args[0]) if args else base_strats
+        # pyrefly: ignore [bad-return]
         return st.one_of(
             st.lists(base_strat),
             st.recursive(st.tuples(), st.tuples),

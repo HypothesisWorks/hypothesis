@@ -8,6 +8,7 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import sys
 import time
 
 import pytest
@@ -22,7 +23,6 @@ from hypothesis import (
     reject,
     settings,
 )
-from hypothesis.core import StateForActualGivenExecution
 from hypothesis.errors import (
     Flaky,
     FlakyFailure,
@@ -30,8 +30,8 @@ from hypothesis.errors import (
     Unsatisfiable,
     UnsatisfiedAssumption,
 )
+from hypothesis.internal.branches import Tracer
 from hypothesis.internal.conjecture.engine import MIN_TEST_CALLS
-from hypothesis.internal.scrutineer import Tracer
 from hypothesis.stateful import RuleBasedStateMachine, rule
 from hypothesis.strategies import (
     booleans,
@@ -136,9 +136,14 @@ def test_gives_flaky_error_if_assumption_is_flaky():
 def test_flaky_with_context_when_fails_only_under_tracing(monkeypatch):
     # make anything fail under tracing
     monkeypatch.setattr(Tracer, "can_trace", staticmethod(lambda: True))
-    monkeypatch.setattr(Tracer, "__enter__", lambda *_: 1 / 0)
-    # ensure tracing is always entered inside _execute_once_for_engine
-    monkeypatch.setattr(StateForActualGivenExecution, "_should_trace", lambda _: True)
+
+    # except for the final replay
+    def enter(self):
+        if sys._getframe(1).f_code.co_name != "run_engine":
+            raise ZeroDivisionError
+        return self
+
+    monkeypatch.setattr(Tracer, "__enter__", enter)
 
     @given(integers())
     def test(x):

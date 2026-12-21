@@ -27,6 +27,7 @@
 .. |settings.suppress_health_check| replace:: :obj:`settings.suppress_health_check <hypothesis.settings.suppress_health_check>`
 .. |settings.stateful_step_count| replace:: :obj:`settings.stateful_step_count <hypothesis.settings.stateful_step_count>`
 .. |settings.backend| replace:: :obj:`settings.backend <hypothesis.settings.backend>`
+.. |settings.observability| replace:: :obj:`settings.observability <hypothesis.settings.observability>`
 
 .. |~settings.max_examples| replace:: :obj:`~hypothesis.settings.max_examples`
 .. |~settings.database| replace:: :obj:`~hypothesis.settings.database`
@@ -39,6 +40,7 @@
 .. |~settings.suppress_health_check| replace:: :obj:`~hypothesis.settings.suppress_health_check`
 .. |~settings.stateful_step_count| replace:: :obj:`~hypothesis.settings.stateful_step_count`
 .. |~settings.backend| replace:: :obj:`~hypothesis.settings.backend`
+.. |~settings.observability| replace:: :obj:`~hypothesis.settings.observability`
 
 .. |settings.register_profile| replace:: :func:`~hypothesis.settings.register_profile`
 .. |settings.get_profile| replace:: :func:`~hypothesis.settings.get_profile`
@@ -67,6 +69,9 @@
 .. |Verbosity.normal| replace:: :obj:`Verbosity.normal <hypothesis.Verbosity.normal>`
 .. |Verbosity.quiet| replace:: :obj:`Verbosity.quiet <hypothesis.Verbosity.quiet>`
 
+.. |ObservabilityConfig| replace:: :obj:`ObservabilityConfig <hypothesis.ObservabilityConfig>`
+.. |deliver_to_file| replace:: :func:`~hypothesis.observability.deliver_to_file`
+
 .. |HypothesisException| replace:: :obj:`HypothesisException <hypothesis.errors.HypothesisException>`
 .. |HypothesisDeprecationWarning| replace:: :obj:`HypothesisDeprecationWarning <hypothesis.errors.HypothesisDeprecationWarning>`
 .. |NonInteractiveExampleWarning| replace:: :obj:`NonInteractiveExampleWarning <hypothesis.errors.NonInteractiveExampleWarning>`
@@ -81,6 +86,9 @@
 
 
 .. |st.lists| replace:: :func:`~hypothesis.strategies.lists`
+.. |many| replace:: :class:`~hypothesis.lowlevel.many`
+.. |many.reject| replace:: :func:`many.reject() <hypothesis.lowlevel.many.reject>`
+.. |weighted_booleans| replace:: :func:`~hypothesis.lowlevel.weighted_booleans`
 .. |st.integers| replace:: :func:`~hypothesis.strategies.integers`
 .. |st.floats| replace:: :func:`~hypothesis.strategies.floats`
 .. |st.booleans| replace:: :func:`~hypothesis.strategies.booleans`
@@ -142,6 +150,7 @@
 .. |PrimitiveProvider.observe_information_messages| replace:: :func:`~hypothesis.internal.conjecture.providers.PrimitiveProvider.observe_information_messages`
 .. |PrimitiveProvider.per_test_case_context_manager| replace:: :func:`~hypothesis.internal.conjecture.providers.PrimitiveProvider.per_test_case_context_manager`
 .. |PrimitiveProvider.add_observability_callback| replace:: :data:`~hypothesis.internal.conjecture.providers.PrimitiveProvider.add_observability_callback`
+.. |PrimitiveProvider.observability| replace:: :attr:`~hypothesis.internal.conjecture.providers.PrimitiveProvider.observability`
 .. |PrimitiveProvider.span_start| replace:: :func:`~hypothesis.internal.conjecture.providers.PrimitiveProvider.span_start`
 .. |PrimitiveProvider.span_end| replace:: :func:`~hypothesis.internal.conjecture.providers.PrimitiveProvider.span_end`
 .. |PrimitiveProvider.avoid_realization| replace:: :data:`~hypothesis.internal.conjecture.providers.PrimitiveProvider.avoid_realization`
@@ -221,6 +230,9 @@
 .. |observability| replace:: :ref:`observability <observability>`
 .. |Observability| replace:: :ref:`Observability <observability>`
 
+.. |lowlevel| replace:: :mod:`hypothesis.lowlevel`
+.. |hypothesis.lowlevel| replace:: :mod:`hypothesis.lowlevel`
+
 .. |test case| replace:: :term:`test case`
 .. |test cases| replace:: :term:`test cases <test case>`
 .. |explicit example| replace:: :term:`explicit example`
@@ -234,3 +246,5 @@
 .. |choice sequences| replace:: :term:`choice sequences <choice sequence>`
 
 .. |pytest.mark.parametrize| replace:: :ref:`pytest.mark.parametrize <pytest:pytest.mark.parametrize ref>`
+
+.. |in_hypofuzz_run| replace:: :func:`~hypothesis.extra.hypofuzz.in_hypofuzz_run`

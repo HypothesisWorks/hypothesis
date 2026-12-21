@@ -264,7 +264,7 @@ def is_local_module_file(path: str) -> bool:
     return (
         # A path containing site-packages is extremely likely to be
         # ModuleLocation.SITE_PACKAGES. Skip the expensive path lookup here.
-        "/site-packages/" not in path
+        "/site-packages/" not in path.replace("\\", "/")
         # avoid collecting constants from test files
         and not (
             "test" in (p := Path(path)).parts

@@ -1,0 +1,13 @@
+# hypothesis[fuzz], plus what we need to test it.  Unlike fuzzing.in, this has
+# to install on every Python version that we support.
+black
+click
+hypercorn
+libcst
+psutil
+requests
+rich
+starlette
+trio
+watchdog
+-r test.in

@@ -18,12 +18,12 @@ import os
 import sys
 import threading
 import time
-import warnings
 from collections import deque
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, timedelta
+from enum import IntFlag
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock
@@ -38,7 +38,6 @@ from typing import (
 )
 
 from hypothesis.configuration import storage_directory
-from hypothesis.errors import HypothesisWarning
 from hypothesis.internal.conjecture.choice import (
     BooleanConstraints,
     BytesConstraints,
@@ -56,6 +55,7 @@ from hypothesis.internal.intervalsets import IntervalSet
 from hypothesis.utils.deprecation import note_deprecation
 
 if TYPE_CHECKING:
+    from hypothesis.internal.branches import Branch
     from hypothesis.internal.conjecture.data import ConjectureData, Spans, Status
 
 
@@ -69,6 +69,166 @@ CallbackT: TypeAlias = CallbackThreadT | CallbackAllThreadsT
 _callbacks: dict[int | None, list[CallbackThreadT]] = {}
 # callbacks where all_threads=True was set
 _callbacks_all_threads: list[CallbackAllThreadsT] = []
+
+
+_WROTE_TO: set[Path] = set()
+_deliver_to_file_queues: dict[Path, tuple[Lock, deque[bytes]]] = {}
+_deliver_to_file_queues_lock = Lock()
+_evicted_old_observations = False
+
+
+def _evict_old_observations(observed_dir: Path) -> None:
+    # Remove files more than a week old, to cap the size on disk
+    max_age = (date.today() - timedelta(days=8)).isoformat()
+    for p in observed_dir.glob("*.jsonl"):
+        if p.stem < max_age:
+            p.unlink(missing_ok=True)
+
+
+def deliver_to_file(observation: Observation) -> None:  # pragma: no cover
+    """
+    The default |observability| callback, which writes each observation to a
+    `jsonlines <https://jsonlines.org/>`_ file in the ``.hypothesis/observed``
+    directory.
+
+    This callback is thread-safe. Like any observability callback, it may be
+    invoked concurrently from every thread which runs tests; custom callbacks
+    are responsible for their own thread-safety.
+    """
+    global _evicted_old_observations
+    from hypothesis.strategies._internal.utils import to_jsonable
+
+    kind = "testcases" if observation.type == "test_case" else "info"
+    observed_dir = storage_directory("observed")
+    if not _evicted_old_observations:
+        _evicted_old_observations = True
+        _evict_old_observations(observed_dir.path)
+    observed_dir.create_if_missing()
+    observation_p = observed_dir.path / f"{date.today().isoformat()}_{kind}.jsonl"
+    _WROTE_TO.add(observation_p)
+
+    observation_bytes = (
+        json.dumps(to_jsonable(observation, avoid_realization=False)) + "\n"
+    ).encode()
+
+    if (state := _deliver_to_file_queues.get(observation_p)) is None:
+        with _deliver_to_file_queues_lock:
+            state = _deliver_to_file_queues.setdefault(observation_p, (Lock(), deque()))
+    lock, queue = state
+
+    # We want this to be cheap in both single-threaded and contended
+    # multithreaded setups, without a dedicated writer thread. So each caller
+    # enqueues its observation, and then writes out the queue if nobody else is
+    # currently doing so. Re-checking the queue after releasing the lock means
+    # that an observation enqueued just as the previous writer finished is
+    # never left behind.
+    queue.append(observation_bytes)
+    while queue and lock.acquire(blocking=False):
+        try:
+            with observation_p.open(mode="ab") as f:
+                while queue:
+                    f.write(queue.popleft())
+        finally:
+            lock.release()
+
+
+class Coverage(IntFlag):
+    """
+    Which coverage information to collect, for |ObservabilityConfig|.
+    ``False`` and ``True`` are shorthand for ``NONE`` and ``LINES``, and
+    ``LINES | BRANCHES`` collects both.
+
+    ``BRANCHES`` collects the set of branches taken by each test case, as
+    ``observation.metadata.coverage_branches``. That set is designed to be
+    cheap to collect for every test case, and is not included when an
+    observation is serialized.
+    """
+
+    NONE = 0
+    LINES = 1
+    BRANCHES = 2
+
+
+@dataclass(slots=True, frozen=True)
+class ObservabilityConfig:
+    """
+    Fine-grained configuration for the |settings.observability| setting.
+
+    .. warning::
+
+        This class is not yet stable, and may change in a minor release
+        without a deprecation period. For example, the boolean attributes
+        may generalize to enums - distinguishing line and branch coverage, or
+        choice values from choice nodes. ``settings(observability=True)`` is
+        stable, and is the best way to enable observability unless you need
+        the options here.
+
+    Parameters
+    ----------
+
+    coverage : bool
+        Whether to include the ``coverage`` field in test case observations.
+        Defaults to ``True``. Coverage collection may be slow on Python 3.11
+        and earlier.
+    choices : bool
+        Whether to include the ``metadata.choice_nodes`` and
+        ``metadata.choice_spans`` fields in test case observations. Defaults
+        to ``False``, as they can be a substantial amount of data.
+    callbacks : tuple[Callable, ...]
+        The callbacks to deliver each observation to. Defaults to
+        ``(deliver_to_file,)``, which writes observations to the
+        ``.hypothesis/observed`` directory.
+
+        Callbacks are invoked synchronously, on the thread which ran the test
+        case. If tests run on more than one thread, a callback may therefore
+        be invoked concurrently from several threads, and is responsible for
+        its own thread-safety - as |deliver_to_file| is.
+    """
+
+    coverage: bool | Coverage = True
+    choices: bool = False
+    callbacks: tuple[CallbackThreadT, ...] = (deliver_to_file,)
+
+    def __or__(self, other: "ObservabilityConfig | None") -> "ObservabilityConfig":
+        """
+        The union of two configs collects the union of what either config
+        collects, and delivers to the callbacks of both.
+        """
+        if other is None:
+            return self
+        if not isinstance(other, ObservabilityConfig):
+            return NotImplemented
+        return ObservabilityConfig(
+            coverage=Coverage(self.coverage) | Coverage(other.coverage),
+            choices=self.choices or other.choices,
+            callbacks=self.callbacks
+            + tuple(f for f in other.callbacks if f not in self.callbacks),
+        )
+
+    __ror__ = __or__
+
+    @classmethod
+    def current(cls) -> "ObservabilityConfig | None":
+        """
+        The observability configuration in effect for newly-created test cases,
+        or ``None`` if observability is disabled.
+
+        This is |settings.observability|, unioned with a config derived from
+        the legacy callback registry and the ``OBSERVABILITY_COLLECT_COVERAGE``
+        and ``OBSERVABILITY_CHOICES`` globals, if any legacy callbacks are
+        registered.
+        """
+        from hypothesis._settings import settings
+
+        config = settings().observability
+        if _callbacks or _callbacks_all_threads:
+            legacy = cls(
+                coverage=OBSERVABILITY_COLLECT_COVERAGE,
+                choices=OBSERVABILITY_CHOICES,
+                callbacks=(),
+            )
+            config = legacy | config
+        return config
 
 
 @dataclass(slots=True, frozen=False)
@@ -186,6 +346,8 @@ class ObservationMetadata:
     status_reason_location: str | None
     choice_nodes: tuple[ChoiceNode, ...] | None
     choice_spans: Optional["Spans"]
+    # only in memory: see Coverage.BRANCHES
+    coverage_branches: frozenset["Branch"] | None = None
 
     def to_json(self) -> dict[str, Any]:
         data = {
@@ -223,8 +385,9 @@ class ObservationMetadata:
                 ]
             ),
         }
-        # check that we didn't forget one
-        assert len(data) == len(dataclasses.fields(self))
+        # check that we didn't forget one. coverage_branches is deliberately
+        # left out: it is large, and only useful in memory.
+        assert len(data) == len(dataclasses.fields(self)) - 1
         return data
 
 
@@ -321,14 +484,20 @@ def remove_observability_callback(f: CallbackT, /) -> None:
 def observability_enabled() -> bool:
     """
     Returns whether or not Hypothesis considers |observability|
-    to be enabled. Observability is enabled if there is at least one observability
-    callback present.
+    to be enabled, either via |settings.observability| or by a registered
+    observability callback.
 
     Callers might use this method to determine whether they should compute an
     expensive representation that is only used under observability, for instance
     by |alternative backends|.
     """
-    return bool(_callbacks) or bool(_callbacks_all_threads)
+    from hypothesis._settings import settings
+
+    return (
+        bool(_callbacks)
+        or bool(_callbacks_all_threads)
+        or settings().observability is not None
+    )
 
 
 @contextmanager
@@ -346,14 +515,26 @@ def with_observability_callback(
         remove_observability_callback(f)
 
 
-def deliver_observation(observation: Observation) -> None:
+def deliver_observation(
+    observation: Observation, config: ObservabilityConfig | None = None
+) -> None:
     thread_id = threading.get_ident()
+    thread_callbacks = _callbacks.get(thread_id, [])
 
-    for callback in _callbacks.get(thread_id, []):
+    for callback in thread_callbacks:
         callback(observation)
 
-    for callback in _callbacks_all_threads:
-        callback(observation, thread_id)
+    for callback_all in _callbacks_all_threads:
+        callback_all(observation, thread_id)
+
+    if config is not None:
+        # a callback which is also registered globally, such as a provider
+        # passing its on_observation to add_observability_callback, should
+        # still only receive each observation once.
+        registered: list[object] = [*thread_callbacks, *_callbacks_all_threads]
+        for callback in config.callbacks:
+            if callback not in registered:
+                callback(observation)
 
 
 class _TestcaseCallbacks:
@@ -405,6 +586,7 @@ def make_testcase(
     timing: dict[str, float],
     arguments: dict | None = None,
     coverage: dict[str, list[int]] | None = None,
+    coverage_branches: frozenset["Branch"] | None = None,
     phase: str | None = None,
     backend_metadata: dict[str, Any] | None = None,
     status: (
@@ -421,6 +603,8 @@ def make_testcase(
     # We should only be sending observability reports for datas that have finished
     # being modified.
     assert data.frozen
+
+    include_choices = bool(data.observability and data.observability.choices)
 
     if status_reason is not None:
         pass
@@ -467,8 +651,9 @@ def make_testcase(
         "phase": phase,
         "interesting_origin": data.interesting_origin,
         "status_reason_location": status_reason_location,
-        "choice_nodes": data.nodes if OBSERVABILITY_CHOICES else None,
-        "choice_spans": data.spans if OBSERVABILITY_CHOICES else None,
+        "choice_nodes": data.nodes if include_choices else None,
+        "choice_spans": data.spans if include_choices else None,
+        "coverage_branches": coverage_branches,
         **_system_metadata(),
         # unpack last so it takes precedence for duplicate keys
         **(metadata or {}),
@@ -497,60 +682,6 @@ def make_testcase(
     )
 
 
-_WROTE_TO: set[Path] = set()
-_deliver_to_file_queues: dict[Path, tuple[Lock, deque[bytes]]] = {}
-_deliver_to_file_queues_lock = Lock()
-_evicted_old_observations = False
-
-
-def _evict_old_observations(observed_dir: Path) -> None:
-    # Remove files more than a week old, to cap the size on disk
-    max_age = (date.today() - timedelta(days=8)).isoformat()
-    for p in observed_dir.glob("*.jsonl"):
-        if p.stem < max_age:
-            p.unlink(missing_ok=True)
-
-
-def _deliver_to_file(
-    observation: Observation, thread_id: int
-) -> None:  # pragma: no cover
-    global _evicted_old_observations
-    from hypothesis.strategies._internal.utils import to_jsonable
-
-    kind = "testcases" if observation.type == "test_case" else "info"
-    observed_dir = storage_directory("observed")
-    if not _evicted_old_observations:
-        _evicted_old_observations = True
-        _evict_old_observations(observed_dir.path)
-    observed_dir.create_if_missing()
-    observation_p = observed_dir.path / f"{date.today().isoformat()}_{kind}.jsonl"
-    _WROTE_TO.add(observation_p)
-
-    observation_bytes = (
-        json.dumps(to_jsonable(observation, avoid_realization=False)) + "\n"
-    ).encode()
-
-    if (state := _deliver_to_file_queues.get(observation_p)) is None:
-        with _deliver_to_file_queues_lock:
-            state = _deliver_to_file_queues.setdefault(observation_p, (Lock(), deque()))
-    lock, queue = state
-
-    # We want this to be cheap in both single-threaded and contended
-    # multithreaded setups, without a dedicated writer thread. So each caller
-    # enqueues its observation, and then writes out the queue if nobody else is
-    # currently doing so. Re-checking the queue after releasing the lock means
-    # that an observation enqueued just as the previous writer finished is
-    # never left behind.
-    queue.append(observation_bytes)
-    while queue and lock.acquire(blocking=False):
-        try:
-            with observation_p.open(mode="ab") as f:
-                while queue:
-                    f.write(queue.popleft())
-        finally:
-            lock.release()
-
-
 _imported_at = time.time()
 
 
@@ -563,41 +694,46 @@ def _system_metadata() -> dict[str, Any]:
     }
 
 
-#: If ``False``, do not collect coverage information when observability is enabled.
+#: .. warning::
 #:
-#: This is exposed both for performance (as coverage collection can be slow on
-#: Python 3.11 and earlier) and size (if you do not use coverage information,
-#: you may not want to store it in-memory).
+#:     Superseded by ``ObservabilityConfig(coverage=...)`` and will eventually
+#:     be removed. This global now only applies to callbacks registered via
+#:     the legacy |add_observability_callback| interface.
+#:
+#: If ``False``, do not collect coverage information when observability is enabled.
 OBSERVABILITY_COLLECT_COVERAGE = (
     "HYPOTHESIS_EXPERIMENTAL_OBSERVABILITY_NOCOVER" not in os.environ
 )
-#: If ``True``, include the ``metadata.choice_nodes`` and ``metadata.spans`` keys
-#: in test case observations.
-#:
-#: ``False`` by default. ``metadata.choice_nodes`` and ``metadata.spans`` can be
-#: a substantial amount of data, and so must be opted-in to, even when
-#: observability is enabled.
-#:
 #: .. warning::
 #:
-#:     EXPERIMENTAL AND UNSTABLE. We are actively working towards a better
-#:     interface for this as of June 2025, and this attribute may disappear or
-#:     be renamed without notice.
+#:     Superseded by ``ObservabilityConfig(choices=...)`` and will eventually
+#:     be removed. This global now only applies to callbacks registered via
+#:     the legacy |add_observability_callback| interface.
 #:
+#: If ``True``, include the ``metadata.choice_nodes`` and ``metadata.choice_spans``
+#: keys in test case observations.
 OBSERVABILITY_CHOICES = "HYPOTHESIS_EXPERIMENTAL_OBSERVABILITY_CHOICES" in os.environ
 
-if OBSERVABILITY_COLLECT_COVERAGE is False and (
-    sys.version_info[:2] >= (3, 12)
-):  # pragma: no cover
-    warnings.warn(
-        "Coverage data collection should be quite fast in Python 3.12 or later "
-        "so there should be no need to turn coverage reporting off.",
-        HypothesisWarning,
-        stacklevel=2,
-    )
+# The default for settings.observability, which is only ever enabled by the
+# deprecated experimental environment variables. There is deliberately no
+# supported environment variable for observability.
+envvar_observability: ObservabilityConfig | None = None
 
-if (
-    "HYPOTHESIS_EXPERIMENTAL_OBSERVABILITY" in os.environ
-    or OBSERVABILITY_COLLECT_COVERAGE is False
+if any(
+    k.startswith("HYPOTHESIS_EXPERIMENTAL_OBSERVABILITY") for k in os.environ
 ):  # pragma: no cover
-    add_observability_callback(_deliver_to_file, all_threads=True)
+    note_deprecation(
+        "The HYPOTHESIS_EXPERIMENTAL_OBSERVABILITY* environment variables are "
+        "deprecated. Use settings(observability=...) instead, for example via "
+        "a settings profile conditioned on an environment variable of your "
+        "choice.",
+        since="2026-12-15",
+        has_codemod=False,
+    )
+    if (
+        "HYPOTHESIS_EXPERIMENTAL_OBSERVABILITY" in os.environ
+        or OBSERVABILITY_COLLECT_COVERAGE is False
+    ):
+        envvar_observability = ObservabilityConfig(
+            coverage=OBSERVABILITY_COLLECT_COVERAGE, choices=OBSERVABILITY_CHOICES
+        )

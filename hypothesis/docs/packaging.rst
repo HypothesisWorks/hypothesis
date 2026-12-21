@@ -73,6 +73,6 @@ The organisation of the tests is described in the :gh-file:`hypothesis/tests/REA
 Examples
 --------
 
-* `arch linux <https://archlinux.org/packages/extra/any/python-hypothesis/>`_
+* `arch linux <https://archlinux.org/packages/?name=python-hypothesis>`_
 * `fedora <https://src.fedoraproject.org/rpms/python-hypothesis>`_
 * `gentoo <https://packages.gentoo.org/packages/dev-python/hypothesis>`_

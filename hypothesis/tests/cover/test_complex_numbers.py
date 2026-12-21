@@ -18,6 +18,7 @@ from hypothesis.errors import InvalidArgument
 from hypothesis.strategies import complex_numbers
 
 from tests.common.debug import (
+    assert_all_examples,
     assert_no_examples,
     check_can_generate_examples,
     find_any,
@@ -133,3 +134,38 @@ def test_allow_subnormal(allow_subnormal, min_magnitude, max_magnitude):
 def test_allow_subnormal_validation(allow_subnormal):
     with pytest.raises(InvalidArgument):
         check_can_generate_examples(complex_numbers(allow_subnormal=allow_subnormal))
+
+
+@pytest.mark.parametrize(
+    "min_magnitude, width", [(1e-50, 64), (1e-10, 32), (1e-50, 32), (1e-320, 128)]
+)
+@pytest.mark.parametrize("allow_subnormal", [True, False])
+def test_tiny_min_magnitude_excludes_zero(min_magnitude, width, allow_subnormal):
+    s = complex_numbers(
+        min_magnitude=min_magnitude, width=width, allow_subnormal=allow_subnormal
+    )
+    assert_all_examples(s, lambda z: z != 0)
+
+
+@pytest.mark.parametrize("max_magnitude, width", [(1e300, 64), (1e10, 32)])
+def test_max_magnitude_too_large_for_width_is_clamped(max_magnitude, width):
+    s = complex_numbers(max_magnitude=max_magnitude, width=width)
+    assert_all_examples(s, lambda z: math.isfinite(z.real) and math.isfinite(z.imag))
+
+
+@pytest.mark.parametrize("min_magnitude, width", [(1e39, 64), (1e5, 32)])
+def test_min_magnitude_too_large_for_width_is_invalid(min_magnitude, width):
+    with pytest.raises(InvalidArgument):
+        check_can_generate_examples(
+            complex_numbers(min_magnitude=min_magnitude, width=width)
+        )
+
+
+@pytest.mark.parametrize("max_magnitude", [0.1, 0.3, 1e-39])
+@pytest.mark.parametrize("width", [32, 64])
+def test_max_magnitude_which_rounds_up_at_width_is_respected(max_magnitude, width):
+    # e.g. float32(0.1) > 0.1, so the bound on each component is rounded down
+    assert_all_examples(
+        complex_numbers(max_magnitude=max_magnitude, width=width),
+        lambda z: abs(z.real) <= max_magnitude and abs(z.imag) <= max_magnitude,
+    )

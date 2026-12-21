@@ -18,6 +18,7 @@ from contextlib import contextmanager, nullcontext
 from decimal import Decimal
 from random import Random
 from threading import RLock
+from typing import ClassVar
 
 import pytest
 
@@ -42,6 +43,7 @@ from hypothesis.errors import (
     InvalidArgument,
     Unsatisfiable,
 )
+from hypothesis.internal.branches import Tracer
 from hypothesis.internal.compat import WINDOWS, int_to_bytes
 from hypothesis.internal.conjecture.data import ConjectureData, PrimitiveProvider
 from hypothesis.internal.conjecture.engine import ConjectureRunner
@@ -60,12 +62,17 @@ from hypothesis.internal.conjecture.providers import (
 )
 from hypothesis.internal.floats import SIGNALING_NAN, clamp, next_down
 from hypothesis.internal.intervalsets import IntervalSet
-from hypothesis.internal.observability import Observation, _callbacks
+from hypothesis.internal.observability import (
+    ObservabilityConfig,
+    Observation,
+    _callbacks,
+)
 
 from tests.common.debug import check_can_generate_examples, minimal
 from tests.common.utils import (
     capture_observations,
     capture_out,
+    checks_deprecated_behaviour,
 )
 from tests.conjecture.common import nodes
 
@@ -375,7 +382,7 @@ def test_case_lifetime():
         # we create a new provider each time we *try* to generate an input to the
         # test function, but this could be filtered out, discarded as duplicate,
         # etc. We also sometimes try predetermined inputs to the test function,
-        # such as ChoiceTemplate(type="simplest"), which does not entail creating
+        # such as the simplest test case, which does not entail creating
         # providers. These two facts combined mean that the number of inits could be
         # anywhere reasonably close to the number of function calls.
         assert (
@@ -443,7 +450,7 @@ def test_realize():
 
         test_function()
 
-        # first draw is 0 from ChoiceTemplate(type="simplest")
+        # first draw is 0 from the simplest test case
         assert values[0] == 0
         assert all(n == RealizeProvider.REALIZED for n in values[1:])
 
@@ -503,7 +510,7 @@ def test_realization_with_observability():
 
     test_cases = [tc for tc in observations if tc.type == "test_case"]
     assert {tc.representation for tc in test_cases} == {
-        # from the first ChoiceTemplate(type="simplest") example
+        # from the first, simplest example
         "test_function(\n    data=data(...),\n)\nDraw 1: 0",
         # from all other examples
         f"test_function(\n    data=data(...),\n)\nDraw 1: {RealizeProvider.REALIZED}",
@@ -697,6 +704,12 @@ def test_available_providers_deprecation():
     "strategy", [st.integers(), st.text(), st.floats(), st.booleans(), st.binary()]
 )
 def test_can_generate_from_all_available_providers(backend, strategy):
+    if backend == "hypofuzz":
+        # its dependencies are only installed by the hypothesis[fuzz] extra
+        pytest.importorskip("hypothesis.extra.hypofuzz.provider")
+        if not Tracer.can_trace():
+            pytest.skip("HypoFuzz needs to collect coverage")
+
     # note: database=InMemoryExampleDatabase() is for compatibility with HypoFuzz
     # here.
     @given(strategy)
@@ -769,27 +782,32 @@ def test_replay_choices():
 
 
 class ObservationProvider(TrivialProvider):
-    add_observability_callback = True
-
     def __init__(self, conjecturedata: "ConjectureData", /) -> None:
         super().__init__(conjecturedata)
-        # calls to per_test_case_context_manager and on_observation alternate,
-        # starting with per_test_case_context_manager
+        # calls to per_test_case_context_manager and the observability callback
+        # alternate, starting with per_test_case_context_manager
         self.expected = "per_test_case_context_manager"
+
+    @property
+    def observability(self):
+        return ObservabilityConfig(coverage=False, callbacks=(self.observe,))
 
     @contextmanager
     def per_test_case_context_manager(self):
         assert self.expected == "per_test_case_context_manager"
-        self.expected = "on_observation"
+        self.expected = "observe"
         yield
 
-    def on_observation(self, observation: Observation) -> None:
-        assert self.expected == "on_observation"
+    def observe(self, observation: Observation) -> None:
+        assert self.expected == "observe"
         self.expected = "per_test_case_context_manager"
+
+    def on_observation(self, observation):
+        raise AssertionError("not called when observability is defined")
 
 
 @temp_register_backend("observation", ObservationProvider)
-def test_on_observation_alternates():
+def test_observability_callback_alternates():
     @given(st.integers())
     @settings(backend="observation")
     def f(n):
@@ -799,7 +817,7 @@ def test_on_observation_alternates():
 
 
 @temp_register_backend("observation", ObservationProvider)
-def test_on_observation_alternates_on_failure():
+def test_observability_callback_alternates_on_failure():
     @given(st.integers())
     @settings(backend="observation")
     def f(n):
@@ -812,8 +830,55 @@ def test_on_observation_alternates_on_failure():
         f()
 
 
+class ConfigObservationProvider(TrivialProvider):
+    observations: ClassVar[list[Observation]] = []
+    observability = ObservabilityConfig(
+        coverage=False, choices=True, callbacks=(observations.append,)
+    )
+
+
+@temp_register_backend("observation_config", ConfigObservationProvider)
+def test_provider_observability_config():
+    @given(st.integers())
+    @settings(backend="observation_config", max_examples=5)
+    def f(n):
+        pass
+
+    ConfigObservationProvider.observations.clear()
+    f()
+
+    observations = ConfigObservationProvider.observations
+    assert observations
+    assert all(o.type == "test_case" for o in observations)
+    # the provider asked for choices but not coverage, even though
+    # observability is not otherwise enabled
+    assert all(o.metadata.choice_nodes is not None for o in observations)
+    assert all(o.coverage is None for o in observations)
+
+
+class DeprecatedCallbackProvider(TrivialProvider):
+    add_observability_callback = True
+    observations: ClassVar[list[Observation]] = []
+
+    def on_observation(self, observation: Observation) -> None:
+        type(self).observations.append(observation)
+
+
+@temp_register_backend("deprecated_observation", DeprecatedCallbackProvider)
+@checks_deprecated_behaviour
+def test_add_observability_callback_deprecated():
+    @given(st.integers())
+    @settings(backend="deprecated_observation", max_examples=2)
+    def f(n):
+        pass
+
+    DeprecatedCallbackProvider.observations.clear()
+    f()
+    assert DeprecatedCallbackProvider.observations
+
+
 @temp_register_backend("observation", TrivialProvider)
-def test_on_observation_no_override():
+def test_no_observability_by_default():
     @given(st.integers())
     @settings(backend="observation")
     def f(n):
@@ -1141,3 +1206,33 @@ def test_bytestring_draw_boolean_can_return_either_value(p):
             provider_kw={"bytestring": bytestring},
         )
         assert data.draw_boolean(p) is expected
+
+
+def test_hypofuzz_backend_without_its_dependencies_suggests_the_extra(monkeypatch):
+    # a None entry in sys.modules makes the import fail, as for a missing dependency
+    for name in list(sys.modules):
+        if name.startswith("hypothesis.extra.hypofuzz."):
+            monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "sortedcontainers", None)
+
+    @given(st.integers())
+    @settings(backend="hypofuzz", database=InMemoryExampleDatabase())
+    def f(n):
+        pass
+
+    with pytest.raises(ModuleNotFoundError, match="sortedcontainers") as err:
+        f()
+    assert "pip install --upgrade 'hypothesis[fuzz]'" in "".join(err.value.__notes__)
+
+
+def test_other_backends_without_their_dependencies_do_not_suggest_the_extra():
+    with temp_register_backend("missing", "hypothesis_missing_backend.Provider"):
+
+        @given(st.integers())
+        @settings(backend="missing", database=None)
+        def f(n):
+            pass
+
+        with pytest.raises(ModuleNotFoundError) as err:
+            f()
+    assert not hasattr(err.value, "__notes__")

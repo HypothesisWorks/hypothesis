@@ -74,7 +74,6 @@ from hypothesis.control import (
     should_note,
 )
 from hypothesis.errors import (
-    CannotInvert,
     HypothesisSideeffectWarning,
     HypothesisWarning,
     InvalidArgument,
@@ -88,13 +87,17 @@ from hypothesis.internal.charmap import (
     categories as all_categories,
 )
 from hypothesis.internal.compat import (
-    add_note,
     ceil,
     floor,
     get_type_hints,
     is_typed_named_tuple,
 )
-from hypothesis.internal.conjecture.choice import ChoiceT
+from hypothesis.internal.conjecture.choice import (
+    ChoiceT,
+    Impossible,
+    InvertResultT,
+    ValueHole,
+)
 from hypothesis.internal.conjecture.data import ConjectureData
 from hypothesis.internal.conjecture.junkdrawer import equal_values
 from hypothesis.internal.conjecture.utils import (
@@ -106,7 +109,12 @@ from hypothesis.internal.conjecture.utils import (
     identity,
 )
 from hypothesis.internal.entropy import get_seeder_and_restorer
-from hypothesis.internal.floats import float_of
+from hypothesis.internal.floats import (
+    float_of,
+    next_down,
+    next_up,
+    width_smallest_normals,
+)
 from hypothesis.internal.reflection import (
     define_function_signature,
     get_pretty_function_description,
@@ -176,20 +184,21 @@ def booleans() -> SearchStrategy[bool]:
     return BooleansStrategy()
 
 
+EnumT = TypeVar("EnumT", bound=enum.Enum)
+
+
 @overload
 def sampled_from(elements: Sequence[T]) -> SearchStrategy[T]: ...
 
 
 @overload
-def sampled_from(elements: type[enum.Enum]) -> SearchStrategy[Any]:
-    # `SearchStrategy[Enum]` is unreliable due to metaclass issues.
-    ...
+def sampled_from(elements: type[EnumT]) -> SearchStrategy[EnumT]: ...
 
 
 @overload
 def sampled_from(
-    elements: type[enum.Enum] | Sequence[Any],
-) -> SearchStrategy[Any]: ...
+    elements: type[EnumT] | Sequence[T],
+) -> SearchStrategy[EnumT | T]: ...
 
 
 @defines_strategy(eager="try")
@@ -294,7 +303,7 @@ def _gets_first_item(fn: Callable) -> bool:
     # Introspection for either `itemgetter(0)`, or `lambda x: x[0]`
     if isinstance(fn, FunctionType):
         s = get_pretty_function_description(fn)
-        return bool(re.fullmatch(s, r"lambda ([a-z]+): \1\[0\]"))
+        return bool(re.fullmatch(r"lambda ([a-z]+): \1\[0\]", s))
     return isinstance(fn, operator.itemgetter) and repr(fn) == "operator.itemgetter(0)"
 
 
@@ -385,6 +394,7 @@ def lists(
             and elements.end is not None
             and (elements.end - elements.start) <= 255
         ):
+            # pyrefly: ignore [bad-assignment]
             elements = SampledFromStrategy(
                 sorted(range(elements.start, elements.end + 1), key=abs)
                 if elements.end < 0 or elements.start > 0
@@ -1145,29 +1155,38 @@ class BuildsStrategy(SearchStrategy[Ex]):
         )
         return obj
 
-    def _invert(self, value: Any) -> tuple[ChoiceT, ...]:
+    def _invert(self, value: Any) -> InvertResultT:
         if not self.args and not self.kwargs:
-            return ()
+            # do_draw just calls the target, so we can check by doing the
+            # same - though a mismatch proves nothing, as the target need
+            # not return the same value each time.
+            try:
+                if equal_values(self.target(), value):
+                    return ()
+            except Exception:
+                pass
+            return self._hole(value, f"{self!r} did not produce {value!r}")
         if isinstance(self.target, type) and dataclasses.is_dataclass(self.target):
             # builds(MyDataclass, ...) is inspectable: positional args map to
             # fields in declaration order, kwargs map to fields by name.
             if not isinstance(value, self.target):
-                raise CannotInvert(f"{value!r} is not an instance of {self.target!r}")
+                return Impossible(f"{value!r} is not an instance of {self.target!r}")
             field_names = [f.name for f in dataclasses.fields(self.target)]
             pairs = [
                 *zip(field_names, self.args, strict=False),
                 *self.kwargs.items(),
             ]
-            choices: list[ChoiceT] = []
+            choices: list[ChoiceT | ValueHole] = []
             for name, strategy in pairs:
-                try:
-                    choices.extend(strategy._invert(getattr(value, name)))
-                except CannotInvert as exc:
-                    add_note(exc, f"at field {name!r} of {value!r}, strategy={self!r}")
-                    raise
+                sub = strategy._invert(getattr(value, name))
+                if isinstance(sub, Impossible):
+                    return sub.with_note(
+                        f"at field {name!r} of {value!r}, strategy={self!r}"
+                    )
+                choices.extend(sub)
             return tuple(choices)
         # There are other special cases we could add here, in time.
-        raise CannotInvert(f"cannot invert {self!r} (value={value!r})")
+        return self._hole(value, f"cannot invert {self!r} (value={value!r})")
 
     def do_validate(self) -> None:
         tuples(*self.args).validate()
@@ -1421,6 +1440,7 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
             strategy = as_strategy(types._global_type_lookup[thing], thing)
             if strategy is not NotImplemented:
                 return strategy
+        # pyrefly: ignore [bad-argument-type]
         return _from_type(thing.__supertype__)
     if types.is_a_type_alias_type(thing):  # pragma: no cover # covered by 3.12+ tests
         if thing in types._global_type_lookup:
@@ -1463,6 +1483,7 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
             # ForwardRef objects if they are valid Python identifiers.
             # See https://github.com/HypothesisWorks/hypothesis/issues/4542
             if thing.isidentifier():
+                # pyrefly: ignore [bad-argument-type]
                 return deferred(lambda thing=thing: from_type(typing.ForwardRef(thing)))
             raise InvalidArgument(
                 f"Got {thing!r} as a type annotation, but the forward-reference "
@@ -1945,9 +1966,9 @@ def decimals(
         strat = fractions(min_value, max_value).map(fraction_to_decimal)
     # Compose with sampled_from for infinities and NaNs as appropriate
     special: list[Decimal] = []
-    if allow_infinity or (allow_infinity is None and max_value is None):
+    if allow_infinity is not False and max_value is None:
         special.append(Decimal("Infinity"))
-    if allow_infinity or (allow_infinity is None and min_value is None):
+    if allow_infinity is not False and min_value is None:
         special.append(Decimal("-Infinity"))
     if allow_nan or (allow_nan is None and (None in (min_value, max_value))):
         special.extend(map(Decimal, ("NaN", "-NaN", "sNaN", "-sNaN")))
@@ -1996,26 +2017,32 @@ class PermutationStrategy(SearchStrategy):
         fisher_yates_shuffle(data, result)
         return result
 
-    def _invert(self, value: Any) -> tuple[ChoiceT, ...]:
+    def _invert(self, value: Any) -> InvertResultT:
         if not isinstance(value, list) or len(value) != len(self.values):
-            raise CannotInvert(f"{value!r} is not a list of the expected length")
+            return Impossible(f"{value!r} is not a list of the expected length")
         # Reverse the Fisher-Yates shuffle: walk the intermediate array
         # forward, at each step choosing the swap index j whose current
         # element equals the target value at this position.
         current = list(self.values)
-        choices: list[ChoiceT] = []
-        for i, target in enumerate(value[:-1]):
-            for j in range(i, len(current)):
-                if equal_values(current[j], target):
-                    choices.append(j)
-                    current[i], current[j] = current[j], current[i]
-                    break
-            else:
-                raise CannotInvert(f"{value!r} is not a permutation of {self.values!r}")
-        # The last position is fixed by the previous swaps - check that the
-        # input really was a permutation.
-        if current and not equal_values(current[-1], value[-1]):
-            raise CannotInvert(f"{value!r} is not a permutation of {self.values!r}")
+        choices: list[ChoiceT | ValueHole] = []
+        try:
+            for i, target in enumerate(value[:-1]):
+                for j in range(i, len(current)):
+                    if equal_values(current[j], target):
+                        choices.append(j)
+                        current[i], current[j] = current[j], current[i]
+                        break
+                else:
+                    return Impossible(
+                        f"{value!r} is not a permutation of {self.values!r}"
+                    )
+            # The last position is fixed by the previous swaps - check that
+            # the input really was a permutation.
+            if current and not equal_values(current[-1], value[-1]):
+                return Impossible(f"{value!r} is not a permutation of {self.values!r}")
+        except Exception:
+            # comparing user values errored, which proves nothing
+            return self._hole(value, f"could not compare elements of {self!r}")
         return tuple(choices)
 
 
@@ -2262,6 +2289,16 @@ def complex_numbers(
             # https://numpy.org/doc/stable/reference/arrays.scalars.html#complex-floating-point-types
         )
     component_width = width // 2
+    # A max_magnitude larger than the largest finite component is equivalent
+    # to that component, and such a finite min_magnitude cannot be satisfied.
+    component_max = next_down(math.inf, component_width)
+    # (no finite float is too large at width=128, so don't ask a symbolic one)
+    if width < 128 and component_max < min_magnitude < math.inf:
+        raise InvalidArgument(
+            f"{min_magnitude=} is too large for a complex number of {width=}"
+        )
+    if max_magnitude is not None:
+        max_magnitude = min(max_magnitude, component_max)
     allow_kw = {
         "allow_nan": allow_nan,
         "allow_infinity": allow_infinity,
@@ -2281,10 +2318,10 @@ def complex_numbers(
     @composite
     def constrained_complex(draw):
         # We downcast drawn floats to the desired (component) width so we
-        # guarantee the resulting complex values are representable. Note
-        # truncating the mantissa bits with float_of() cannot increase the
-        # magnitude of a float, so we are guaranteed to stay within the allowed
-        # range. See https://github.com/HypothesisWorks/hypothesis/issues/3573
+        # guarantee the resulting complex values are representable. float_of()
+        # rounds to the nearest float, so we then step each bound back inside
+        # the allowed range if that took it outside.
+        # See https://github.com/HypothesisWorks/hypothesis/issues/3573
 
         # Draw the imaginary part, and determine the maximum real part given
         # this and the max_magnitude
@@ -2292,19 +2329,28 @@ def complex_numbers(
             zi = draw(floats(**allow_kw))
             rmax = None
         else:
-            zi = draw(
-                floats(
-                    -float_of(max_magnitude, component_width),
-                    float_of(max_magnitude, component_width),
-                    **allow_kw,
-                )
-            )
-            rmax = float_of(cathetus(max_magnitude, zi), component_width)
+            imax = float_of(max_magnitude, component_width)
+            if imax > max_magnitude:
+                imax = next_down(imax, component_width)
+            zi = draw(floats(-imax, imax, **allow_kw))
+            exact_rmax = cathetus(max_magnitude, zi)
+            rmax = float_of(exact_rmax, component_width)
+            if rmax > exact_rmax:
+                rmax = next_down(rmax, component_width)
         # Draw the real part from the allowed range given the imaginary part
         if min_magnitude == 0 or math.fabs(zi) >= min_magnitude:
             zr = draw(floats(None if rmax is None else -rmax, rmax, **allow_kw))
         else:
-            rmin = float_of(cathetus(min_magnitude, zi), component_width)
+            exact_rmin = cathetus(min_magnitude, zi)
+            rmin = float_of(min(exact_rmin, component_max), component_width)
+            # Rounding to the component width must not take us below the
+            # minimum magnitude, and in particular not to zero.
+            if rmin < exact_rmin:
+                rmin = next_up(rmin, component_width)
+            if not allow_subnormal:
+                rmin = max(rmin, width_smallest_normals(component_width))
+            if rmax is not None:
+                rmin = min(rmin, rmax)
             zr = draw(floats(rmin, rmax, **allow_kw))
         # Order of conditions carefully tuned so that for a given pair of
         # magnitude arguments, we always either draw or do not draw the bool
@@ -2873,8 +2919,9 @@ else:  # pragma: no cover
 def slices(draw: Any, size: int) -> slice:
     """Generates slices that will select indices up to the supplied size
 
-    Generated slices will have start and stop indices that range from -size to size - 1
-    and will step in the appropriate direction. Slices should only produce an empty selection
+    Generated slices will have start indices that range from -size to size - 1,
+    stop indices that range from -size to size, and will step in the appropriate
+    direction. Slices should only produce an empty selection
     if the start and end are the same.
 
     Examples from this strategy shrink toward 0 and smaller values
@@ -2887,24 +2934,31 @@ def slices(draw: Any, size: int) -> slice:
     start = draw(integers(0, size - 1) | none())
     stop = draw(integers(0, size) | none())
 
-    # Limit step size to be reasonable
-    if start is None and stop is None:
-        max_step = size
-    elif start is None:
-        max_step = stop
-    elif stop is None:
-        max_step = start
+    # The direction is determined by start and stop if they differ, and is
+    # otherwise free - except that stepping backwards to stop=size is always
+    # empty, whatever the start.
+    backwards = draw(booleans())
+    if start is not None and stop is not None and start != stop:
+        backwards = stop < start
+    elif stop == size:
+        backwards = False
+
+    # Limit step size to be reasonable, i.e. at most the distance between the
+    # indices which a missing start or stop stand for.
+    if backwards:
+        distance = (size - 1 if start is None else start) - (
+            -1 if stop is None else stop
+        )
     else:
-        max_step = abs(start - stop)
-
-    step = draw(integers(1, max_step or 1))
-
-    if (draw(booleans()) and start == stop) or (stop or 0) < (start or 0):
+        distance = (size if stop is None else stop) - (start or 0)
+    step = draw(integers(1, max(distance, 1)))
+    if backwards:
         step *= -1
 
     if draw(booleans()) and start is not None:
         start -= size
-    if draw(booleans()) and stop is not None:
+    # stop=size is one past the last index, and has no negative equivalent
+    if draw(booleans()) and stop is not None and stop < size:
         stop -= size
     if (not draw(booleans())) and step == 1:
         step = None

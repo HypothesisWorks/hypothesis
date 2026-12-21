@@ -13,6 +13,7 @@ import contextlib
 import inspect
 import json
 import math
+import sys
 import textwrap
 import threading
 import warnings
@@ -25,6 +26,7 @@ from random import Random
 import pytest
 
 import hypothesis.internal.observability
+import hypothesis.observability
 from hypothesis import (
     HealthCheck,
     assume,
@@ -39,24 +41,26 @@ from hypothesis import (
     target,
 )
 from hypothesis.database import InMemoryExampleDatabase
-from hypothesis.errors import StopTest, Unsatisfiable
-from hypothesis.internal.compat import PYPY
+from hypothesis.errors import InvalidArgument, StopTest, Unsatisfiable
+from hypothesis.internal.branches import Tracer
 from hypothesis.internal.conjecture.choice import ChoiceNode, choices_key
 from hypothesis.internal.conjecture.data import ConjectureData, Span
-from hypothesis.internal.coverage import IN_COVERAGE_TESTS
 from hypothesis.internal.escalation import InterestingOrigin
 from hypothesis.internal.floats import SIGNALING_NAN, float_to_int, int_to_float
 from hypothesis.internal.intervalsets import IntervalSet
 from hypothesis.internal.observability import (
     TESTCASE_CALLBACKS,
+    Coverage,
     InfoObservation,
+    ObservabilityConfig,
     TestCaseObservation,
     _callbacks,
     _callbacks_all_threads,
-    _deliver_to_file,
     _evict_old_observations,
     add_observability_callback,
     choices_to_json,
+    deliver_observation,
+    deliver_to_file,
     make_testcase,
     nodes_to_json,
     observability_enabled,
@@ -82,6 +86,10 @@ from tests.common.utils import (
     xfail_on_crosshair,
 )
 from tests.conjecture.common import choices, integer_constr, nodes
+
+needs_tracer = pytest.mark.skipif(
+    not Tracer.can_trace(), reason="PyPy, or coverage has sys.settrace before 3.12"
+)
 
 
 @seed("deterministic so we don't miss some combination of features")
@@ -142,9 +150,7 @@ def test_capture_unnamed_arguments():
         ], test_case
 
 
-@pytest.mark.skipif(
-    PYPY or IN_COVERAGE_TESTS, reason="coverage requires sys.settrace pre-3.12"
-)
+@needs_tracer
 def test_failure_includes_explain_phase_comments():
     @given(st.integers(), st.integers())
     @settings(database=None)
@@ -434,9 +440,7 @@ def test_last_rejected_filter_location_fallbacks():
         assert gave_up.metadata.status_reason_location == expected
 
 
-@pytest.mark.skipif(
-    PYPY or IN_COVERAGE_TESTS, reason="coverage requires sys.settrace pre-3.12"
-)
+@needs_tracer
 def test_minimal_failing_observation():
     @given(st.integers(), st.integers())
     @settings(database=None)
@@ -475,9 +479,58 @@ def test_minimal_failing_observation():
     assert observation.arguments == {"x": 1, "y": 0}
 
 
-@pytest.mark.skipif(
-    PYPY or IN_COVERAGE_TESTS, reason="coverage requires sys.settrace pre-3.12"
-)
+@needs_tracer
+def test_every_test_case_reports_the_lines_it_ran():
+    lines = {}
+
+    # bounded, because observations report very large integers as floats
+    @given(st.integers(-1000, 1000))
+    @settings(database=None, max_examples=20)
+    def test(n):
+        for _ in range(3):
+            if n % 2:
+                lines[1] = sys._getframe().f_lineno
+            else:
+                lines[0] = sys._getframe().f_lineno
+
+    with capture_observations() as observations:
+        test()
+
+    testcases = [tc for tc in observations if tc.type == "test_case"]
+    assert len(testcases) == 20
+    assert {tc.arguments["n"] % 2 for tc in testcases} == {0, 1}
+    for tc in testcases:
+        odd = tc.arguments["n"] % 2
+        assert lines[odd] in tc.coverage[__file__]
+        assert lines[1 - odd] not in tc.coverage[__file__]
+
+
+@needs_tracer
+def test_explains_a_failure_while_reporting_lines():
+    failing_line = None
+
+    @given(st.integers())
+    @settings(database=None)
+    def test(n):
+        nonlocal failing_line
+        if n > 100:
+            failing_line = sys._getframe().f_lineno
+            raise AssertionError
+
+    with capture_observations() as observations, pytest.raises(AssertionError) as err:
+        test()
+
+    assert f"{__file__}:{failing_line}" in "\n".join(err.value.__notes__)
+    failed = [
+        tc
+        for tc in observations
+        if tc.type == "test_case" and tc.status == "failed" and tc.coverage
+    ]
+    assert failed
+    assert all(failing_line in tc.coverage[__file__] for tc in failed)
+
+
+@needs_tracer
 def test_all_failing_observations_have_reproduction_decorator():
     @given(st.integers())
     def test_fails(x):
@@ -836,6 +889,111 @@ def test_observability_callbacks():
         assert not observability_enabled()
 
 
+def test_observability_config_union():
+    def f(observation):
+        pass
+
+    def g(observation):
+        pass
+
+    a = ObservabilityConfig(coverage=False, choices=True, callbacks=(f,))
+    b = ObservabilityConfig(coverage=True, choices=False, callbacks=(f, g))
+    union = ObservabilityConfig(coverage=True, choices=True, callbacks=(f, g))
+    both = ObservabilityConfig(coverage=Coverage.BRANCHES) | ObservabilityConfig()
+    assert both.coverage == Coverage.LINES | Coverage.BRANCHES
+
+    assert a | None == a
+    assert None | a == a
+    assert a | b == union
+    assert b | a == union
+
+    with pytest.raises(TypeError):
+        a | 42
+
+
+@skipif_threading
+@pytest.mark.parametrize("all_threads", [False, True])
+def test_deliver_observation_deduplicates_config_callbacks(all_threads):
+    calls = []
+
+    def f(observation, thread_id=None):
+        calls.append(observation)
+
+    observation = _info_observation("deduplicated")
+    config = ObservabilityConfig(callbacks=(f,))
+
+    with with_observability_callback(f, all_threads=all_threads):
+        deliver_observation(observation, config)
+    assert calls == [observation]
+
+    deliver_observation(observation, config)
+    assert calls == [observation, observation]
+
+
+@skipif_threading
+def test_current_observability_config():
+    with restore_callbacks():
+        _callbacks.clear()
+        _callbacks_all_threads.clear()
+        assert ObservabilityConfig.current() is None
+
+        with with_observability_callback(lambda observation: None):
+            assert ObservabilityConfig.current() == ObservabilityConfig(
+                coverage=hypothesis.internal.observability.OBSERVABILITY_COLLECT_COVERAGE,
+                choices=hypothesis.internal.observability.OBSERVABILITY_CHOICES,
+                callbacks=(),
+            )
+
+
+def test_settings_observability_validation():
+    assert settings(observability=True).observability == ObservabilityConfig()
+    assert settings(observability=False).observability is None
+    assert settings(observability=None).observability is None
+
+    config = ObservabilityConfig(coverage=False, callbacks=(print,))
+    assert settings(observability=config).observability == config
+
+    with pytest.raises(InvalidArgument):
+        settings(observability="an invalid value")
+    with pytest.raises(InvalidArgument):
+        # requires at least one callback when used in settings
+        settings(observability=ObservabilityConfig(callbacks=()))
+
+
+def test_public_observability_module():
+    public = hypothesis.observability
+    internal = hypothesis.internal.observability
+    assert public.__all__
+    for name in public.__all__:
+        assert getattr(public, name) is getattr(internal, name)
+
+
+def test_settings_observability_delivers_to_callbacks():
+    observations = []
+
+    @settings(
+        observability=ObservabilityConfig(
+            coverage=False, choices=True, callbacks=(observations.append,)
+        ),
+        database=None,
+        max_examples=5,
+    )
+    @given(st.integers())
+    def f(n):
+        pass
+
+    f()
+
+    testcases = [o for o in observations if o.type == "test_case"]
+    assert testcases
+    # choices=True collects the choice sequence; coverage=False disables coverage
+    assert all(o.metadata.choice_nodes is not None for o in testcases)
+    assert all(o.coverage is None for o in testcases)
+    assert [o.title for o in observations if o.type == "info"] == [
+        "Hypothesis Statistics"
+    ]
+
+
 @skipif_threading
 def test_observability_callbacks_all_threads():
     thread_id = threading.get_ident()
@@ -1016,7 +1174,7 @@ def test_deliver_to_file_from_many_threads(observed_dir):
     def deliver():
         thread_id = threading.get_ident()
         for i in range(n_observations):
-            _deliver_to_file(_info_observation(f"{thread_id}-{i}"), thread_id)
+            deliver_to_file(_info_observation(f"{thread_id}-{i}"))
 
     run_concurrently(deliver, n=n_threads)
 
@@ -1055,7 +1213,7 @@ def test_deliver_to_file_writes_observations_enqueued_while_finishing(
     # so the writer must notice the new observation and write it too.
     def deliver_from_another_thread():
         t = threading.Thread(
-            target=_deliver_to_file, args=(_info_observation("second"), 0)
+            target=deliver_to_file, args=(_info_observation("second"),)
         )
         t.start()
         t.join()
@@ -1067,7 +1225,7 @@ def test_deliver_to_file_writes_observations_enqueued_while_finishing(
         {path: (_LockWithReleaseHook(deliver_from_another_thread), deque())},
     )
 
-    _deliver_to_file(_info_observation("first"), 0)
+    deliver_to_file(_info_observation("first"))
 
     assert _delivered_titles(observed_dir) == ["first", "second"]
 
@@ -1082,3 +1240,24 @@ def test_evicts_only_old_observations(tmp_path):
 
     assert not old.exists()
     assert recent.exists()
+
+
+def test_failing_explicit_example_is_reported_as_failed():
+    @example(1)
+    @example(2)
+    @settings(database=None)
+    @given(st.integers())
+    def f(x):
+        assert x != 2
+
+    with capture_observations() as observations, pytest.raises(AssertionError):
+        f()
+
+    passed, failed = (
+        tc for tc in observations if tc.how_generated == "explicit example"
+    )
+    assert passed.status == "passed"
+    assert failed.status == "failed"
+    assert failed.status_reason.startswith("AssertionError at ")
+    assert "assert x != 2" in failed.metadata.traceback
+    assert failed.metadata.reproduction_decorator is None

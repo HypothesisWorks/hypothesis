@@ -28,7 +28,12 @@ from hypothesis.strategies import (
     tuples,
 )
 
-from tests.common.debug import check_can_generate_examples, find_any, minimal
+from tests.common.debug import (
+    assert_all_examples,
+    check_can_generate_examples,
+    find_any,
+    minimal,
+)
 from tests.common.utils import checks_deprecated_behaviour, skipif_threading
 
 
@@ -230,3 +235,16 @@ def test_minimal_nonfinite_decimal_is_inf(s):
 @checks_deprecated_behaviour
 def test_decimals_warns_for_inexact_numeric_bounds():
     check_can_generate_examples(decimals(min_value=1e-100))
+
+
+@pytest.mark.parametrize("allow_infinity", [None, True])
+@pytest.mark.parametrize(
+    "kwargs, excluded",
+    [({"min_value": 0}, "-Infinity"), ({"max_value": 0}, "Infinity")],
+)
+def test_decimals_only_include_infinity_on_unbounded_side(
+    allow_infinity, kwargs, excluded
+):
+    s = decimals(**kwargs, allow_nan=False, allow_infinity=allow_infinity)
+    find_any(s, lambda x: x.is_infinite())
+    assert_all_examples(s, lambda x: x != decimal.Decimal(excluded))

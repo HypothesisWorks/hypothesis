@@ -8,6 +8,7 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import time
 import uuid
 
 import pytest
@@ -96,13 +97,9 @@ TestDBs = DatabaseComparison.TestCase
 
 
 def flush_messages(db):
-    # fake redis doesn't have the background polling for pubsub that an actual
-    # redis server does, so we have to flush when we want them.
-    if db._pubsub is None:
-        return
-    # arbitrarily high.
-    for _ in range(100):
-        db._pubsub.get_message()
+    # Messages are handled by a background thread. time.sleep is patched in
+    # our tests, so wait in real time for it to catch up.
+    getattr(time.sleep, "__wrapped__", time.sleep)(0.05)
 
 
 def test_redis_listener():

@@ -62,6 +62,24 @@ ListenerEventT: TypeAlias = (
 ListenerT: TypeAlias = Callable[[ListenerEventT], Any]
 
 
+# Each test stores its minimal ("shrunk") failing examples under a key derived
+# from the test function, and related corpora under the keys below.  The byte
+# suffixes are shared between Hypothesis versions and must not change.
+def unshrunk_key(key: bytes) -> bytes:
+    """The key for failing examples of ``key`` which are not known to be minimal."""
+    return key + b".secondary"
+
+
+def pareto_key(key: bytes) -> bytes:
+    """The key for the pareto front of ``key``, as scored by ``target()``."""
+    return key + b".pareto"
+
+
+def covering_key(key: bytes) -> bytes:
+    """The key for the minimal covering examples of ``key``."""
+    return key + b".hypofuzz.corpus"
+
+
 def _usable_dir(path: StrPathT) -> bool:
     """
     Returns True if the desired path can be used as database path because
@@ -201,7 +219,7 @@ class ExampleDatabase(metaclass=_EDMeta):
     .. note::
 
         While no Hypothesis features currently require change listening, change
-        listening is required by `HypoFuzz <https://hypofuzz.com/>`_.
+        listening is required by :doc:`HypoFuzz </hypofuzz/index>`.
 
     Database methods
     ----------------
@@ -515,14 +533,21 @@ class DirectoryBasedExampleDatabase(ExampleDatabase):
                 try:
                     tmppath.rename(path)
                 except OSError as err:  # pragma: no cover
+                    tmppath.unlink()
                     if err.errno == errno.EXDEV:
                         # Can't rename across filesystem boundaries, see e.g.
                         # https://github.com/HypothesisWorks/hypothesis/issues/4335
+                        # Listeners see a new hardlink as a fully-written new file.
+                        nearby = self.path / tmppath.name
                         try:
-                            path.write_bytes(tmppath.read_bytes())
-                        except OSError:
+                            nearby.write_bytes(value)
+                            os.link(nearby, path)
+                        except FileExistsError:
                             pass
-                    tmppath.unlink()
+                        except (AttributeError, OSError):  # e.g. no hardlink support
+                            path.write_bytes(value)
+                        finally:
+                            nearby.unlink(missing_ok=True)
                 assert not tmppath.exists()
         except OSError:  # pragma: no cover
             pass
@@ -615,8 +640,8 @@ class DirectoryBasedExampleDatabase(ExampleDatabase):
 
                 key = hash_to_key.get(key_hash)
                 if key is None:  # pragma: no cover
-                    # we didn't recognize this key. This shouldn't ever happen,
-                    # but some race condition trickery might cause this.
+                    # we didn't recognize this key. Either this is a temporary file,
+                    # or some race condition trickery caused this.
                     return
 
                 try:
@@ -815,7 +840,7 @@ class GitHubArtifactDatabase(ExampleDatabase):
 
     You can use this for sharing example databases between CI runs and developers, allowing
     the latter to get read-only access to the former. This is particularly useful for
-    continuous fuzzing (i.e. with `HypoFuzz <https://hypofuzz.com/>`_),
+    continuous fuzzing (i.e. with :doc:`HypoFuzz </hypofuzz/index>`),
     where the CI system can help find new failing test cases through fuzzing,
     and developers can reproduce them locally without any manual effort.
 
@@ -1178,6 +1203,7 @@ class BackgroundWriteDatabase(ExampleDatabase):
         self._db = db
         self._queue: Queue[tuple[str, tuple[bytes, ...]]] = Queue()
         self._thread: Thread | None = None
+        self._error: Exception | None = None
 
     def _ensure_thread(self):
         if self._thread is None:
@@ -1196,30 +1222,48 @@ class BackgroundWriteDatabase(ExampleDatabase):
     def _worker(self) -> None:
         while True:
             method, args = self._queue.get()
-            getattr(self._db, method)(*args)
-            self._queue.task_done()
+            try:
+                getattr(self._db, method)(*args)
+            except Exception as err:
+                # Keep writing, and raise this from the next call instead.
+                self._error = self._error or err
+            finally:
+                self._queue.task_done()
 
     def _join(self, timeout: float | None = None) -> None:
         # copy of Queue.join with a timeout. https://bugs.python.org/issue9634
         with self._queue.all_tasks_done:
-            while self._queue.unfinished_tasks:
-                self._queue.all_tasks_done.wait(timeout)
+            self._queue.all_tasks_done.wait_for(
+                lambda: not self._queue.unfinished_tasks, timeout
+            )
+
+    def _raise_error_from_worker(self) -> None:
+        if (err := self._error) is not None:
+            self._error = None
+            raise err
 
     def fetch(self, key: bytes) -> Iterable[bytes]:
         self._join()
+        self._raise_error_from_worker()
         return self._db.fetch(key)
 
-    def save(self, key: bytes, value: bytes) -> None:
+    def _write(self, method: str, args: tuple[bytes, ...]) -> None:
+        if sys.platform == "emscripten":  # pragma: no cover
+            # there are no threads to write from in the background
+            getattr(self._db, method)(*args)
+            return
+        self._raise_error_from_worker()
         self._ensure_thread()
-        self._queue.put(("save", (key, value)))
+        self._queue.put((method, args))
+
+    def save(self, key: bytes, value: bytes) -> None:
+        self._write("save", (key, value))
 
     def delete(self, key: bytes, value: bytes) -> None:
-        self._ensure_thread()
-        self._queue.put(("delete", (key, value)))
+        self._write("delete", (key, value))
 
     def move(self, src: bytes, dest: bytes, value: bytes) -> None:
-        self._ensure_thread()
-        self._queue.put(("move", (src, dest, value)))
+        self._write("move", (src, dest, value))
 
     def _start_listening(self) -> None:
         self._db.add_listener(self._broadcast_change)
@@ -1323,6 +1367,8 @@ def _choices_from_bytes(buffer: bytes, /) -> tuple[ChoiceT, ...]:
             offset, size = _unpack_uleb128(buffer[idx:])
             idx += offset
         chunk = buffer[idx : idx + size]
+        if len(chunk) != size:
+            raise ValueError("truncated choice")
         idx += size
 
         if tag == 1:
