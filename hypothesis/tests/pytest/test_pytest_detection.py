@@ -41,3 +41,19 @@ def test_pytest_plugin_does_not_import_hypothesis():
 def test_plugin_does_not_import_pytest(testdir):
     testdir.makepyfile(DOES_NOT_IMPORT_HYPOTHESIS)
     testdir.runpytest_subprocess().assert_outcomes(passed=1)
+
+
+REPORT_HYPOTHESIS_IMPORTED_AT_EXIT = """
+import sys
+
+def pytest_unconfigure(config):
+    print("hypothesis imported at exit:", "hypothesis" in sys.modules)
+"""
+
+
+def test_plugin_does_not_import_hypothesis_at_exit(testdir):
+    testdir.makeconftest(REPORT_HYPOTHESIS_IMPORTED_AT_EXIT)
+    testdir.makepyfile("def test_does_not_use_hypothesis():\n    pass\n")
+    result = testdir.runpytest_subprocess()
+    result.assert_outcomes(passed=1)
+    result.stdout.fnmatch_lines(["hypothesis imported at exit: False"])

@@ -116,6 +116,7 @@ their individual contributions.
 * `Joshua Boone <https://www.github.com/patchedwork>`_ (joshuaboone4190@gmail.com)
 * `Joshua Munn <https://www.github.com/jams2>`_ (public@elysee-munn.family)
 * `jmhsi <https://www.github.com/jmhsi>`_
+* `Juan Miguel Carceller <https://github.com/jmcarcell>`_
 * `Justin Guida <https://github.com/jguida941>`_ (justinguidascell@gmail.com)
 * `Justus Magin <https://github.com/keewis>`_
 * `jwg4 <https://www.github.com/jwg4>`_

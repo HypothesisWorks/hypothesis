@@ -406,7 +406,11 @@ else:
                 if examples:
                     failing_examples.append(json.loads(examples))
 
-        from hypothesis.internal.observability import _WROTE_TO
+        # Observations can only have been written if Hypothesis was imported, and
+        # importing it here would slow down every test session that doesn't use it.
+        _WROTE_TO = set()
+        if "hypothesis" in sys.modules:
+            from hypothesis.internal.observability import _WROTE_TO
 
         if _WROTE_TO:  # pragma: no cover
             # Observability output is only produced by tests which run pytest
