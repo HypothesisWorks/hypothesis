@@ -1836,13 +1836,12 @@ def test_one_of_bundle_and_other_strategy_draws_from_either():
     class Machine(RuleBasedStateMachine):
         things = Bundle("things")
 
-        @rule(target=things)
-        def add(self):
-            return "from bundle"
-
-        @rule(x=things | just("alternative"))
-        def use(self, x):
+        # A single rule, because swarm testing could disable one of two rules in
+        # every example. The bundle is empty on the first step and not afterwards.
+        @rule(target=things, x=things | just("alternative"))
+        def step(self, x):
             seen.add(x)
+            return "from bundle"
 
     run_state_machine_as_test(Machine, settings=Settings(max_examples=50))
     assert seen == {"from bundle", "alternative"}
