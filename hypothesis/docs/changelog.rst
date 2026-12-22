@@ -18,6 +18,16 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.177.3:
+
+--------------------
+6.177.3 - 2026-12-22
+--------------------
+
+The pytest plugin no longer imports Hypothesis at the end of test sessions
+that did not use it. This saves the import time of Hypothesis in every test
+session of environments where it is installed but not used.
+
 .. _v6.177.2:
 
 --------------------
