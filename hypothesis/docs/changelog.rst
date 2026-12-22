@@ -18,6 +18,15 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.177.2:
+
+--------------------
+6.177.2 - 2026-12-22
+--------------------
+
+Our pytest plugin now uses ``pluginmanager.get_plugin()`` instead of its
+``getplugin()`` alias, which pytest 10 will deprecate.
+
 .. _v6.177.1:
 
 --------------------
