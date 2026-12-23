@@ -28,6 +28,7 @@ Some packages provide strategies directly:
 * :pypi:`hypothesmith` - strategy to generate syntatically-valid Python code.
 * :pypi:`hypothesis-torch` - strategy to generate various `Pytorch <https://pytorch.org/>`_ structures (including tensors and modules).
 * :pypi:`hypothesis-awkward` - strategies to generate arrays, types, and other objects in `Awkward Array <https://awkward-array.org/>`_.
+* :pypi:`hypothesis-paymos` - strategies to generate `Paymos <https://paymos.io/docs/testing>`_ Merchant API v1 payloads, signed webhooks, Hosted Checkout URLs, and RFC 9457 error fixtures.
 
 Others provide a function to infer a strategy from some other schema:
 
