@@ -42,7 +42,7 @@ def test_tracebacks_omit_hypothesis_internals(monkeypatch, env_value, verbosity)
 def test_exception_group_traceback_under_pytest_pdb(request, monkeypatch, usepdb):
     monkeypatch.setattr(request.node.config.option, "usepdb", usepdb)
 
-    @settings(database=None)
+    @settings(database=None, report_multiple_bugs=True, backend="hypothesis")
     @given(st.integers())
     def multi_failure(x):
         if x > 100:
