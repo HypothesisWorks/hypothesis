@@ -17,6 +17,7 @@ from hypothesis.extra.hypofuzz.bayes import (
     MAX_COMMITMENT,
     BehaviorRate,
     Ewma,
+    FirstLookPrior,
     commitment,
     thompson_sample,
 )
@@ -161,3 +162,12 @@ def test_observe_takes_running_totals():
     parts.observe(5, 15)
     assert mean(parts) == mean(whole)
     assert parts.total_seconds == 15
+
+
+def test_first_look_prior_is_soon_corrected():
+    prior = FirstLookPrior()
+    assert prior.seconds_per_behavior == 0.01
+    # slow tests, which discover one behavior every ten seconds
+    for _ in range(3):
+        prior.update(behaviors=1, seconds=10)
+    assert prior.seconds_per_behavior == pytest.approx(10, rel=0.3)

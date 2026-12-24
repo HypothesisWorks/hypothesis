@@ -50,6 +50,7 @@ from hypothesis.extra.hypofuzz import detection
 from hypothesis.extra.hypofuzz.bayes import (
     BehaviorRate,
     Ewma,
+    FirstLookPrior,
     commitment,
     thompson_sample,
 )
@@ -520,14 +521,23 @@ class FuzzTarget:
         """How many seconds we have spent looking for behaviors in this target."""
         return self.rate.total_seconds
 
-    def _update_rates(self) -> None:
+    def update_rate(self, prior: FirstLookPrior) -> None:
+        """Update our posterior with what we've discovered since last time, and
+        the prior for other targets if this is our first look at this one."""
+        first_look = self.age == 0
         by_origin = self.provider.behaviors_by_origin
         self.rate.observe(by_origin[None], self.provider.elapsed_time_mutated)
+        if first_look:
+            prior.update(
+                behaviors=by_origin[None], seconds=self.provider.elapsed_time_mutated
+            )
 
-    def sample_rate(self, random: Random) -> float:
+    def sample_rate(self, random: Random, prior: FirstLookPrior) -> float:
         """Draw from our posterior over how quickly we would discover
         behaviors for this target."""
-        self._update_rates()
+        # the prior is worth one behavior, so it stops mattering soon after we
+        # start on this target.
+        self.rate.prior_seconds = prior.seconds_per_behavior
         return self.rate.sample(random)
 
     @property
@@ -580,6 +590,7 @@ class FuzzWorker:
         # how long it takes to tear down one target's fixtures and set up
         # another's, and when we'll next consider doing so.
         self._switch_cost = Ewma()
+        self._prior = FirstLookPrior()
         self._choose_target_at = -math.inf
         self.db: HypofuzzDatabase | None = None
         self.worker_identity: WorkerIdentity | None = None
@@ -706,6 +717,9 @@ class FuzzWorker:
             assert current is not None
             return current
 
+        for target in targets:
+            target.update_rate(self._prior)
+
         cost = self._switch_cost.seconds
         if current in targets:
             assert current is not None
@@ -724,7 +738,7 @@ class FuzzWorker:
         self._choose_target_at = now + horizon
         return thompson_sample(
             targets,
-            [target.sample_rate(self.random) for target in targets],
+            [target.sample_rate(self.random, self._prior) for target in targets],
             costs=costs,
             horizon=horizon,
         )
@@ -781,8 +795,9 @@ class FuzzWorker:
 
             try:
                 self._switch_to_target(target)
-                # We come back to the hub this often, and stay on this target
-                # for as long as _choose_target says.
+                # We come back to the hub at least this often, or sooner if
+                # _choose_target only wanted to spend so long on this target.
+                deadline = min(deadline, self._choose_target_at)
                 for _ in range(100):
                     if target.has_found_failure:
                         # stop as soon as we find a failure. We don't need to
