@@ -636,7 +636,7 @@ def arrays(
     if cast_elements:
         elements = unwrapped.mapped_strategy
         if getattr(unwrapped, "force_has_reusable_values", False):
-            elements.force_has_reusable_values = True  # type: ignore
+            elements.force_has_reusable_values = True
     if isinstance(shape, int):
         shape = (shape,)
     shape = tuple(shape)
@@ -1370,7 +1370,7 @@ def integer_array_indices(
         np.issubdtype(dtype, np.integer), f"{dtype=} must be an integer dtype"
     )
     check_argument(
-        max(shape) - 1 <= np.iinfo(dtype).max,
+        max(shape) - 1 <= np.iinfo(dtype).max,  # type: ignore
         f"{dtype=} cannot represent every index into an array of {shape=}",
     )
     signed = np.issubdtype(dtype, np.signedinteger)
