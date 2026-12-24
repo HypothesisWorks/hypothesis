@@ -12,6 +12,7 @@ import os
 import sys
 import textwrap
 import threading
+import types
 from types import SimpleNamespace
 
 import pytest
@@ -223,8 +224,7 @@ def test_collects_the_lines_of_each_use():
         seen.append(tracer.lines.keys() & lines_of(loop))
         assert not tracer.branches
     assert seen[0] == seen[1] == seen[2] == lines_of(loop)
-    # and the events we gave it are gone, so that they don't starve other tools
-    assert not line_events(loop.__code__)
+    assert line_events(loop.__code__)
 
 
 @needs_monitoring
@@ -276,9 +276,7 @@ def test_code_loses_the_events_which_nobody_wants():
 
     with Tracer(lines=True):
         loop(10)
-    # we take the line events off as soon as nobody wants them, because on
-    # Python 3.12 and 3.13 they would starve other tools' INSTRUCTION events
-    assert local_events() == 0
+    assert local_events() == sys.monitoring.events.LINE
     for _ in range(2):
         with Tracer(branches=True) as tracer:
             loop(10)
@@ -288,8 +286,37 @@ def test_code_loses_the_events_which_nobody_wants():
         loop(10)
     assert lines_of(loop) <= tracer.lines.keys()
     assert within(tracer.branches, loop)
-    # the branches stay, because HypoFuzz wants them from the next test case
+    assert local_events() == sys.monitoring.events.LINE | branches._BRANCH_EVENT_SET
+    branches.stop_listening_to_lines()
+    # a fuzzer wants branches from the next run too
     assert local_events() == branches._BRANCH_EVENT_SET
+    with Tracer(lines=True) as tracer:
+        loop(10)
+        branches.stop_listening_to_lines()  # does nothing while we're tracing
+        source_to_trace(True)
+    assert lines_of(loop) <= tracer.lines.keys()
+    assert lines_of(source_to_trace) & tracer.lines.keys()
+    branches.stop_listening_to_lines()
+    assert not local_events()
+
+
+@needs_monitoring
+@pytest.mark.parametrize("stop", [branches.stop_listening_to_lines, branches.uninstall])
+def test_equal_code_objects_each_lose_their_events(stop):
+    def first():
+        return 1
+
+    second = types.FunctionType(first.__code__.replace(), {})
+    assert first.__code__ == second.__code__
+    assert first.__code__ is not second.__code__
+    with Tracer(lines=True):
+        first()
+        second()
+    assert line_events(first.__code__)
+    assert line_events(second.__code__)
+    stop()
+    assert not line_events(first.__code__)
+    assert not line_events(second.__code__)
 
 
 @needs_monitoring

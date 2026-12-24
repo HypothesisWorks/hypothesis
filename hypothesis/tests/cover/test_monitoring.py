@@ -8,7 +8,6 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
-import dis
 import sys
 
 import pytest
@@ -17,7 +16,6 @@ from hypothesis import given, settings, strategies as st
 from hypothesis.errors import HypothesisWarning
 from hypothesis.internal import branches
 from hypothesis.internal.branches import TOOL_ID
-from hypothesis.internal.compat import PYPY
 
 from tests.common.utils import skipif_threading
 
@@ -77,70 +75,28 @@ def test_never_listens_to_the_lines_of_all_code(monkeypatch):
     assert sys.monitoring.get_tool(TOOL_ID) == branches.TOOL_NAME
 
 
-def make_target():
-    def target(x):
-        return abs(
-            x,
-        )
-
-    return target
-
-
-def instruction_events_at_the_call(function):
-    """Run function once, and count another tool's INSTRUCTION events at its call.
-
-    A LINE callback which returns ``DISABLE`` makes CPython 3.12 and 3.13 skip
-    other tools' INSTRUCTION events at the same instruction (gh-5055).
-    """
-    monitoring = sys.monitoring
-    tool = monitoring.DEBUGGER_ID
-    if monitoring.get_tool(tool) is not None:
-        pytest.skip("the debugger's tool id is already taken")
-    code = function.__code__
-    call = next(i.offset for i in dis.get_instructions(code) if i.opname == "CALL")
-    heard = []
-
-    def on_instruction(seen, offset):
-        if seen is code and offset == call:
-            heard.append(offset)
-
-    monitoring.use_tool_id(tool, "test")
-    try:
-        monitoring.register_callback(
-            tool, monitoring.events.INSTRUCTION, on_instruction
-        )
-        monitoring.set_local_events(tool, code, monitoring.events.INSTRUCTION)
-        function(1)
-    finally:
-        monitoring.set_local_events(tool, code, 0)
-        monitoring.register_callback(tool, monitoring.events.INSTRUCTION, None)
-        monitoring.free_tool_id(tool)
-    return len(heard)
-
-
 @skipif_threading
-@pytest.mark.skipif(
-    PYPY, reason="PyPy does not skip INSTRUCTION events for disabled LINE events"
-)
-def test_other_tools_hear_instructions_after_explaining_a_failure():
-    # gh-5055: we take our line events off the code objects which have them when
-    # the last tracer which wanted lines exits, so that another tool which
-    # watches instructions still hears about them after a failing test.
-    branches.uninstall()
-    assert instruction_events_at_the_call(make_target()) == 1
+def test_stops_listening_to_lines_when_the_run_ends():
+    def line_events():
+        return sys.monitoring.get_local_events(TOOL_ID, target.__code__)
+
+    def target(x):
+        listening.add(line_events())
+        return x
+
+    listening = set()
 
     @settings(database=None)
     @given(st.integers())
     def f(x):
-        assert x < 5
+        assert target(x) < 5
 
     with pytest.raises(AssertionError):
         f()
 
-    # a function which has never run before, so which Hypothesis would have
-    # given line events as it started
-    target = make_target()
-    assert not sys.monitoring.get_local_events(TOOL_ID, target.__code__) & (
-        sys.monitoring.events.LINE
-    )
-    assert instruction_events_at_the_call(target) == 1
+    assert sys.monitoring.events.LINE in listening
+    assert not line_events()
+    # nor do we start again, if another tool restarts our events
+    sys.monitoring.restart_events()
+    target(1)
+    assert not line_events()
