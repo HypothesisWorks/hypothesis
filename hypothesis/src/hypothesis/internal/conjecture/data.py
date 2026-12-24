@@ -1389,6 +1389,7 @@ class ConjectureData:
     def draw(
         self,
         strategy: "SearchStrategy[Ex]",
+        *,
         observe_as: str | None = None,
     ) -> "Ex":
         from hypothesis.strategies._internal.lazy import unwrap_strategies

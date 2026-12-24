@@ -101,9 +101,11 @@ def test_basic_range_indexes(ix):
 @settings(suppress_health_check=[HealthCheck.too_slow])
 @given(st.data())
 def test_generate_arbitrary_indices(data):
-    min_size = data.draw(st.integers(0, 10), "min_size")
-    max_size = data.draw(st.none() | st.integers(min_size, min_size + 10), "max_size")
-    unique = data.draw(st.booleans(), "unique")
+    min_size = data.draw(st.integers(0, 10), label="min_size")
+    max_size = data.draw(
+        st.none() | st.integers(min_size, min_size + 10), label="max_size"
+    )
+    unique = data.draw(st.booleans(), label="unique")
     dtype = data.draw(
         st.one_of(
             npst.boolean_dtypes(),
@@ -112,9 +114,9 @@ def test_generate_arbitrary_indices(data):
             npst.datetime64_dtypes(endianness="="),
             npst.timedelta64_dtypes(endianness="="),
         ).filter(supported_by_pandas),
-        "dtype",
+        label="dtype",
     )
-    pass_elements = data.draw(st.booleans(), "pass_elements")
+    pass_elements = data.draw(st.booleans(), label="pass_elements")
 
     converted_dtype = pandas.Index([], dtype=dtype).dtype
 

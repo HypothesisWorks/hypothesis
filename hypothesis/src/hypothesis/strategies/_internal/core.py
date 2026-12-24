@@ -48,6 +48,7 @@ from inspect import (
 from re import Pattern
 from types import EllipsisType, FunctionType, GenericAlias
 from typing import (
+    TYPE_CHECKING,
     Annotated,
     Any,
     Concatenate,
@@ -2061,6 +2062,25 @@ def permutations(values: Sequence[T]) -> SearchStrategy[list[T]]:
     return PermutationStrategy(values)
 
 
+def _label_from_args(name: str, args: tuple[Any, ...], label: Any) -> Any:
+    if not args:
+        return label
+    if len(args) > 1 or label is not None:
+        raise TypeError(
+            f"{name}() takes a strategy and an optional label= keyword argument, "
+            f"but got {len(args)} extra positional argument(s)"
+            + ("" if label is None else f" as well as {label=}")
+        )
+    note_deprecation(
+        f"Passing the label as a positional argument is deprecated; "
+        f"use {name}(strategy, label=...) instead.",
+        since="RELEASEDAY",
+        has_codemod=False,
+        stacklevel=2,
+    )
+    return args[0]
+
+
 class CompositeStrategy(SearchStrategy):
     def __init__(self, definition, args, kwargs):
         super().__init__()
@@ -2069,7 +2089,14 @@ class CompositeStrategy(SearchStrategy):
         self.kwargs = kwargs
 
     def do_draw(self, data):
-        return self.definition(data.draw, *self.args, **self.kwargs)
+        def draw(strategy: SearchStrategy[Ex], *args: Any, label: Any = None) -> Ex:
+            label = _label_from_args("draw", args, label)
+            if label is None:
+                return data.draw(strategy)
+            where = f"in @st.composite {self.definition.__name__}"
+            return _data_object(data)(strategy, label=f"{label}, {where}")
+
+        return self.definition(draw, *self.args, **self.kwargs)
 
     def calc_label(self) -> int:
         return combine_labels(
@@ -2084,13 +2111,21 @@ class DrawFn(Protocol):
 
     .. code-block:: python
 
-        def draw(strategy: SearchStrategy[Ex], label: object = None) -> Ex: ...
+        def draw(strategy: SearchStrategy[Ex], *, label: object = None) -> Ex: ...
 
         @composite
         def list_and_index(draw: DrawFn) -> tuple[int, str]:
             i = draw(integers())  # type of `i` inferred as 'int'
             s = draw(text())  # type of `s` inferred as 'str'
             return i, s
+
+    ``draw`` is API-compatible with :meth:`data.draw()
+    <hypothesis.strategies.DataObject.draw>`, so that code which draws values
+    can be shared between :func:`@composite <hypothesis.strategies.composite>`
+    strategies and tests using :func:`~hypothesis.strategies.data` - and a
+    ``data`` object can itself be called, like ``draw``.  If you
+    pass the keyword-only ``label`` argument, the drawn value is reported in
+    the output of a failing test case, just like a labelled ``data.draw()``.
     """
 
     def __init__(self):
@@ -2103,7 +2138,7 @@ class DrawFn(Protocol):
     # We define this as a callback protocol because a simple typing.Callable is
     # insufficient to fully represent the interface, due to the optional `label`
     # parameter.
-    def __call__(self, strategy: SearchStrategy[Ex], label: object = None) -> Ex:
+    def __call__(self, strategy: SearchStrategy[Ex], *, label: object = None) -> Ex:
         raise NotImplementedError
 
 
@@ -2483,8 +2518,11 @@ class DataObject:
     def __repr__(self) -> str:
         return "data(...)"
 
-    def draw(self, strategy: SearchStrategy[Ex], label: Any = None) -> Ex:
-        """Like :obj:`~hypothesis.strategies.DrawFn`."""
+    def __call__(self, strategy: SearchStrategy[Ex], *, label: Any = None) -> Ex:
+        """Equivalent to :meth:`~hypothesis.strategies.DataObject.draw`, so that
+        a ``data`` object can be used anywhere that expects the ``draw`` function
+        of a :func:`@composite <hypothesis.strategies.composite>` strategy.
+        """
         check_strategy(strategy, "strategy")
         self.count += 1
         desc = f"Draw {self.count}{'' if label is None else f' ({label})'}"
@@ -2507,12 +2545,35 @@ class DataObject:
             note(printer.getvalue())
         return result
 
+    if TYPE_CHECKING:
+        draw = __call__
+    else:
+
+        def draw(self, strategy, *args, label=None):
+            """Draw a value from ``strategy``.  If the keyword-only ``label`` is
+            given, it is used to identify this draw in the output of a failing
+            test case.
+
+            This has the same signature as the ``draw`` function passed to
+            :func:`@composite <hypothesis.strategies.composite>` strategies -
+            see :obj:`~hypothesis.strategies.DrawFn` - so that code which draws
+            values can be shared between the two.
+            """
+            return self(strategy, label=_label_from_args("data.draw", args, label))
+
+        # Positional labels are deprecated, so we don't document them.
+        draw.__signature__ = get_signature(__call__)
+
+
+def _data_object(data: ConjectureData) -> DataObject:
+    if data._shared_data_strategy is None:
+        data._shared_data_strategy = DataObject(data)
+    return data._shared_data_strategy
+
 
 class DataStrategy(SearchStrategy):
     def do_draw(self, data):
-        if data._shared_data_strategy is None:
-            data._shared_data_strategy = DataObject(data)
-        return data._shared_data_strategy
+        return _data_object(data)
 
     def __repr__(self) -> str:
         return "data()"
@@ -2587,6 +2648,11 @@ def data() -> SearchStrategy[DataObject]:
         Failing test case: test_draw_sequentially(data=data(...))
         Draw 1 (First number): 0
         Draw 2 (Second number): 0
+
+    You can also call ``data(...)`` directly, with the same arguments as
+    ``data.draw(...)``.  This makes ``data`` interchangeable with the ``draw``
+    function of a |st.composite| strategy, so that you can share helper
+    functions which draw values between the two.
 
     Examples from this strategy shrink by shrinking the output of each draw call.
     """
