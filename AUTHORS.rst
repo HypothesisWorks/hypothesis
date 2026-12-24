@@ -210,6 +210,7 @@ their individual contributions.
 * `Tim Martin <https://www.github.com/timmartin>`_ (tim@asymptotic.co.uk)
 * `Tom McDermott <https://www.github.com/sponster-au>`_ (sponster@gmail.com)
 * `Tom Milligan <https://www.github.com/tommilligan>`_ (code@tommilligan.net)
+* `tncraft2011-webdeveloper <https://github.com/tncraft2011-webdeveloper>`_
 * `Tyler Gibbons <https://www.github.com/kavec>`_ (tyler.gibbons@flexport.com)
 * `Tyler Nickerson <https://www.github.com/nmbrgts>`_
 * `Vikash Gopalak <https://github.com/vikashgops>`_

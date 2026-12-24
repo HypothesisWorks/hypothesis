@@ -4,7 +4,11 @@ set -e -o xtrace
 HERE="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 cd "$HERE/.."
 
-pip install .
+# Install the versions pinned in our lockfile, so that a new release of some
+# dependency can't break our CI until we upgrade the lockfile.
+INSTALL="uv pip install -c ../requirements/constraints.txt"
+
+$INSTALL .
 
 
 PYTEST="python -bb -X dev -m pytest -nauto --durations-min=1.0"
@@ -17,75 +21,68 @@ PYTHONOPTIMIZE=2 $PYTEST \
     tests/cover/test_testdecorators.py
 
 # Run tests for each extra module while the requirements are installed
-pip install ".[pytz, dateutil, zoneinfo]"
+$INSTALL ".[pytz, dateutil, zoneinfo]"
 $PYTEST tests/datetime/
-pip uninstall -y pytz python-dateutil
+uv pip uninstall pytz python-dateutil
 
-pip install ".[dpcontracts]"
+$INSTALL ".[dpcontracts]"
 $PYTEST tests/dpcontracts/
-pip uninstall -y dpcontracts
+uv pip uninstall dpcontracts
 
-pip install attrs
+$INSTALL attrs
 $PYTEST tests/attrs/
-pip uninstall -y attrs
+uv pip uninstall attrs
 
-pip install scipy
+$INSTALL scipy
 $PYTEST tests/scipy/
-pip uninstall -y scipy
+uv pip uninstall scipy
 
-# use pinned redis version instead of inheriting from fakeredis
-pip install "$(grep '^redis==' ../requirements/coverage.txt)"
-pip install "$(grep 'fakeredis==' ../requirements/coverage.txt)"
-pip install "$(grep 'typing-extensions==' ../requirements/coverage.txt)"
+$INSTALL redis fakeredis
+$INSTALL typing-extensions
 $PYTEST tests/redis/
-pip uninstall -y redis fakeredis
+uv pip uninstall redis fakeredis
 
 $PYTEST tests/typing_extensions/
 if [ "$HYPOTHESIS_PROFILE" != "crosshair" ]; then
-  pip uninstall -y typing-extensions
+  uv pip uninstall typing-extensions
 fi
 
-pip install "$(grep 'annotated-types==' ../requirements/coverage.txt)"
+$INSTALL annotated-types
 $PYTEST tests/test_annotated_types.py
-pip uninstall -y annotated-types
+uv pip uninstall annotated-types
 
-pip install ".[lark]"
-pip install "$(grep -m 1 -oE 'lark>=([0-9.]+)' ../hypothesis/pyproject.toml | tr '>' =)"
+$INSTALL ".[lark]"
+uv pip install "$(grep -m 1 -oE 'lark>=([0-9.]+)' ../hypothesis/pyproject.toml | tr '>' =)"
 $PYTEST -Wignore tests/lark/
-pip install "$(grep 'lark==' ../requirements/coverage.txt)"
+$INSTALL lark
 $PYTEST tests/lark/
-pip uninstall -y lark
+uv pip uninstall lark
 
 if [ "$(python -c $'import platform, sys; print(sys.version_info.releaselevel == \'final\' and platform.python_implementation() not in ("PyPy", "GraalVM"))')" = "True" ] ; then
-  pip install ".[codemods,cli]"
+  $INSTALL ".[codemods,cli]"
   $PYTEST tests/codemods/
 
-  if [ "$(python -c 'import sys; print(sys.version_info[:2] == (3, 11))')" = "True" ] ; then
-    # Per SPEC-0, this is the last version to support Python 3.11
-    pip install numpy==2.4.6
-  else
-    pip install "$(grep 'numpy==' ../requirements/coverage.txt)"
-  fi
+  $INSTALL numpy
 
-  pip install "$(grep -E 'black(==| @)' ../requirements/coverage.txt)"
+  $INSTALL black
   $PYTEST tests/patching/
-  pip uninstall -y libcst
+  uv pip uninstall libcst
 
   # One of the ghostwriter tests uses attrs (though hypothesis[ghostwriter] does not require attrs).
-  pip install attrs
+  $INSTALL attrs
   $PYTEST tests/ghostwriter/
-  pip uninstall -y attrs
-  pip uninstall -y black
+  uv pip uninstall attrs
+  uv pip uninstall black
 
   if [ "$HYPOTHESIS_PROFILE" != "crosshair" ] ; then
     # Crosshair tracer is not compatible with no-gil
     if [ "$(python -c "import sys; print('free-threading' in sys.version)")" != "True" ] ; then
       # Run twice, interleaved by other tests, to make it more probable to tickle any problems
       # from accidentally caching/retaining crosshair proxy objects
-      pip install pytest-repeat
-      pip install -r ../requirements/crosshair.txt
+      $INSTALL pytest-repeat
+      uv pip install -r ../requirements/crosshair.txt
       # requirements/crosshair.txt pins hypothesis. Re-override it with our local changes
-      pip install .
+      uv pip install .
       $PYTEST --count=2 --repeat-scope=session tests/numpy tests/crosshair
       # ...but running twice takes time, don't overdo it
       $PYTEST tests/array_api

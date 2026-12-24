@@ -10,57 +10,52 @@ for k, v in sorted(dict(os.environ).items()):
     print("%s=%s" % (k, v))
 '
 
-pip install .
+# Install the versions pinned in our lockfile, so that a new release of some
+# dependency can't break our CI until we upgrade the lockfile.
+INSTALL="uv pip install -c ../requirements/constraints.txt"
+
+$INSTALL .
 
 
 PYTEST="python -bb -X dev -m pytest -nauto --durations-min=1.0"
-
-if [ "$(python -c 'import sys; print(sys.version_info[:2] == (3, 11))')" = "True" ] ; then
-  # Per SPEC-0, this is the last version to support Python 3.11
-  NUMPY="numpy==2.4.6"
-else
-  NUMPY="$(grep 'numpy==' ../requirements/coverage.txt)"
-fi
 
 # Run all the no-extra-dependency tests for this version (except slow nocover tests)
 $PYTEST tests/cover tests/pytest
 
 # Run tests for each extra module while the requirements are installed
-pip install ".[pytz, dateutil, zoneinfo]"
+$INSTALL ".[pytz, dateutil, zoneinfo]"
 $PYTEST tests/datetime/
-pip uninstall -y pytz python-dateutil
+uv pip uninstall pytz python-dateutil
 
-pip install ".[dpcontracts]"
+$INSTALL ".[dpcontracts]"
 $PYTEST tests/dpcontracts/
-pip uninstall -y dpcontracts
+uv pip uninstall dpcontracts
 
-# use pinned redis version instead of inheriting from fakeredis
-pip install "$(grep '^redis==' ../requirements/coverage.txt)"
-pip install "$(grep 'fakeredis==' ../requirements/coverage.txt)"
+$INSTALL redis fakeredis
 $PYTEST tests/redis/
-pip uninstall -y redis fakeredis
+uv pip uninstall redis fakeredis
 
-pip install "$(grep 'typing-extensions==' ../requirements/coverage.txt)"
+$INSTALL typing-extensions
 $PYTEST tests/typing_extensions/
-pip uninstall -y typing_extensions
+uv pip uninstall typing_extensions
 
-pip install ".[lark]"
-pip install "$(grep -m 1 -oE 'lark>=([0-9.]+)' ../hypothesis/pyproject.toml | tr '>' =)"
+$INSTALL ".[lark]"
+uv pip install "$(grep -m 1 -oE 'lark>=([0-9.]+)' ../hypothesis/pyproject.toml | tr '>' =)"
 $PYTEST -Wignore tests/lark/
-pip install "$(grep 'lark==' ../requirements/coverage.txt)"
+$INSTALL lark
 $PYTEST tests/lark/
-pip uninstall -y lark
+uv pip uninstall lark
 
 if [ "$(python -c $'import platform, sys; print(sys.version_info.releaselevel == \'final\' and platform.python_implementation() not in ("PyPy", "GraalVM"))')" = "True" ] ; then
-  pip install ".[codemods,cli]"
+  $INSTALL ".[codemods,cli]"
   $PYTEST tests/codemods/
-  pip uninstall -y libcst click
+  uv pip uninstall libcst click
 
-  pip install "$NUMPY"
+  $INSTALL numpy
 
-  pip install "$(grep -E 'black(==| @)' ../requirements/coverage.txt)"
+  $INSTALL black
   $PYTEST tests/ghostwriter/
-  pip uninstall -y black numpy
+  uv pip uninstall black numpy
 fi
 
 if [ "$(python -c 'import sys; print(sys.version_info[:2] == (3, 11))')" = "False" ] ; then
@@ -80,15 +75,15 @@ case "$(python -c 'import platform; print(platform.python_implementation())')" i
   PyPy|GraalVM)
     ;;
   *)
-    pip install .[django]
+    $INSTALL ".[django]"
     HYPOTHESIS_DJANGO_USETZ=TRUE python -m tests.django.manage test tests.django
     HYPOTHESIS_DJANGO_USETZ=FALSE python -m tests.django.manage test tests.django
-    pip uninstall -y django pytz
+    uv pip uninstall django pytz
 
-    pip install "$NUMPY"
+    $INSTALL numpy
     $PYTEST tests/array_api
     $PYTEST tests/numpy
 
-    pip install "$(grep 'pandas==' ../requirements/coverage.txt)"
+    $INSTALL pandas
     $PYTEST tests/pandas
 esac

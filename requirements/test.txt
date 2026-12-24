@@ -5,27 +5,48 @@
 #    ./build.sh upgrade-requirements
 #
 execnet==2.1.2
-    # via pytest-xdist
+    # via
+    #   -c requirements/constraints.txt
+    #   pytest-xdist
 iniconfig==2.3.1
-    # via pytest
+    # via
+    #   -c requirements/constraints.txt
+    #   pytest
 packaging==26.4
-    # via pytest
+    # via
+    #   -c requirements/constraints.txt
+    #   pytest
 pexpect==4.9.0
-    # via -r requirements/test.in
+    # via
+    #   -c requirements/constraints.txt
+    #   -r requirements/test.in
 pluggy==1.7.0
-    # via pytest
+    # via
+    #   -c requirements/constraints.txt
+    #   pytest
 ptyprocess==0.7.0
-    # via pexpect
+    # via
+    #   -c requirements/constraints.txt
+    #   pexpect
 pygments==2.21.0
-    # via pytest
+    # via
+    #   -c requirements/constraints.txt
+    #   pytest
 pytest==9.2.0
     # via
+    #   -c requirements/constraints.txt
     #   -r requirements/test.in
     #   pytest-xdist
     #   syrupy
 pytest-xdist==3.8.0
-    # via -r requirements/test.in
+    # via
+    #   -c requirements/constraints.txt
+    #   -r requirements/test.in
 sortedcontainers==2.4.0
-    # via hypothesis (hypothesis/pyproject.toml)
+    # via
+    #   -c requirements/constraints.txt
+    #   hypothesis (hypothesis/pyproject.toml)
 syrupy==7.0.3
-    # via -r requirements/test.in
+    # via
+    #   -c requirements/constraints.txt
+    #   -r requirements/test.in

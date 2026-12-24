@@ -6,65 +6,102 @@
 #
 attrs==26.1.0
     # via
+    #   -c requirements/constraints.txt
     #   cattrs
     #   lsprotocol
     #   pygls
 cattrs==26.2.1
     # via
+    #   -c requirements/constraints.txt
     #   lsprotocol
     #   pygls
 crosshair-tool==0.0.116
     # via
+    #   -c requirements/constraints.txt
     #   -r requirements/crosshair.in
     #   hypothesis-crosshair
 execnet==2.1.2
-    # via pytest-xdist
+    # via
+    #   -c requirements/constraints.txt
+    #   pytest-xdist
 hypothesis==6.170.29
     # via hypothesis-crosshair
 hypothesis-crosshair==0.0.33
-    # via -r requirements/crosshair.in
+    # via
+    #   -c requirements/constraints.txt
+    #   -r requirements/crosshair.in
 iniconfig==2.3.1
-    # via pytest
+    # via
+    #   -c requirements/constraints.txt
+    #   pytest
 lsprotocol==2025.0.0
-    # via pygls
+    # via
+    #   -c requirements/constraints.txt
+    #   pygls
 mypy-extensions==1.2.0
-    # via typing-inspect
+    # via
+    #   -c requirements/constraints.txt
+    #   typing-inspect
 packaging==26.4
     # via
+    #   -c requirements/constraints.txt
     #   crosshair-tool
     #   pytest
 pexpect==4.9.0
-    # via -r requirements/test.in
+    # via
+    #   -c requirements/constraints.txt
+    #   -r requirements/test.in
 pluggy==1.7.0
-    # via pytest
+    # via
+    #   -c requirements/constraints.txt
+    #   pytest
 ptyprocess==0.7.0
-    # via pexpect
+    # via
+    #   -c requirements/constraints.txt
+    #   pexpect
 pygls==3.0.0
-    # via crosshair-tool
+    # via
+    #   -c requirements/constraints.txt
+    #   crosshair-tool
 pygments==2.21.0
-    # via pytest
+    # via
+    #   -c requirements/constraints.txt
+    #   pytest
 pytest==9.2.0
     # via
+    #   -c requirements/constraints.txt
     #   -r requirements/test.in
     #   pytest-xdist
     #   syrupy
 pytest-xdist==3.8.0
-    # via -r requirements/test.in
+    # via
+    #   -c requirements/constraints.txt
+    #   -r requirements/test.in
 sortedcontainers==2.4.0
     # via
+    #   -c requirements/constraints.txt
     #   hypothesis
     #   hypothesis (hypothesis/pyproject.toml)
 syrupy==7.0.3
-    # via -r requirements/test.in
+    # via
+    #   -c requirements/constraints.txt
+    #   -r requirements/test.in
 typeshed-client==2.15.0
-    # via crosshair-tool
+    # via
+    #   -c requirements/constraints.txt
+    #   crosshair-tool
 typing-extensions==4.16.0
     # via
+    #   -c requirements/constraints.txt
     #   cattrs
     #   crosshair-tool
     #   typeshed-client
     #   typing-inspect
 typing-inspect==0.9.0
-    # via crosshair-tool
+    # via
+    #   -c requirements/constraints.txt
+    #   crosshair-tool
 z3-solver==5.5.0.0
-    # via crosshair-tool
+    # via
+    #   -c requirements/constraints.txt
+    #   crosshair-tool

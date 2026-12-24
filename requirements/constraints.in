@@ -1,0 +1,12 @@
+# The union of everything that our test jobs install, compiled for every version of
+# Python that we support.  Test scripts pass the resulting lockfile to
+# `uv pip install -c`, so that installing an extra can't pick up a new release.
+#
+# tools.in is not included, because it needs an older numpy than we test with.
+pytest-repeat
+scipy
+-r coverage.in
+-r crosshair.in
+-r fuzzing.in
+-r hypofuzz.in
+-r test.in
