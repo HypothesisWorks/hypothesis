@@ -289,6 +289,40 @@ def test_code_loses_the_events_which_nobody_wants():
 
 
 @needs_monitoring
+@pytest.mark.skipif(PYPY, reason="no INSTRUCTION events")
+def test_other_tools_get_every_instruction_event():
+    # CrossHair intercepts calls with these events. It restarts events too, so
+    # that it would hear about any which we left behind.
+    code = loop.__code__
+    monitoring = sys.monitoring
+    tool = monitoring.DEBUGGER_ID
+    seen = []
+
+    def instructions():
+        seen.clear()
+        monitoring.restart_events()
+        loop(3)
+        return list(seen)
+
+    branches.uninstall()
+    monitoring.use_tool_id(tool, "test")
+    try:
+        monitoring.register_callback(
+            tool, monitoring.events.INSTRUCTION, lambda _, offset: seen.append(offset)
+        )
+        monitoring.set_local_events(tool, code, monitoring.events.INSTRUCTION)
+        expected = instructions()
+        assert expected
+        with Tracer(lines=True, all_files=True):
+            assert instructions() == expected
+        assert instructions() == expected
+    finally:
+        monitoring.set_local_events(tool, code, 0)
+        monitoring.register_callback(tool, monitoring.events.INSTRUCTION, None)
+        monitoring.free_tool_id(tool)
+
+
+@needs_monitoring
 def test_inner_tracer_keeps_the_events_which_the_outer_one_wants():
     with Tracer(branches=True) as outer:
         with Tracer(lines=True) as inner:

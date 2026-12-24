@@ -305,6 +305,23 @@ def _on_combined_branch(
     return None
 
 
+def _disabling_hides_instructions(
+    code: types.CodeType,
+) -> bool:  # pragma: no cover  # called by sys.monitoring
+    # On Python 3.12 and 3.13, disabling a LINE event as it fires means that other
+    # tools don't get the INSTRUCTION event for the instruction which starts that
+    # line. CrossHair would then miss calls which it has to intercept.
+    if sys.version_info >= (3, 14):
+        return False
+    monitoring = sys.monitoring
+    return any(
+        (monitoring.get_events(tool) | monitoring.get_local_events(tool, code))
+        & monitoring.events.INSTRUCTION
+        for tool in range(6)
+        if tool != TOOL_ID and monitoring.get_tool(tool) is not None
+    )
+
+
 def _on_line(
     code: types.CodeType, line_number: int
 ) -> object:  # pragma: no cover  # called by sys.monitoring
@@ -315,6 +332,8 @@ def _on_line(
         lines[fname, line_number] = None
     if PYPY:
         # where turning local events off and on doesn't re-enable this
+        return None
+    if _disabling_hides_instructions(code):
         return None
     _disabled_in[id(code)] = code
     return sys.monitoring.DISABLE
