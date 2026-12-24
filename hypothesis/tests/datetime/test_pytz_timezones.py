@@ -160,7 +160,7 @@ def test_can_trigger_error_in_draw_near_boundary(bound):
             data.draw(datetimes(**bound, timezones=timezones()))
         except StopTest:
             pass
-        if "Failed to draw a datetime" in data.conjecture_data.events.get(
+        if "Failed to draw a datetime" in data._conjecture_data.events.get(
             "gave up because", ""
         ):
             nonlocal found

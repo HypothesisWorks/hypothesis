@@ -101,7 +101,7 @@ def test_inquisitor_skips_arguments_that_cannot_vary(a, b):
 def ints_with_forced_draw(draw):
     data = draw(st.data())
     n = draw(st.integers())
-    data.conjecture_data.draw_boolean(forced=True)
+    data._conjecture_data.draw_boolean(forced=True)
     return n
 
 

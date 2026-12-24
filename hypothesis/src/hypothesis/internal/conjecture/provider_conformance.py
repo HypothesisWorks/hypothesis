@@ -172,7 +172,7 @@ def integer_constraints(
             min_val = max(min_vals) if min_vals else None
             max_value = draw(st.integers(min_value=min_val))
             # degenerate-but-satisfiable ranges are a rich source of bugs
-            if min_val is not None and draw(st.data()).conjecture_data.draw_boolean(
+            if min_val is not None and draw(st.data())._conjecture_data.draw_boolean(
                 0.25
             ):
                 max_value = min_val
@@ -220,7 +220,7 @@ def _collection_constraints(
             max_size = min(max_size, min_size + 100)
         # exact-size collections are degenerate-but-satisfiable; generate them
         # more often than chance
-        if draw(st.data()).conjecture_data.draw_boolean(0.25):
+        if draw(st.data())._conjecture_data.draw_boolean(0.25):
             max_size = lower
 
     return {"min_size": min_size, "max_size": max_size}
