@@ -2074,7 +2074,7 @@ def _label_from_args(name: str, args: tuple[Any, ...], label: Any) -> Any:
     note_deprecation(
         f"Passing the label as a positional argument is deprecated; "
         f"use {name}(strategy, label=...) instead.",
-        since="RELEASEDAY",
+        since="2026-12-24",
         has_codemod=False,
         stacklevel=2,
     )
