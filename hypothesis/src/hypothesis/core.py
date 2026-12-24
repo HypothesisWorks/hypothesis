@@ -73,7 +73,7 @@ from hypothesis.errors import (
     Unsatisfiable,
     UnsatisfiedAssumption,
 )
-from hypothesis.internal.branches import TOOL_ID, Tracer
+from hypothesis.internal.branches import TOOL_ID, Tracer, stop_listening_to_lines
 from hypothesis.internal.compat import (
     add_note,
     bad_django_TestCase,
@@ -2418,6 +2418,7 @@ def given(
                 if not (ran_explicit_examples or state.ever_executed):
                     raise SKIP_BECAUSE_NO_TEST_CASES
             finally:
+                stop_listening_to_lines()
                 with thread_overlap_lock:
                     del thread_overlap[threadid]
 

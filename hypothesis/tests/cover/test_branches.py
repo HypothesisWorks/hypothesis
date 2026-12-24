@@ -12,6 +12,7 @@ import os
 import sys
 import textwrap
 import threading
+import types
 from types import SimpleNamespace
 
 import pytest
@@ -286,6 +287,70 @@ def test_code_loses_the_events_which_nobody_wants():
     assert lines_of(loop) <= tracer.lines.keys()
     assert within(tracer.branches, loop)
     assert local_events() == sys.monitoring.events.LINE | branches._BRANCH_EVENT_SET
+    branches.stop_listening_to_lines()
+    # a fuzzer wants branches from the next run too
+    assert local_events() == branches._BRANCH_EVENT_SET
+    with Tracer(lines=True) as tracer:
+        loop(10)
+        branches.stop_listening_to_lines()  # does nothing while we're tracing
+        source_to_trace(True)
+    assert lines_of(loop) <= tracer.lines.keys()
+    assert lines_of(source_to_trace) & tracer.lines.keys()
+    branches.stop_listening_to_lines()
+    assert not local_events()
+
+
+@needs_monitoring
+@pytest.mark.parametrize("stop", [branches.stop_listening_to_lines, branches.uninstall])
+def test_equal_code_objects_each_lose_their_events(stop):
+    def first():
+        return 1
+
+    second = types.FunctionType(first.__code__.replace(), {})
+    assert first.__code__ == second.__code__
+    assert first.__code__ is not second.__code__
+    with Tracer(lines=True):
+        first()
+        second()
+    assert line_events(first.__code__)
+    assert line_events(second.__code__)
+    stop()
+    assert not line_events(first.__code__)
+    assert not line_events(second.__code__)
+
+
+@needs_monitoring
+@pytest.mark.skipif(PYPY, reason="no INSTRUCTION events")
+def test_other_tools_get_every_instruction_event():
+    # CrossHair intercepts calls with these events. It restarts events too, so
+    # that it would hear about any which we left behind.
+    code = loop.__code__
+    monitoring = sys.monitoring
+    tool = monitoring.DEBUGGER_ID
+    seen = []
+
+    def instructions():
+        seen.clear()
+        monitoring.restart_events()
+        loop(3)
+        return list(seen)
+
+    branches.uninstall()
+    monitoring.use_tool_id(tool, "test")
+    try:
+        monitoring.register_callback(
+            tool, monitoring.events.INSTRUCTION, lambda _, offset: seen.append(offset)
+        )
+        monitoring.set_local_events(tool, code, monitoring.events.INSTRUCTION)
+        expected = instructions()
+        assert expected
+        with Tracer(lines=True, all_files=True):
+            assert instructions() == expected
+        assert instructions() == expected
+    finally:
+        monitoring.set_local_events(tool, code, 0)
+        monitoring.register_callback(tool, monitoring.events.INSTRUCTION, None)
+        monitoring.free_tool_id(tool)
 
 
 @needs_monitoring
