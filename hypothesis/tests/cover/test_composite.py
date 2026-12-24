@@ -12,7 +12,7 @@ import typing
 
 import pytest
 
-from hypothesis import HealthCheck, assume, given, settings, strategies as st
+from hypothesis import HealthCheck, assume, find, given, settings, strategies as st
 from hypothesis.errors import (
     HypothesisDeprecationWarning,
     HypothesisWarning,
@@ -20,7 +20,7 @@ from hypothesis.errors import (
 )
 
 from tests.common.debug import minimal
-from tests.common.utils import flaky
+from tests.common.utils import checks_deprecated_behaviour, flaky
 
 
 @st.composite
@@ -194,12 +194,84 @@ def test_drawfn_cannot_be_instantiated():
         st.DrawFn()
 
 
-def test_drawfn_accepts_labels():
-    @st.composite
-    def labelled(draw: st.DrawFn):
-        return draw(st.just(1), label="first"), draw(st.just(2), "second")
+def draw_pair(draw):
+    return draw(st.just(1), label="first"), draw(st.just(2))
 
-    assert minimal(labelled()) == (1, 2)
+
+def test_draw_is_compatible_with_data_draw():
+    @st.composite
+    def pairs(draw: st.DrawFn):
+        return draw_pair(draw)
+
+    @given(pairs(), st.data())
+    def test(pair, data):
+        assert pair == draw_pair(data.draw) == draw_pair(data) == (1, 2)
+        raise ZeroDivisionError
+
+    with pytest.raises(ZeroDivisionError) as err:
+        test()
+    draws = [n for n in err.value.__notes__ if n.startswith("Draw")]
+    assert draws == [
+        "Draw 1 (first, in @st.composite pairs): 1",
+        "Draw 2 (first): 1",
+        "Draw 3: 2",
+        "Draw 4 (first): 1",
+        "Draw 5: 2",
+    ]
+
+
+def test_labelled_draw_outside_of_a_test():
+    @st.composite
+    def labelled(draw):
+        return draw(st.integers(), label="n")
+
+    assert minimal(labelled()) == 0
+    assert find(labelled(), lambda n: n > 0) == 1
+
+
+@checks_deprecated_behaviour
+def test_positional_label_is_deprecated_in_composite():
+    @st.composite
+    def labelled(draw):
+        return draw(st.just(1), "first")
+
+    @given(labelled())
+    def test(x):
+        raise ZeroDivisionError
+
+    with pytest.raises(ZeroDivisionError) as err:
+        test()
+    assert "Draw 1 (first, in @st.composite labelled): 1" in err.value.__notes__
+
+
+@checks_deprecated_behaviour
+def test_positional_label_is_deprecated_in_data_draw():
+    @given(st.data())
+    def test(data):
+        assert data.draw(st.just(1), "first") == 1
+        raise ZeroDivisionError
+
+    with pytest.raises(ZeroDivisionError) as err:
+        test()
+    assert "Draw 1 (first): 1" in err.value.__notes__
+
+
+@pytest.mark.parametrize("args, kwargs", [(("a", "b"), {}), (("a",), {"label": "b"})])
+def test_draw_rejects_multiple_labels(args, kwargs):
+    @st.composite
+    def labelled(draw):
+        return draw(st.just(1), *args, **kwargs)
+
+    @given(st.data())
+    def test(data):
+        with pytest.raises(TypeError, match="extra positional argument"):
+            data.draw(st.just(1), *args, **kwargs)
+        with pytest.raises(TypeError, match="extra positional argument"):
+            data.draw(labelled())
+        with pytest.raises(TypeError):
+            data(st.just(1), "a")
+
+    test()
 
 
 def test_warns_on_strategy_annotation():

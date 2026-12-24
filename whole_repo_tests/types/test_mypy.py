@@ -241,7 +241,7 @@ def test_drawfn_type_tracing(tmp_path):
     f.write_text(
         "from hypothesis.strategies import DrawFn, text\n"
         "def comp(draw: DrawFn) -> str:\n"
-        "    s = draw(text(), 123)\n"
+        "    s = draw(text(), label=123)\n"
         "    reveal_type(s)\n"
         "    return s\n",
         encoding="utf-8",

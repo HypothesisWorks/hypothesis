@@ -129,6 +129,7 @@ Related
 .. autoclass:: hypothesis.strategies.DataObject
 
   .. automethod:: hypothesis.strategies.DataObject.draw
+  .. automethod:: hypothesis.strategies.DataObject.__call__
 
 .. autoclass:: hypothesis.strategies.SearchStrategy
 
