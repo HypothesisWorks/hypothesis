@@ -32,8 +32,6 @@ from hypothesis.extra.hypofuzz.dashboard.models import (
 )
 from hypothesis.extra.hypofuzz.dashboard.patching import (
     add_patch,
-    covering_patch,
-    failing_patch,
 )
 from hypothesis.extra.hypofuzz.dashboard.test import Test
 from hypothesis.extra.hypofuzz.database import (
@@ -314,17 +312,6 @@ def load_initial_state(fuzz_target: FuzzTarget) -> None:
     )
     TESTS[fuzz_target.nodeid] = test
     TESTS_BY_KEY[fuzz_target.database_key] = test
-
-
-def patches() -> dict[str, dict[str, str | None]]:
-    assert COLLECTION_RESULT is not None
-    return {
-        target.nodeid: {
-            "failing": failing_patch(target.nodeid),
-            "covering": covering_patch(target.nodeid),
-        }
-        for target in COLLECTION_RESULT.fuzz_targets
-    }
 
 
 def collection_status() -> list[dict[str, Any]]:

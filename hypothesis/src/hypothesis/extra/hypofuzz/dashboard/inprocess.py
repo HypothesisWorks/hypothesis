@@ -26,7 +26,7 @@ from starlette.applications import Starlette
 from hypothesis.database import ListenerEventT
 from hypothesis.extra.hypofuzz.dashboard import state
 from hypothesis.extra.hypofuzz.dashboard.api import api_routes
-from hypothesis.extra.hypofuzz.dashboard.patching import compute_pending_patches
+from hypothesis.extra.hypofuzz.dashboard.patching import check_pending_patches
 from hypothesis.extra.hypofuzz.dashboard.websocket import (
     broadcast_event,
     websocket_routes,
@@ -97,7 +97,7 @@ class InProcessDashboard:
     async def get(self, path: str) -> str:
         """The body of the app's response to a GET request for ``path``."""
         # there's no patching thread to have done this in the background
-        compute_pending_patches()
+        check_pending_patches()
         body = []
 
         async def asgi_receive() -> MutableMapping[str, Any]:

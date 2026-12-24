@@ -486,14 +486,65 @@ class ScriptedQueue:
 def test_patching_worker(monkeypatch, tmp_path):
     path = write_test_for_this_process(tmp_path)
     (target,) = collect_tests([str(path)]).fuzz_targets
-    observation = dataclasses.replace(OBSERVATION, representation="test_a(n=12345)")
-    item = (target.test_fn, target.nodeid, observation, "covering")
-    monkeypatch.setattr(patching, "_queue", ScriptedQueue(Empty, item, StopWorker))
+    items = []
+    monkeypatch.setattr(patching, "_queue", SimpleNamespace(put=items.append))
+    for n in ["not valid syntax", 12345, 678]:
+        patching.add_patch(
+            test_function=target.test_fn,
+            nodeid=target.nodeid,
+            observation=dataclasses.replace(
+                OBSERVATION, representation=f"test_a(n={n})"
+            ),
+            observation_type="covering",
+        )
+    assert target.nodeid not in patching.available_patches()
 
+    computed = []
+
+    def make_patch(function, examples, observation_type):
+        computed.append(list(examples))
+        return real_make_patch(function, examples, observation_type)
+
+    real_make_patch = patching.make_patch
+    monkeypatch.setattr(patching, "make_patch", make_patch)
+    queue = ScriptedQueue(Empty, *items, StopWorker)
+    monkeypatch.setattr(patching, "_queue", queue)
     with pytest.raises(StopWorker):
         patching._worker()
-    assert "+@example(n=12345)" in patching.covering_patch(target.nodeid)
-    assert patching.failing_patch(target.nodeid) is None
+    # in the background, we stop at the first example which makes a patch
+    assert computed == [["test_a(n=not valid syntax)"], ["test_a(n=12345)"]]
+    assert target.nodeid in patching.available_patches()
+
+    for _ in range(2):
+        patch = patching.covering_patch(target.nodeid)
+        assert "+@example(n=12345)" in patch
+        assert "+@example(n=678)" in patch
+        assert patching.failing_patch(target.nodeid) is None
+    # and we compute the whole patch once, when we're asked for it
+    assert len(computed) == 3
+
+
+def test_checking_for_a_patch_does_not_replace_the_whole_patch(monkeypatch):
+    nodeid = "test_checking_for_a_patch"
+    observation = dataclasses.replace(OBSERVATION, representation="test_a(n=1)")
+
+    def make_patch(function, examples, observation_type):
+        # as if we were asked for it while the patching thread is working
+        monkeypatch.setattr(patching, "make_patch", lambda *args: "whole")
+        assert patching.covering_patch(nodeid) == "whole"
+        return "partial"
+
+    monkeypatch.setattr(patching, "make_patch", make_patch)
+    monkeypatch.setattr(patching, "_queue", SimpleNamespace(put=lambda item: None))
+    kwargs = {
+        "test_function": object(),
+        "nodeid": nodeid,
+        "observation": observation,
+        "observation_type": "covering",
+    }
+    patching.add_patch(**kwargs)
+    patching._check_for_patch(**kwargs)
+    assert patching.covering_patch(nodeid) == "whole"
 
 
 def test_start_patching_thread(monkeypatch):
