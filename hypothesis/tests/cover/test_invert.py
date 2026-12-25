@@ -1008,14 +1008,15 @@ def test_non_choices_from_invert_are_not_spliced_into_the_prefix():
     assert data.misaligned_at is not None
 
 
-_HUGE = range(10, 10**18, 3)
+# len() must fit in a 32-bit ssize_t
+_HUGE = range(10, 10**9, 3)
 
 
 def test_sampled_from_inverts_huge_ranges_without_scanning():
     strategy = st.sampled_from(_HUGE)
     assert strategy._invert(_HUGE[-1]) == (len(_HUGE) - 1,)
-    assert_roundtrip(strategy, _HUGE[10**15])
-    for value in (11, 9, 10**18, True, 10.0, "10"):
+    assert_roundtrip(strategy, _HUGE[10**8])
+    for value in (11, 9, 10**9, True, 10.0, "10"):
         assert isinstance(strategy._invert(value), Impossible)
 
 
@@ -1045,7 +1046,7 @@ def test_sampled_from_bounds_its_scan_of_long_sequences():
 
 def test_unique_sampled_lists_invert_huge_ranges_without_scanning():
     strategy = st.lists(st.sampled_from(_HUGE), unique=True)
-    value = [_HUGE[5], _HUGE[-1], _HUGE[2], _HUGE[10**15], _HUGE[3]]
+    value = [_HUGE[5], _HUGE[-1], _HUGE[2], _HUGE[10**8], _HUGE[3]]
     assert_roundtrip(strategy, value)
     assert_roundtrip(st.lists(st.sampled_from(range(10)), unique=True), [9, 0, 5, 4])
     for bad in ([11], [10, True], [10.0]):
@@ -1072,10 +1073,10 @@ def test_unique_sampled_lists_bound_their_scan_of_transformed_elements():
 def test_shrinks_through_a_huge_sampled_range():
     assert (
         minimal(
-            st.none() | st.sampled_from(range(10**12)),
-            lambda x: x is not None and x >= 10**11,
+            st.none() | st.sampled_from(range(10**9)),
+            lambda x: x is not None and x >= 10**8,
         )
-        == 10**11
+        == 10**8
     )
 
 

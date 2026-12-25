@@ -304,19 +304,11 @@ def _index_to_size(index: int, alphabet_size: int) -> int:
     size = math.log(total, alphabet_size)
 
     # if this computation is close enough that it could have been affected by
-    # floating point errors, start from the nearest integer and adjust it until
-    # alphabet_size**s <= total < alphabet_size**(s + 1), which is guaranteed
-    # to be precise. We expect at most one step of adjustment.
+    # floating point errors, the true size is either the nearest integer or one
+    # less, and we can check which with precise integer arithmetic.
     if abs(size - round(size)) < 1e-7:
-        s = round(size)
-        power = alphabet_size**s
-        while power > total:
-            power //= alphabet_size
-            s -= 1
-        while power * alphabet_size <= total:
-            power *= alphabet_size
-            s += 1
-        return s
+        size = round(size)
+        return size if alphabet_size**size <= total else size - 1
     return math.floor(size)
 
 
