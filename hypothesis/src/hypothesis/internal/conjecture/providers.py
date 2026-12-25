@@ -1139,6 +1139,13 @@ class HypothesisProvider(PrimitiveProvider):
             0.5 * (min_size + max_size),
         )
 
+        # For large alphabets, favor latin-1 characters - not just the first 256, or
+        # we'd rarely generate ascii for e.g. the regex class \d. But if there are
+        # only a few such characters, favoring them would lose too much variety.
+        num_common = 256
+        if len(intervals) > 256 and (num_latin1 := intervals.index_above(256)) >= 10:
+            num_common = num_latin1
+
         chars = []
         with many(
             min_size=min_size,
@@ -1150,9 +1157,9 @@ class HypothesisProvider(PrimitiveProvider):
             for _ in elements:
                 if len(intervals) > 256:
                     if self.draw_boolean(0.2):
-                        i = self._random.randint(256, len(intervals) - 1)
+                        i = self._random.randint(num_common, len(intervals) - 1)
                     else:
-                        i = self._random.randint(0, 255)
+                        i = self._random.randint(0, num_common - 1)
                 else:
                     i = self._random.randint(0, len(intervals) - 1)
 

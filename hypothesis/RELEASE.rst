@@ -5,3 +5,9 @@ This release extends our collection of constants from local source files
 code contains a raw string literal like ``r"[a-z]+-\d{4}"`` which is a valid regex
 pattern, :func:`~hypothesis.strategies.text` and :func:`~hypothesis.strategies.binary`
 will now occasionally generate strings which match that pattern.
+
+We've also improved the strings that we generate in general:
+
+- :func:`~hypothesis.strategies.from_regex` is now much more likely to generate
+  ASCII characters for ``\d`` and ``\w``, as is
+  :func:`~hypothesis.strategies.characters` for similar sets of characters.
