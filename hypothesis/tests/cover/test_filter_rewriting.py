@@ -65,6 +65,19 @@ A_FEW = 15  # speed up massively-parametrized tests
         (st.integers(1, 5), partial(operator.gt, 3.5), 1, 3),
         (st.integers(1, 5), partial(operator.lt, -math.inf), 1, 5),
         (st.integers(1, 5), partial(operator.gt, math.inf), 1, 5),
+        # Integers with integral bounds of other types
+        (st.integers(1, 5), partial(operator.lt, 3.0), 4, 5),
+        (st.integers(1, 5), partial(operator.le, 3.0), 3, 5),
+        (st.integers(1, 5), partial(operator.eq, 3.0), 3, 3),
+        (st.integers(1, 5), partial(operator.ge, Fraction(3)), 1, 3),
+        (st.integers(1, 5), partial(operator.gt, decimal.Decimal(3)), 1, 2),
+        (st.integers(), lambda x: x >= 3.0, 3, None),
+        (st.integers(), lambda x: x == 3.0, 3, 3),
+        (st.integers(), lambda x: -2.0 <= x <= 2.0, -2, 2),
+        # Integers with bounds too large to convert to a float
+        (st.integers(1, 5), partial(operator.ge, 10**400), 1, 5),
+        (st.integers(1, 5), partial(operator.lt, Fraction(-(10**400))), 1, 5),
+        (st.integers(), partial(operator.le, 10**400), 10**400, None),
         # Integers with only one bound
         (st.integers(min_value=1), partial(operator.lt, 3), 4, None),
         (st.integers(min_value=1), partial(operator.le, 3), 3, None),

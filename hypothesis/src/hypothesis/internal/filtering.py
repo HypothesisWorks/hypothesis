@@ -305,8 +305,9 @@ def get_integer_predicate_bounds(predicate: Predicate) -> ConstructivePredicate:
             return ConstructivePredicate({"min_value": 1, "max_value": -1}, None)
         elif constraints["min_value"] != int(constraints["min_value"]):
             constraints["min_value"] = ceil(constraints["min_value"])
-        elif constraints.get("exclude_min", False):
-            constraints["min_value"] = int(constraints["min_value"]) + 1
+        else:
+            exclude_min = constraints.get("exclude_min", False)
+            constraints["min_value"] = int(constraints["min_value"]) + exclude_min
 
     if "max_value" in constraints:
         if constraints["max_value"] == math.inf:
@@ -315,8 +316,9 @@ def get_integer_predicate_bounds(predicate: Predicate) -> ConstructivePredicate:
             return ConstructivePredicate({"min_value": 1, "max_value": -1}, None)
         elif constraints["max_value"] != int(constraints["max_value"]):
             constraints["max_value"] = floor(constraints["max_value"])
-        elif constraints.get("exclude_max", False):
-            constraints["max_value"] = int(constraints["max_value"]) - 1
+        else:
+            exclude_max = constraints.get("exclude_max", False)
+            constraints["max_value"] = int(constraints["max_value"]) - exclude_max
 
     kw_categories = {"min_value", "max_value", "len"}
     constraints = {k: v for k, v in constraints.items() if k in kw_categories}
