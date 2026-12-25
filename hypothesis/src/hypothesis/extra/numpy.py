@@ -45,6 +45,7 @@ from hypothesis.extra._array_helpers import (
     order_check,
     valid_tuple_axes as _valid_tuple_axes,
 )
+from hypothesis.internal.conjecture.utils import identity
 from hypothesis.internal.coverage import check_function
 from hypothesis.internal.reflection import proxies
 from hypothesis.internal.validation import check_type
@@ -257,7 +258,9 @@ def from_dtype(
 
 
 class ArrayStrategy(st.SearchStrategy):
-    def __init__(self, element_strategy, shape, dtype, fill, unique):
+    def __init__(
+        self, element_strategy, shape, dtype, fill, unique, *, cast_elements=False
+    ):
         super().__init__()
         self.shape = tuple(shape)
         self.fill = fill
@@ -265,6 +268,8 @@ class ArrayStrategy(st.SearchStrategy):
         self.dtype = dtype
         self.element_strategy = element_strategy
         self.unique = unique
+        # True if `arrays()` removed a cast to our dtype from the element strategy.
+        self._cast_elements = cast_elements
         self._check_elements = dtype.kind not in ("O", "V")
 
     def __repr__(self):
@@ -304,19 +309,30 @@ class ArrayStrategy(st.SearchStrategy):
                 f"{result.dtype!r}"
             ) from err
 
+        strategy = self.fill if fill else self.element_strategy
+        if elem_changed and self._cast_elements and strategy is self.element_strategy:
+            # The user explicitly cast their elements to our dtype, so we only
+            # check that the value they would have provided is unchanged.
+            cast = self.dtype.type(val)
+            elem_changed = cast != result[idx] and cast == cast
+
         if elem_changed:
-            strategy = self.fill if fill else self.element_strategy
             if self.dtype.kind == "f":  # pragma: no cover
                 # This logic doesn't trigger in our coverage tests under Numpy 1.24+,
                 # with built-in checks for overflow, but we keep it for good error
                 # messages and compatibility with older versions of Numpy.
                 try:
-                    is_subnormal = 0 < abs(val) < np.finfo(self.dtype).tiny
+                    finfo = np.finfo(self.dtype)
+                    # A representable subnormal can only become zero if flushed.
+                    smallest_subnormal = float(finfo.tiny) * float(finfo.eps)
+                    is_flushed = (
+                        smallest_subnormal <= abs(val) < finfo.tiny and result[idx] == 0
+                    )
                 except Exception:
                     # val may be a non-float that does not support the
                     # operations __lt__ and __abs__
-                    is_subnormal = False
-                if is_subnormal:
+                    is_flushed = False
+                if is_flushed:
                     raise InvalidArgument(
                         f"Generated subnormal float {val} from strategy "
                         f"{strategy} resulted in {result[idx]!r}, probably "
@@ -356,11 +372,13 @@ class ArrayStrategy(st.SearchStrategy):
             # generate a fully dense array with a freshly drawn value for each
             # entry.
             if self.unique:
+                # If we removed a cast, it might be lossy, so check uniqueness
+                # of the values that our elements would have had after it.
                 elems = st.lists(
                     self.element_strategy,
                     min_size=self.array_size,
                     max_size=self.array_size,
-                    unique=True,
+                    unique_by=self.dtype.type if self._cast_elements else identity,
                 )
                 for i, v in enumerate(data.draw(elems)):
                     self.set_element(v, result, i)
@@ -612,10 +630,13 @@ def arrays(
     # If there's a redundant cast to the requested dtype, remove it.  This unlocks
     # optimizations such as fast unique sampled_from, and saves some time directly too.
     unwrapped = unwrap_strategies(elements)
-    if isinstance(unwrapped, MappedStrategy) and unwrapped.pack == dtype.type:
+    cast_elements = (
+        isinstance(unwrapped, MappedStrategy) and unwrapped.pack == dtype.type
+    )
+    if cast_elements:
         elements = unwrapped.mapped_strategy
         if getattr(unwrapped, "force_has_reusable_values", False):
-            elements.force_has_reusable_values = True  # type: ignore
+            elements.force_has_reusable_values = True
     if isinstance(shape, int):
         shape = (shape,)
     shape = tuple(shape)
@@ -624,8 +645,15 @@ def arrays(
         "Array shape must be integer in each dimension, provided shape was {}",
         shape,
     )
+    check_argument(
+        all(s >= 0 for s in shape),
+        "Array shape must be non-negative in each dimension, provided shape was {}",
+        shape,
+    )
     fill = fill_for(elements=elements, unique=unique, fill=fill)
-    return ArrayStrategy(elements, shape, dtype, fill, unique)
+    return ArrayStrategy(
+        elements, shape, dtype, fill, unique, cast_elements=cast_elements
+    )
 
 
 @defines_strategy()
@@ -1340,6 +1368,10 @@ def integer_array_indices(
     check_strategy(result_shape, "result_shape")
     check_argument(
         np.issubdtype(dtype, np.integer), f"{dtype=} must be an integer dtype"
+    )
+    check_argument(
+        max(shape) - 1 <= np.iinfo(dtype).max,  # type: ignore
+        f"{dtype=} cannot represent every index into an array of {shape=}",
     )
     signed = np.issubdtype(dtype, np.signedinteger)
 

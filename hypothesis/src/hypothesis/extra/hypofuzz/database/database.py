@@ -195,13 +195,18 @@ class RollingObservationEntry(DatabaseEntry):
         super().__init__(database)
         # track a per-test observability buffer, so we can discard when we go over
         self._obs_buffers: dict[bytes, deque[Observation]] = defaultdict(deque)
+        self._saves_until_reload: dict[bytes, int] = defaultdict(int)
 
     def save(self, key: bytes, observation: Observation, *, discard_over: int) -> None:
         obs_buffer = self._obs_buffers[key]
-        if not obs_buffer:
-            # If we don't have anything at all, load from the database - earliest
-            # first so we drop those first
+        if self._saves_until_reload[key] == 0:
+            # Load from the database at first, and then occasionally because other
+            # workers are saving observations too - earliest first, so we drop
+            # those first.
+            obs_buffer.clear()
             obs_buffer.extend(sorted(self.fetch(key), key=lambda x: x.run_start))
+            self._saves_until_reload[key] = 100
+        self._saves_until_reload[key] -= 1
 
         obs_buffer.append(observation)
         self.db.save(key + rolling_observations_key, _encode(observation))

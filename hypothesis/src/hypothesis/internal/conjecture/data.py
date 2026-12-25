@@ -160,6 +160,10 @@ def structural_coverage(label: int) -> StructuralCoverageTag:
 # performance. We lose scan resistance, but that's probably fine here.
 POOLED_CONSTRAINTS_CACHE: LRUCache[tuple[Any, ...], ChoiceConstraintsT] = LRUCache(4096)
 
+# The exact types of choices. A tuple rather than a set, for the same reason
+# as _RECORDABLE_VALUE_TYPES below.
+_CHOICE_TYPES: tuple[type, ...] = (int, str, bytes, bool, float)
+
 # The exact types whose values record_value_for_span holds directly: small
 # immutable stdlib types, none of which support weak references. Values of
 # any other type are held via weakref where possible, so that recording never
@@ -1389,10 +1393,16 @@ class ConjectureData:
     def draw(
         self,
         strategy: "SearchStrategy[Ex]",
+        *,
         observe_as: str | None = None,
     ) -> "Ex":
         from hypothesis.strategies._internal.lazy import unwrap_strategies
         from hypothesis.strategies._internal.utils import to_jsonable
+
+        if self._inverting:
+            # As in _draw: user code which draws from a strategy while we
+            # re-encode a ValueHole must not claim that hole itself.
+            raise ImpureInversion
 
         at_top_level = self.depth == 0
         start_time = None
@@ -1448,8 +1458,11 @@ class ConjectureData:
             finally:
                 _hole_budget.remaining = None
                 self._inverting = False
-            if isinstance(result, tuple) and not any(
-                isinstance(c, ValueHole) for c in result
+            # Only a complete encoding of actual choices may be spliced in:
+            # anything else - including a subclass of a choice type - is not
+            # replayable.
+            if isinstance(result, tuple) and all(
+                type(c) in _CHOICE_TYPES for c in result
             ):
                 self.prefix = (
                     tuple(self.prefix[: self.index])

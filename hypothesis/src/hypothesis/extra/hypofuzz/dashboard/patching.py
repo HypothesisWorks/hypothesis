@@ -15,6 +15,7 @@ from queue import Empty, Queue
 from typing import TYPE_CHECKING, Any, Literal
 
 from sortedcontainers import SortedList
+from starlette.concurrency import run_in_threadpool
 
 from hypothesis import __version__
 from hypothesis.extra._patching import get_patch_for, make_patch as _make_patch
@@ -36,16 +37,24 @@ if TYPE_CHECKING:
 #
 # We sort by string length, as a heuristic for putting simpler examples first in
 # the patch.
+# Guards everything below which we keep for each test, because we load tests,
+# compute patches, and respond to requests in different threads.
+_lock = threading.Lock()
+# Held while computing a whole patch, so that a second request for it waits
+# instead of getting the outdated one.
+_compute_lock = threading.Lock()
 EXAMPLES: dict[str, dict[str, SortedList[str]]] = defaultdict(
     lambda: {"covering": SortedList(key=len), "failing": SortedList(key=len)}
 )
-# nodeid: {
-#   "covering": patch,
-#   "failing": patch,
-# }
 PATCHES: dict[str, dict[str, str | None]] = defaultdict(
     lambda: {"covering": None, "failing": None}
 )
+# Patches which don't have all of our examples yet. Computing one takes longer
+# the more examples there are, up to several seconds, and we may add hundreds
+# of examples for each time that someone looks at the patch - so in the
+# background we only find out whether there is a patch at all, from a single
+# example, and we compute the whole thing when asked for it.
+OUTDATED: dict[tuple[str, "ObservationTypeT"], Any] = {}
 VIA = {"covering": "covering example", "failing": "discovered failure"}
 COMMIT_MESSAGE = {
     "covering": "add covering examples",
@@ -64,6 +73,9 @@ def add_patch(
     observation: Observation,
     observation_type: ObservationTypeT,
 ) -> None:
+    with _lock:
+        EXAMPLES[nodeid][observation_type].add(observation.representation)
+        OUTDATED[nodeid, observation_type] = test_function
     _queue.put((test_function, nodeid, observation, observation_type))
 
 
@@ -83,46 +95,47 @@ def make_patch(
     )
 
 
+def _check_for_patch(
+    test_function: Any,
+    nodeid: str,
+    observation: Observation,
+    observation_type: ObservationTypeT,
+) -> None:
+    with _lock:
+        if PATCHES[nodeid][observation_type] is not None:
+            return
+    patch = make_patch(test_function, [observation.representation], observation_type)
+    with _lock:
+        # unless we were asked for the whole patch in the meantime
+        if PATCHES[nodeid][observation_type] is None:
+            PATCHES[nodeid][observation_type] = patch
+
+
 def _worker() -> None:
     # TODO We might optimize this by checking each function ahead of time for known
     # reasons why a patch would fail, for instance using st.data in the signature,
     # and then early-returning here before calling get_patch_for.
     while True:
         try:
-            test_function, nodeid, observation, observation_type = _queue.get(
-                timeout=1.0
-            )
+            item = _queue.get(timeout=1.0)
         except Empty:
             continue
-
-        examples = EXAMPLES[nodeid][observation_type]
-        examples.add(observation.representation)
-        PATCHES[nodeid][observation_type] = make_patch(
-            test_function, examples, observation_type
-        )
-
+        _check_for_patch(*item)
         _queue.task_done()
 
 
-def compute_pending_patches() -> None:
-    """Compute the patches for everything in the queue, from this thread.
+def check_pending_patches() -> None:
+    """Find out which tests in the queue have patches, from this thread.
 
     This is for when there is no patching thread to do it in the background.
     """
-    pending: dict[tuple[str, ObservationTypeT], Any] = {}
     while True:
         try:
-            test_function, nodeid, observation, observation_type = _queue.get_nowait()
+            item = _queue.get_nowait()
         except Empty:
             break
-        EXAMPLES[nodeid][observation_type].add(observation.representation)
-        pending[nodeid, observation_type] = test_function
+        _check_for_patch(*item)
         _queue.task_done()
-
-    for (nodeid, observation_type), test_function in pending.items():
-        PATCHES[nodeid][observation_type] = make_patch(
-            test_function, EXAMPLES[nodeid][observation_type], observation_type
-        )
 
 
 def start_patching_thread() -> None:
@@ -133,9 +146,38 @@ def start_patching_thread() -> None:
     _thread.start()
 
 
+def _up_to_date_patch(nodeid: str, observation_type: ObservationTypeT) -> str | None:
+    with _compute_lock:
+        with _lock:
+            test_function = OUTDATED.pop((nodeid, observation_type), None)
+            examples = list(EXAMPLES[nodeid][observation_type])
+        if test_function is not None:
+            patch = make_patch(test_function, examples, observation_type)
+            with _lock:
+                PATCHES[nodeid][observation_type] = patch
+        with _lock:
+            return PATCHES[nodeid][observation_type]
+
+
 def failing_patch(nodeid: str) -> str | None:
-    return PATCHES[nodeid]["failing"]
+    return _up_to_date_patch(nodeid, "failing")
 
 
 def covering_patch(nodeid: str) -> str | None:
-    return PATCHES[nodeid]["covering"]
+    return _up_to_date_patch(nodeid, "covering")
+
+
+def available_patches() -> list[str]:
+    """The nodeids of tests with a patch."""
+    with _lock:
+        return [nodeid for nodeid, patches in PATCHES.items() if any(patches.values())]
+
+
+async def patches_for(nodeid: str) -> dict[str, str | None]:
+    def compute() -> dict[str, str | None]:
+        return {"failing": failing_patch(nodeid), "covering": covering_patch(nodeid)}
+
+    if _thread is None:
+        # we might be somewhere without threads, see inprocess.py
+        return compute()
+    return await run_in_threadpool(compute)

@@ -486,14 +486,65 @@ class ScriptedQueue:
 def test_patching_worker(monkeypatch, tmp_path):
     path = write_test_for_this_process(tmp_path)
     (target,) = collect_tests([str(path)]).fuzz_targets
-    observation = dataclasses.replace(OBSERVATION, representation="test_a(n=12345)")
-    item = (target.test_fn, target.nodeid, observation, "covering")
-    monkeypatch.setattr(patching, "_queue", ScriptedQueue(Empty, item, StopWorker))
+    items = []
+    monkeypatch.setattr(patching, "_queue", SimpleNamespace(put=items.append))
+    for n in ["not valid syntax", 12345, 678]:
+        patching.add_patch(
+            test_function=target.test_fn,
+            nodeid=target.nodeid,
+            observation=dataclasses.replace(
+                OBSERVATION, representation=f"test_a(n={n})"
+            ),
+            observation_type="covering",
+        )
+    assert target.nodeid not in patching.available_patches()
 
+    computed = []
+
+    def make_patch(function, examples, observation_type):
+        computed.append(list(examples))
+        return real_make_patch(function, examples, observation_type)
+
+    real_make_patch = patching.make_patch
+    monkeypatch.setattr(patching, "make_patch", make_patch)
+    queue = ScriptedQueue(Empty, *items, StopWorker)
+    monkeypatch.setattr(patching, "_queue", queue)
     with pytest.raises(StopWorker):
         patching._worker()
-    assert "+@example(n=12345)" in patching.covering_patch(target.nodeid)
-    assert patching.failing_patch(target.nodeid) is None
+    # in the background, we stop at the first example which makes a patch
+    assert computed == [["test_a(n=not valid syntax)"], ["test_a(n=12345)"]]
+    assert target.nodeid in patching.available_patches()
+
+    for _ in range(2):
+        patch = patching.covering_patch(target.nodeid)
+        assert "+@example(n=12345)" in patch
+        assert "+@example(n=678)" in patch
+        assert patching.failing_patch(target.nodeid) is None
+    # and we compute the whole patch once, when we're asked for it
+    assert len(computed) == 3
+
+
+def test_checking_for_a_patch_does_not_replace_the_whole_patch(monkeypatch):
+    nodeid = "test_checking_for_a_patch"
+    observation = dataclasses.replace(OBSERVATION, representation="test_a(n=1)")
+
+    def make_patch(function, examples, observation_type):
+        # as if we were asked for it while the patching thread is working
+        monkeypatch.setattr(patching, "make_patch", lambda *args: "whole")
+        assert patching.covering_patch(nodeid) == "whole"
+        return "partial"
+
+    monkeypatch.setattr(patching, "make_patch", make_patch)
+    monkeypatch.setattr(patching, "_queue", SimpleNamespace(put=lambda item: None))
+    kwargs = {
+        "test_function": object(),
+        "nodeid": nodeid,
+        "observation": observation,
+        "observation_type": "covering",
+    }
+    patching.add_patch(**kwargs)
+    patching._check_for_patch(**kwargs)
+    assert patching.covering_patch(nodeid) == "whole"
 
 
 def test_start_patching_thread(monkeypatch):
@@ -503,3 +554,83 @@ def test_start_patching_thread(monkeypatch):
     patching.start_patching_thread()
     assert started.wait(WAIT)
     patching._thread.join()
+
+
+def test_finds_events_it_missed(dash):
+    dash.load()
+    db, key = dash.db, dash.key
+    assert state.missed_events(key) == []
+    test = state.TESTS[dash.nodeid]
+
+    report = dataclasses.replace(REPORT, nodeid=dash.nodeid, database_key=dash.key_str)
+    observation = dataclasses.replace(OBSERVATION, property=dash.nodeid)
+    failure = dataclasses.replace(
+        observation, status=ObservationStatus.FAILED, status_reason="reason"
+    )
+    db.reports.save(key, report)
+    db.rolling_observations.save(key, observation, discard_over=10)
+    db.corpus.save(key, (1,))
+    db.corpus_observations.save(key, (1,), observation)
+    db.failures(state=FailureState.UNSHRUNK).save(key, (2,), failure)
+    db.fatal_failures.save(key, FatalFailure(dash.nodeid, "traceback"))
+
+    missed = state.missed_events(key)
+    assert len(missed) == 5
+    assert all(state.dashboard_event(event) is not None for event in missed)
+    assert len(test.linear_reports) == 1
+    assert test.rolling_observations == test.corpus_observations == [observation]
+    assert test.failures == {"reason": (FailureState.UNSHRUNK, failure)}
+    assert test.fatal_failure is not None
+    assert state.missed_events(key) == []
+
+    # and what was deleted, or changed
+    db.fatal_failures.delete(key)
+    db.failures(state=FailureState.SHRUNK).save(key, (2,), failure)
+    db.failures(state=FailureState.UNSHRUNK).delete(key, (2,))
+    for event in state.missed_events(key):
+        state.dashboard_event(event)
+    assert test.failures == {"reason": (FailureState.SHRUNK, failure)}
+    assert test.fatal_failure is None
+    db.failures(state=FailureState.SHRUNK).delete(key, (2,))
+    for event in state.missed_events(key):
+        state.dashboard_event(event)
+    assert test.failures == {}
+    assert state.missed_events(key) == []
+
+
+def test_ignores_events_for_what_it_already_has(dash):
+    dash.load()
+    report = dataclasses.replace(REPORT, nodeid=dash.nodeid, database_key=dash.key_str)
+    observation = dataclasses.replace(OBSERVATION, property=dash.nodeid)
+    for key, value in [
+        (DatabaseEventKey.REPORT, report),
+        (DatabaseEventKey.ROLLING_OBSERVATION, observation),
+        (DatabaseEventKey.CORPUS_OBSERVATION, observation),
+    ]:
+        event = save(key, value, database_key=dash.key)
+        assert state.dashboard_event(event) is not None
+        assert state.dashboard_event(event) is None
+    # another report from the same moment is not the same report
+    later = dataclasses.replace(report, timestamp=report.timestamp + 1)
+    event = save(DatabaseEventKey.REPORT, later, database_key=dash.key)
+    assert state.dashboard_event(event) is not None
+
+
+def test_dashboard_finds_what_was_saved_while_loading(dash, monkeypatch):
+    recorder = Recorder()
+    websockets.add(websocket.OverviewWebsocket(recorder))
+    report = dataclasses.replace(REPORT, nodeid=dash.nodeid, database_key=dash.key_str)
+    load_initial_state = state.load_initial_state
+
+    def load_then_save(fuzz_target):
+        load_initial_state(fuzz_target)
+        dash.db.reports.save(dash.key, report)
+
+    monkeypatch.setattr(state, "load_initial_state", load_then_save)
+    serve(
+        dash,
+        client=lambda port: wait_for(
+            lambda: DashboardEventType.ADD_REPORTS in recorder.types, interval=0.01
+        ),
+    )
+    assert len(state.TESTS[dash.nodeid].linear_reports) == 1

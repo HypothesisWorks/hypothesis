@@ -18,6 +18,126 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.179.0:
+
+--------------------
+6.179.0 - 2026-12-25
+--------------------
+
+This release fixes another batch of bugs, including two regressions
+from :ref:`version 6.175.0 <v6.175.0>`.
+
+A failing test could report ``FlakyStrategyDefinition`` instead of the failure,
+if a strategy like ``text() | sampled_from(MyStrEnum)`` generated an instance
+of a subclass of ``str``, ``bytes``, or ``int``.  Shrinking could also take
+a very long time for failures involving
+:func:`~hypothesis.strategies.sampled_from` with a large ``range()``.
+
+Regressions:
+
+- :func:`~hypothesis.strategies.binary` and :func:`~hypothesis.strategies.text`
+  with a very large ``min_size`` took seconds or minutes to fail a health check.
+  Thanks to Bortlesboat, who also reported and proposed a fix for this!
+- :func:`~hypothesis.extra.numpy.arrays` raised an error if the ``elements``
+  strategy was explicitly cast to the array dtype with a loss of precision,
+  such as ``floats().map(np.float32)``.
+
+And other fixes:
+
+- Suppressing :obj:`HealthCheck.return_value <hypothesis.HealthCheck.return_value>`
+  or :obj:`HealthCheck.not_a_test_method <hypothesis.HealthCheck.not_a_test_method>`
+  is deprecated and was documented as having no effect, but allowed for example
+  a generator test to pass without running its body.  These are now always
+  errors.
+- |Verbosity| members are hashable again.
+- Subclasses of a :class:`~hypothesis.stateful.RuleBasedStateMachine` now
+  inherit the |@settings| of their parent, and can be decorated with their own.
+- The ``hypothesis codemod`` for :func:`~hypothesis.strategies.characters`
+  dropped ``blacklist_categories`` when ``whitelist_categories=None``, and the
+  command raised an error for a directory without any Python files.
+- :func:`~hypothesis.extra.numpy.arrays` with a negative ``shape``, and
+  :func:`~hypothesis.extra.numpy.integer_array_indices` with a ``dtype`` too
+  small for the ``shape``, now raise ``InvalidArgument``.
+- Patches which add an |@example| to a test method no longer add trailing
+  whitespace to blank lines.
+- :func:`~hypothesis.extra.django.from_field` now supports
+  ``PositiveBigIntegerField``.
+
+.. _v6.178.0:
+
+--------------------
+6.178.0 - 2026-12-24
+--------------------
+
+Before :ref:`version 6.177.1 <v6.177.1>`, the ``draw`` function passed to
+:func:`@composite <hypothesis.strategies.composite>` strategies accidentally
+exposed a ``label`` argument, which was passed to an unrelated internal interface.
+Removing it broke existing code which passed a label, even though that label was
+never reported (:issue:`5060`).  This release restores compatibility by adding
+back the ``label`` argument, now with the expected semantics: like
+:meth:`data.draw() <hypothesis.strategies.DataObject.draw>`, labelled draws are
+reported in the output of a failing test case.
+
+The :func:`~hypothesis.strategies.data` object is now also directly callable, as
+``data(strategy, label=...)``.  If you use this, we recommend binding it to an
+argument named ``draw``, as in ``@given(draw=st.data())``, to match the API of
+:func:`@composite <hypothesis.strategies.composite>`.
+
+Passing the label as a positional argument, to either ``draw`` or
+``data.draw()``, is now deprecated - use ``label=`` instead.
+
+Thanks to willfrey and latk for reporting this issue, and to agustin18 for
+proposing a fix!
+
+.. _v6.177.5:
+
+--------------------
+6.177.5 - 2026-12-24
+--------------------
+
+This patch removes Hypothesis's internal ``gc.callbacks`` timing hook at
+interpreter exit. Previously, the callback could keep module globals (such as
+pytest's ``AssertionRewritingHook`` loader and the active test session) alive
+through shutdown, causing objects held in ``@pytest.mark.parametrize``
+arguments—such as nanobind C++ instances—to be reported as leaked
+(:issue:`5053`).
+
+Thanks to Dhruv Makhija for this fix!
+
+.. _v6.177.4:
+
+--------------------
+6.177.4 - 2026-12-24
+--------------------
+
+This patch fixes a regression from :ref:`version 6.176.0 <v6.176.0>`, where we
+kept listening for the lines run by any code after a test had failed. Before
+Python 3.14.9 and 3.15.1, this could make the :ref:`CrossHair backend
+<alternative-backends>` and other tools which use :mod:`sys.monitoring` miss some
+events (:issue:`5055`).
+
+Thanks to pschanely for reporting and diagnosing this bug, and to xerxes0001 for
+their work on the fix!
+
+.. _v6.177.3:
+
+--------------------
+6.177.3 - 2026-12-22
+--------------------
+
+The pytest plugin no longer imports Hypothesis at the end of test sessions
+that did not use it. This saves the import time of Hypothesis in every test
+session of environments where it is installed but not used.
+
+.. _v6.177.2:
+
+--------------------
+6.177.2 - 2026-12-22
+--------------------
+
+Our pytest plugin now uses ``pluginmanager.get_plugin()`` instead of its
+``getplugin()`` alias, which pytest 10 will deprecate.
+
 .. _v6.177.1:
 
 --------------------

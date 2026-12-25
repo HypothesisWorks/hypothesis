@@ -10,6 +10,7 @@
 
 import re
 import time
+import unittest
 
 import pytest
 
@@ -26,7 +27,13 @@ from hypothesis.stateful import (
 )
 from hypothesis.strategies import SearchStrategy
 
-from tests.common.utils import Why, no_shrink, skipif_time_unpatched, xfail_on_crosshair
+from tests.common.utils import (
+    Why,
+    no_shrink,
+    skipif_time_unpatched,
+    validate_deprecation,
+    xfail_on_crosshair,
+)
 
 HEALTH_CHECK_SETTINGS = settings(
     max_examples=11, database=None, suppress_health_check=()
@@ -201,6 +208,48 @@ class ReturningInvariantMachine(RuleBasedStateMachine):
 def test_stateful_returnvalue_healthcheck(cls):
     with pytest.raises(FailedHealthCheck):
         run_state_machine_as_test(cls, settings=settings())
+
+
+@pytest.mark.parametrize("suppress", [HealthCheck.return_value, "return_value"])
+def test_cannot_suppress_return_value_health_check(suppress):
+    with validate_deprecation():
+        suppressed = settings(suppress_health_check=[suppress])
+
+    @suppressed
+    @given(st.integers())
+    def a(x):
+        return 1
+
+    with pytest.raises(FailedHealthCheck):
+        a()
+
+    for cls in (
+        ReturningRuleMachine,
+        ReturningInitializeMachine,
+        ReturningInvariantMachine,
+    ):
+        with pytest.raises(FailedHealthCheck):
+            run_state_machine_as_test(cls, settings=suppressed)
+
+
+@pytest.mark.parametrize(
+    "suppress", [HealthCheck.not_a_test_method, "not_a_test_method"]
+)
+def test_cannot_suppress_not_a_test_method_health_check(suppress):
+    with validate_deprecation():
+        suppressed = settings(suppress_health_check=[suppress])
+
+    class Case(unittest.TestCase):
+        @suppressed
+        @given(st.integers())
+        def setUp(self, i):
+            pass
+
+        def test(self):
+            pass
+
+    with pytest.raises(FailedHealthCheck):
+        Case("test").setUp()
 
 
 def test_nested_given_raises_healthcheck():

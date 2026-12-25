@@ -11,6 +11,9 @@
 import heapq
 import math
 import os
+import platform
+import sys
+import time
 from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from enum import Enum
@@ -33,6 +36,13 @@ def _uuid_for(pid: int) -> str:
 def process_uuid() -> str:
     # Not a constant, because forked workers would all inherit the same one.
     return _uuid_for(os.getpid())
+
+
+@cache
+def environment() -> str:
+    """What a failure might be specific to, and so where we have to look for it."""
+    version = ".".join(map(str, sys.version_info[:2]))
+    return f"{platform.python_implementation()} {version} on {platform.system()}"
 
 
 def convert_to_fuzzjson(value: Any) -> Any:
@@ -114,3 +124,17 @@ def fast_bisect_right(
     if x < (a[0] if key is None else key(a[0])):
         return 0
     return bisect_right(a, x, key=key)
+
+
+def perf_counter(*, _perf_counter: Callable[[], float] = time.perf_counter) -> float:
+    """``time.perf_counter()``, even while a test or fixture has patched it.
+
+    freezegun also patches any module which imported the function by name, but it
+    can't find the default value of an argument.
+    """
+    return _perf_counter()
+
+
+def wall_time(*, _time: Callable[[], float] = time.time) -> float:
+    """``time.time()``, even while a test or fixture has patched it."""
+    return _time()

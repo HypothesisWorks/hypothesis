@@ -17,6 +17,7 @@ their individual contributions.
 * `Afonso Silva <https://github.com/ajcerejeira>`_ (ajcerejeira@gmail.com)
 * `Agriya Khetarpal <https://github.com/agriyakhetarpal>`_
 * `Agustín Covarrubias <https://github.com/agucova>`_ (gh@agucova.dev)
+* `agustin18 <https://github.com/agustin18>`_
 * `Akash Suresh <https://www.github.com/akash-suresh>`_ (akashsuresh36@gmail.com)
 * `Aleksandr Filippov <https://github.com/alex-feel>`_
 * `Alex Gaynor <https://github.com/alex>`_
@@ -65,6 +66,7 @@ their individual contributions.
 * `Dawn E. Collett <https://github.com/lisushka>`_
 * `deepak7lal <https://github.com/deepak7lal>`_
 * `Derek Gustafson <https://www.github.com/degustaf>`_
+* `Dhruv Makhija <https://github.com/dhruvmakhija2006-tech>`_ (dhruvmakhija2006@gmail.com)
 * `Dion Misic <https://www.github.com/kingdion>`_ (dion.misic@gmail.com)
 * `Dmitry Dygalo <https://www.github.com/Stranger6667>`_
 * `Ed Rogers <https://www.github.com/edrogers>`-
@@ -116,6 +118,7 @@ their individual contributions.
 * `Joshua Boone <https://www.github.com/patchedwork>`_ (joshuaboone4190@gmail.com)
 * `Joshua Munn <https://www.github.com/jams2>`_ (public@elysee-munn.family)
 * `jmhsi <https://www.github.com/jmhsi>`_
+* `Juan Miguel Carceller <https://github.com/jmcarcell>`_
 * `Justin Guida <https://github.com/jguida941>`_ (justinguidascell@gmail.com)
 * `Justus Magin <https://github.com/keewis>`_
 * `jwg4 <https://www.github.com/jwg4>`_
@@ -152,6 +155,7 @@ their individual contributions.
 * `Maxim Kulkin <https://www.github.com/maximkulkin>`_ (maxim.kulkin@gmail.com)
 * `Mel Seto <https://github.com/mel-seto>`_
 * `Michel Alexandre Salim <https://github.com/michel-slm>`_ (michel@michel-slm.name)
+* `mobin14012 <https://github.com/mobin14012>`_
 * `mulkieran <https://www.github.com/mulkieran>`_
 * `Munir Abdinur <https://www.github.com/mabdinur>`_
 * `Nathan Goldbaum <https://www/github.com/ngoldbaum>`_
@@ -222,6 +226,7 @@ their individual contributions.
 * `Will Hall <https://www.github.com/wrhall>`_ (wrsh07@gmail.com)
 * `Will Thompson <https://www.github.com/wjt>`_ (will@willthompson.co.uk)
 * `Wilfred Hughes <https://www.github.com/wilfred>`_
+* `xerxes0001 <https://github.com/xerxes0001>`_
 * `Yiyang Zhan <https://www.github.com/zhanpon>`_
 * `Zac Hatfield-Dodds <https://www.github.com/Zac-HD>`_ (zac.hatfield.dodds@gmail.com)
 * `Zac Kienzle <https://www.github.com/ZacKienzle2>`_

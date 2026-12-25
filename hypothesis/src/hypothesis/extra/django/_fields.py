@@ -84,6 +84,7 @@ _global_field_lookup: _FieldLookUpType = {
     dm.BigIntegerField: integers_for_field(-9223372036854775808, 9223372036854775807),
     dm.PositiveIntegerField: integers_for_field(0, 2147483647),
     dm.PositiveSmallIntegerField: integers_for_field(0, 32767),
+    dm.PositiveBigIntegerField: integers_for_field(0, 9223372036854775807),
     dm.BooleanField: st.booleans(),
     dm.DateField: st.dates(),
     dm.EmailField: emails(),

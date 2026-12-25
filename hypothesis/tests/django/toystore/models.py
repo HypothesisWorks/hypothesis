@@ -77,6 +77,7 @@ class ManyNumerics(models.Model):
 
     p1 = models.PositiveIntegerField()
     p2 = models.PositiveSmallIntegerField()
+    p3 = models.PositiveBigIntegerField()
 
     d = models.DecimalField(decimal_places=2, max_digits=5)
 

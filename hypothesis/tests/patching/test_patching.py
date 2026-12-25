@@ -23,7 +23,7 @@ from hypothesis.extra._patching import (
 )
 from hypothesis.internal.compat import WINDOWS
 
-from .callables import WHERE, Cases, covered, fn, undef_name
+from .callables import WHERE, BlankLines, Cases, covered, fn, undef_name
 from .toplevel import WHERE_TOP, fn_top
 from tests.common.utils import skipif_threading
 
@@ -77,6 +77,13 @@ def test_adds_simple_patch(tst, example, expected):
     assert Path(where) == WHERE
     added = set(after.splitlines()) - set(before.splitlines())
     assert added == {line.lstrip("+") for line in expected.splitlines()}
+
+
+def test_does_not_indent_blank_lines():
+    _, before, after = get_patch_for(BlankLines.mth, [("mth(\n    n=1,\n)", FAIL_MSG)])
+    assert "\n\n" in before
+    added = '    @example(n=1).via("discovered failure")\n'
+    assert after.replace(added, "") == before
 
 
 SIMPLE_PATCH_BODY = f'''\

@@ -29,6 +29,10 @@ it is taken. Before the next test case we re-enable them by turning the local
 events of those code objects off and on, which unlike ``restart_events()``
 doesn't disturb other tools such as coverage.
 
+Those ``LINE`` events stay in place between the test cases of a run, and
+`stop_listening_to_lines` takes them off again when it ends, so that we don't
+slow down or interfere with whatever the process does next.
+
 Before Python 3.12 we fall back to ``sys.settrace``, and branches are
 transitions between lines. We don't trace at all on PyPy without
 ``sys.monitoring``, where a trace function would cost us the JIT.
@@ -233,6 +237,11 @@ _local_all_files = False
 # Code objects where we have disabled an event since we last re-enabled them,
 # by id because code objects are slow to hash.
 _disabled_in: dict[int, types.CodeType] = {}
+# Code objects which have local events from us, so that we can take those off. By
+# id because code objects which are equal but not identical have separate events.
+_events_in: weakref.WeakValueDictionary[int, types.CodeType] = (
+    weakref.WeakValueDictionary()
+)
 _installed = False
 _lock = threading.RLock()
 
@@ -260,6 +269,8 @@ def _on_py_start(
             # We gave up our tool id, as the interpreter exits, after this event
             # was sent. Whatever we raise would be raised in the code we watch.
             pass
+        else:
+            _events_in[id(code)] = code
     # Either way, we never need to hear about this code object again.
     return sys.monitoring.DISABLE
 
@@ -305,6 +316,21 @@ def _on_combined_branch(
     return None
 
 
+def _disabling_hides_instructions(
+    code: types.CodeType,
+) -> bool:  # pragma: no cover  # called by sys.monitoring
+    # Before Python 3.14.9 and 3.15.1, disabling a LINE event as it fires means other
+    # tools don't get the INSTRUCTION event for the instruction which starts that
+    # line. CrossHair would then miss calls which it has to intercept.
+    monitoring = sys.monitoring
+    return any(
+        (monitoring.get_events(tool) | monitoring.get_local_events(tool, code))
+        & monitoring.events.INSTRUCTION
+        for tool in range(6)
+        if tool != TOOL_ID and monitoring.get_tool(tool) is not None
+    )
+
+
 def _on_line(
     code: types.CodeType, line_number: int
 ) -> object:  # pragma: no cover  # called by sys.monitoring
@@ -315,6 +341,8 @@ def _on_line(
         lines[fname, line_number] = None
     if PYPY:
         # where turning local events off and on doesn't re-enable this
+        return None
+    if _disabling_hides_instructions(code):
         return None
     _disabled_in[id(code)] = code
     return sys.monitoring.DISABLE
@@ -354,10 +382,11 @@ def uninstall() -> None:
         sys.monitoring.set_events(TOOL_ID, 0)
         for event in (events.PY_START, events.LINE, *_BRANCH_EVENTS):
             sys.monitoring.register_callback(TOOL_ID, event, None)
-        # free_tool_id leaves local events in place on Python 3.12 and 3.13, so
-        # we take them off the code objects we know about.
-        while _disabled_in:
-            sys.monitoring.set_local_events(TOOL_ID, _disabled_in.popitem()[1], 0)
+        # free_tool_id leaves local events in place on Python 3.12 and 3.13
+        for code in list(_events_in.values()):
+            sys.monitoring.set_local_events(TOOL_ID, code, 0)
+        _events_in.clear()
+        _disabled_in.clear()
         sys.monitoring.free_tool_id(TOOL_ID)
         atexit.unregister(uninstall)
         _installed = _local_branches = _local_lines = _local_all_files = False
@@ -369,6 +398,26 @@ def _reenable() -> None:
         _, code = _disabled_in.popitem()
         sys.monitoring.set_local_events(TOOL_ID, code, 0)
         sys.monitoring.set_local_events(TOOL_ID, code, _local_events(code.co_filename))
+
+
+def stop_listening_to_lines() -> None:
+    """Take our ``LINE`` events off every code object, unless we're still tracing.
+
+    We do this at the end of each run rather than each test case, because the
+    next tracer which wants lines will have to restart every tool's events.
+    Branch events stay, because a fuzzer wants them from every run.
+    """
+    global _local_lines, _local_all_files
+    with _lock:
+        if _depth or not _local_lines:
+            return
+        _local_lines = _local_all_files = False
+        _reenable()
+        for key, code in list(_events_in.items()):
+            events = _local_events(code.co_filename)
+            sys.monitoring.set_local_events(TOOL_ID, code, events)
+            if not events:
+                del _events_in[key]
 
 
 def _set_local_events(*, branches: bool, lines: bool, all_files: bool) -> None:

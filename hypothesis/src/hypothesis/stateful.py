@@ -592,18 +592,29 @@ class RuleBasedStateMachine(metaclass=StateMachineMeta):
         except KeyError:
             pass
 
-        class StateMachineTestCase(unittest.TestCase):
-            settings = Settings(deadline=None, suppress_health_check=list(HealthCheck))
+        def runTest(self):
+            run_state_machine_as_test(cls, settings=self.settings)
 
-            def runTest(self):
-                run_state_machine_as_test(cls, settings=self.settings)
+        runTest.is_hypothesis_test = True  # type: ignore[attr-defined]
+        runTest._hypothesis_state_machine_class = cls  # type: ignore[attr-defined]
 
-            runTest.is_hypothesis_test = True  # type: ignore[attr-defined]
-            runTest._hypothesis_state_machine_class = cls  # type: ignore[attr-defined]
-
-        StateMachineTestCase.__name__ = cls.__name__ + ".TestCase"
-        StateMachineTestCase.__qualname__ = cls.__qualname__ + ".TestCase"
-        cls._test_case = cast("type[_StateMachineTestCase]", StateMachineTestCase)
+        # Mirror the inheritance of the state machines, so that subclasses
+        # inherit any settings assigned to or decorated onto their parents.
+        bases = tuple(
+            base._to_test_case()
+            for base in cls.__bases__
+            if issubclass(base, RuleBasedStateMachine)
+        )
+        namespace: dict[str, Any] = {"runTest": runTest}
+        if not bases:
+            namespace["settings"] = Settings(
+                deadline=None, suppress_health_check=list(HealthCheck)
+            )
+        test_case = type(
+            cls.__name__ + ".TestCase", bases or (unittest.TestCase,), namespace
+        )
+        test_case.__qualname__ = cls.__qualname__ + ".TestCase"
+        cls._test_case = cast("type[_StateMachineTestCase]", test_case)
         return cls._test_case
 
 

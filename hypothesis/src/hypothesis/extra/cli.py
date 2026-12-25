@@ -288,14 +288,14 @@ else:
                     "Cannot specify multiple paths when reading from stdin!"
                 )
             print("Codemodding from stdin", file=sys.stderr)
-            print(codemods.refactor(sys.stdin.read()))
+            sys.stdout.write(codemods.refactor(sys.stdin.read()))
             return 0
 
         # Find all the files to refactor, and then codemod them
         files = gather_files(path)
         errors = set()
         if len(files) <= 1:
-            errors.add(_refactor(codemods.refactor, *files))
+            errors.update(_refactor(codemods.refactor, f) for f in files)
         else:
             with Pool() as pool:
                 for msg in pool.imap_unordered(

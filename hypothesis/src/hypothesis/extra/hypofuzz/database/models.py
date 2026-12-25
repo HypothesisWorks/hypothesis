@@ -9,16 +9,16 @@
 # obtain one at https://mozilla.org/MPL/2.0/.
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from enum import Enum
 from typing import (
     Any,
     Literal,
-    Optional,
+    Self,
     Union,
 )
 
-from hypothesis.extra.hypofuzz.utils import convert_to_fuzzjson
+from hypothesis.extra.hypofuzz.utils import convert_to_fuzzjson, environment
 from hypothesis.internal.conjecture.data import Status
 from hypothesis.internal.observability import (
     ObservationMetadata as HypothesisObservationMetadata,
@@ -27,8 +27,26 @@ from hypothesis.internal.observability import (
 )
 
 
+class FromJSON:
+    """A mixin for dataclasses which we save to the database as json."""
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any], /) -> Self:
+        # A worker which shares our database might be running a newer version of
+        # Hypothesis than we are, or an older one, which saved other fields.
+        names = {field.name for field in fields(cls)}  # type: ignore
+        return cls(**{name: value for name, value in data.items() if name in names})
+
+    @classmethod
+    def from_json(cls, encoded: bytes, /) -> Self | None:
+        try:
+            return cls.from_dict(json.loads(encoded))
+        except Exception:
+            return None
+
+
 @dataclass(frozen=True, slots=False)
-class WorkerIdentity:
+class WorkerIdentity(FromJSON):
     uuid: str
     operating_system: str
     python_version: str
@@ -41,16 +59,6 @@ class WorkerIdentity:
     pod_ip: str | None
     container_id: str | None
     git_hash: str | None
-
-    @staticmethod
-    def from_json(data: bytes) -> Optional["WorkerIdentity"]:
-        try:
-            fields = json.loads(data)
-            # written by standalone releases of HypoFuzz
-            fields.pop("hypofuzz_version", None)
-            return WorkerIdentity(**fields)
-        except Exception:
-            return None
 
     def __repr__(self) -> str:
         return f"WorkerIdentity(uuid={self.uuid!r})"
@@ -73,7 +81,7 @@ class Stability(Enum):
 
 # only the subset of the metadata that we store from HypothesisObservation.
 @dataclass(frozen=True, slots=False)
-class ObservationMetadata:
+class ObservationMetadata(FromJSON):
     traceback: str | None
     reproduction_decorator: str | None
     predicates: dict[str, PredicateCounts]
@@ -84,6 +92,8 @@ class ObservationMetadata:
     data_status: "Status"
     # of a failure: the lines which were always and only run by failing test cases
     explanation: str | None = None
+    # where this ran, see utils.environment(). None if we didn't record it.
+    environment: str | None = None
 
     @classmethod
     def from_hypothesis(
@@ -99,11 +109,12 @@ class ObservationMetadata:
             imported_at=metadata.imported_at,
             data_status=metadata.data_status,
             explanation=explanation,
+            environment=environment(),
         )
 
 
 @dataclass(frozen=True, slots=False)
-class Observation:
+class Observation(FromJSON):
     # we're only storing test_case reports for now. We may store information
     # messages in the future as well.
     type: Literal["test_case"]
@@ -146,9 +157,7 @@ class Observation:
         )
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any], /) -> "Observation":
-        # we disable observability coverage, so discard the empty key
-        data.pop("coverage", None)
+    def from_dict(cls, data: dict[str, Any], /) -> Self:
         data["status"] = ObservationStatus(data["status"])
         if data["stability"] is not None:
             data["stability"] = Stability(data["stability"])
@@ -156,15 +165,8 @@ class Observation:
             k: PredicateCounts(satisfied=v["satisfied"], unsatisfied=v["unsatisfied"])
             for k, v in data["metadata"]["predicates"].items()
         }
-        data["metadata"] = ObservationMetadata(**data["metadata"])
-        return cls(**data)
-
-    @classmethod
-    def from_json(cls, encoded: bytes, /) -> Optional["Observation"]:
-        try:
-            return cls.from_dict(json.loads(encoded))
-        except Exception:
-            return None
+        data["metadata"] = ObservationMetadata.from_dict(data["metadata"])
+        return super().from_dict(data)
 
 
 class Phase(Enum):
@@ -202,7 +204,7 @@ class StatusCounts(dict):
 
 
 @dataclass(frozen=True, slots=False)
-class Report:
+class Report(FromJSON):
     """
     An incremental progress marker of a fuzzing campaign. We save a new report
     whenever we discover new coverage, switch phases, or something particularly
@@ -228,20 +230,16 @@ class Report:
         if self.since_new_behavior is not None:
             assert self.since_new_behavior >= 0, f"{self.since_new_behavior=}"
 
-    @staticmethod
-    def from_json(encoded: bytes, /) -> Optional["Report"]:
-        try:
-            data = json.loads(encoded)
-            data["status_counts"] = StatusCounts(
-                {Status(int(k)): v for k, v in data["status_counts"].items()}
-            )
-            data["phase"] = Phase(data["phase"])
-            # migration for old dbs
-            if "since_new_branch" in data:
-                data["since_new_behavior"] = data.pop("since_new_branch")
-            return Report(**data)
-        except Exception:
-            return None
+    @classmethod
+    def from_dict(cls, data: dict[str, Any], /) -> Self:
+        data["status_counts"] = StatusCounts(
+            {Status(int(k)): v for k, v in data["status_counts"].items()}
+        )
+        data["phase"] = Phase(data["phase"])
+        # migration for old dbs
+        if "since_new_branch" in data:
+            data["since_new_behavior"] = data.pop("since_new_branch")
+        return super().from_dict(data)
 
 
 @dataclass(frozen=True, slots=False)
@@ -317,13 +315,6 @@ class FailureState(Enum):
 
 
 @dataclass(frozen=True, slots=False)
-class FatalFailure:
+class FatalFailure(FromJSON):
     nodeid: str
     traceback: str
-
-    @staticmethod
-    def from_json(data: bytes) -> Optional["FatalFailure"]:
-        try:
-            return FatalFailure(**json.loads(data))
-        except Exception:
-            return None

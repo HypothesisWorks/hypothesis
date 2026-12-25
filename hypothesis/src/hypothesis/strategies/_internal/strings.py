@@ -200,7 +200,7 @@ class OneCharStringStrategy(SearchStrategy[str]):
         return data.draw_string(self.intervals, min_size=1, max_size=1)
 
     def _invert(self, value: Any) -> InvertResultT:
-        if not isinstance(value, str) or len(value) != 1:
+        if type(value) is not str or len(value) != 1:
             return Impossible(f"{value!r} is not a single character")
         if ord(value) not in self.intervals:
             return Impossible(f"{value!r} is not in {self.intervals!r}")
@@ -251,7 +251,7 @@ class TextStrategy(ListStrategy[str]):
         return "".join(super().do_draw(data))
 
     def _invert(self, value: Any) -> InvertResultT:
-        if not isinstance(value, str):
+        if type(value) is not str:
             return Impossible(f"{value!r} is not a string")
         elems = unwrap_strategies(self.element_strategy)
         if not isinstance(elems, OneCharStringStrategy):
@@ -449,7 +449,7 @@ class BytesStrategy(SearchStrategy):
         return data.draw_bytes(self.min_size, self.max_size)
 
     def _invert(self, value: Any) -> InvertResultT:
-        if not isinstance(value, bytes):
+        if type(value) is not bytes:
             return Impossible(f"{value!r} is not bytes")
         if not (self.min_size <= len(value) <= self.max_size):
             return Impossible(
