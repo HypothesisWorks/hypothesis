@@ -138,6 +138,17 @@ class Test:
         #     total_elapsed_time += reports[-1].elapsed_time
         # assert self.elapsed_time == total_elapsed_time
 
+    def has_report(self, report: Report) -> bool:
+        reports = self.reports_by_worker.get(report.worker_uuid, [])
+        index = fast_bisect_right(
+            reports, report.elapsed_time, key=lambda r: r.elapsed_time
+        )
+        while index and reports[index - 1].elapsed_time == report.elapsed_time:
+            index -= 1
+            if reports[index].timestamp == report.timestamp:
+                return True
+        return False
+
     def add_report(self, report: Report) -> None:
         last_worker_report = None
         reports_index = 0

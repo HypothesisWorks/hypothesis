@@ -50,6 +50,7 @@ from hypothesis.extra.hypofuzz import detection
 from hypothesis.extra.hypofuzz.bayes import (
     BehaviorRate,
     Ewma,
+    FirstLookPrior,
     commitment,
     thompson_sample,
 )
@@ -68,7 +69,12 @@ from hypothesis.extra.hypofuzz.database import (
     convert_db_key,
 )
 from hypothesis.extra.hypofuzz.provider import HypofuzzProvider
-from hypothesis.extra.hypofuzz.utils import process_uuid
+from hypothesis.extra.hypofuzz.utils import (
+    environment,
+    perf_counter,
+    process_uuid,
+    wall_time,
+)
 from hypothesis.internal.branches import Tracer
 from hypothesis.internal.conjecture.data import (
     ConjectureData,
@@ -234,9 +240,10 @@ class FuzzTarget:
                 os_getpid=os.getpid(),
                 imported_at=_imported_at,
                 data_status=Status.INTERESTING,
+                environment=environment(),
             ),
             property=self.nodeid,
-            run_start=time.time(),
+            run_start=wall_time(),
             stability=None,
         )
         self.database.failures(state=FailureState.SHRUNK).save(
@@ -406,7 +413,11 @@ class FuzzTarget:
 
         if result.status is Status.INTERESTING:
             assert not isinstance(result, _Overrun)
-            self._shrink_failures(result)
+            if self.provider.reproduced_shrunk_failure:
+                self.provider._start_phase(Phase.FAILED)
+                self.save_report()
+            else:
+                self._shrink_failures(result)
 
     def _shrink_failures(self, found: ConjectureResult) -> None:
         """Shrink each distinct failure, including any we find along the way,
@@ -424,7 +435,7 @@ class FuzzTarget:
         )
         shrinkers: dict[InterestingOrigin, Shrinker] = {}
         # The provider's elapsed_time does not advance for unobserved executions.
-        self.stop_shrinking_at = time.perf_counter() + SHRINK_TIMEOUT
+        self.stop_shrinking_at = perf_counter() + SHRINK_TIMEOUT
         with contextlib.suppress(HitShrinkTimeoutError, RunIsComplete):
             # so that the runner knows about this failure, if it isn't flaky
             runner.cached_test_function(found.choices)
@@ -469,6 +480,7 @@ class FuzzTarget:
             # we are stopped part way or the dashboard reads in between.
             observation = observations[-1]
             assert isinstance(observation, TestCaseObservation)
+            observation = dataclasses.replace(observation, run_start=wall_time())
             self.database.failures(state=FailureState.SHRUNK).save(
                 self.database_key,
                 data.choices,
@@ -512,7 +524,7 @@ class FuzzTarget:
                 # a bug in the args/kwargs we pass to self.state
                 self._fail_fatally(e)
 
-        if time.perf_counter() > self.stop_shrinking_at:
+        if perf_counter() > self.stop_shrinking_at:
             raise HitShrinkTimeoutError
 
     @property
@@ -520,14 +532,23 @@ class FuzzTarget:
         """How many seconds we have spent looking for behaviors in this target."""
         return self.rate.total_seconds
 
-    def _update_rates(self) -> None:
+    def update_rate(self, prior: FirstLookPrior) -> None:
+        """Update our posterior with what we've discovered since last time, and
+        the prior for other targets if this is our first look at this one."""
+        first_look = self.age == 0
         by_origin = self.provider.behaviors_by_origin
         self.rate.observe(by_origin[None], self.provider.elapsed_time_mutated)
+        if first_look:
+            prior.update(
+                behaviors=by_origin[None], seconds=self.provider.elapsed_time_mutated
+            )
 
-    def sample_rate(self, random: Random) -> float:
+    def sample_rate(self, random: Random, prior: FirstLookPrior) -> float:
         """Draw from our posterior over how quickly we would discover
         behaviors for this target."""
-        self._update_rates()
+        # the prior is worth one behavior, so it stops mattering soon after we
+        # start on this target.
+        self.rate.prior_seconds = prior.seconds_per_behavior
         return self.rate.sample(random)
 
     @property
@@ -580,6 +601,7 @@ class FuzzWorker:
         # how long it takes to tear down one target's fixtures and set up
         # another's, and when we'll next consider doing so.
         self._switch_cost = Ewma()
+        self._prior = FirstLookPrior()
         self._choose_target_at = -math.inf
         self.db: HypofuzzDatabase | None = None
         self.worker_identity: WorkerIdentity | None = None
@@ -673,7 +695,7 @@ class FuzzWorker:
         if target == self._current_target:
             return
 
-        start = time.perf_counter()
+        start = perf_counter()
         if self._current_target is not None:
             # first, clean up any fixtures from the old target.
             previous, self._current_target = self._current_target, None
@@ -694,17 +716,20 @@ class FuzzWorker:
                 target._exit_fixtures()
             raise
         self._current_target = target
-        self._switch_cost.update(time.perf_counter() - start)
+        self._switch_cost.update(perf_counter() - start)
 
     def _choose_target(self) -> FuzzTarget:
         """Choose the target which we expect to discover the most behaviors, if
         we fuzz it for long enough to make switching to it worthwhile."""
         targets = self.valid_targets
         current = self._current_target
-        now = time.perf_counter()
+        now = perf_counter()
         if current in targets and now < self._choose_target_at:
             assert current is not None
             return current
+
+        for target in targets:
+            target.update_rate(self._prior)
 
         cost = self._switch_cost.seconds
         if current in targets:
@@ -724,7 +749,7 @@ class FuzzWorker:
         self._choose_target_at = now + horizon
         return thompson_sample(
             targets,
-            [target.sample_rate(self.random) for target in targets],
+            [target.sample_rate(self.random, self._prior) for target in targets],
             costs=costs,
             horizon=horizon,
         )
@@ -738,7 +763,7 @@ class FuzzWorker:
             self.step()
 
     def setup(self) -> None:
-        self.worker_start = time.perf_counter()
+        self.worker_start = perf_counter()
 
         collected = collect_tests(self.pytest_args)
         self.collected_targets = {
@@ -768,7 +793,7 @@ class FuzzWorker:
     def step(self, *, budget: float = math.inf) -> None:
         """Fuzz one of our targets for a while, stopping early after ``budget``
         seconds."""
-        deadline = time.perf_counter() + budget
+        deadline = perf_counter() + budget
         self._update_targets(self.shared_state["hub_state"]["nodeids"])
 
         # it's possible to go through an interim period where we have no nodeids,
@@ -781,8 +806,9 @@ class FuzzWorker:
 
             try:
                 self._switch_to_target(target)
-                # We come back to the hub this often, and stay on this target
-                # for as long as _choose_target says.
+                # We come back to the hub at least this often, or sooner if
+                # _choose_target only wanted to spend so long on this target.
+                deadline = min(deadline, self._choose_target_at)
                 for _ in range(100):
                     if target.has_found_failure:
                         # stop as soon as we find a failure. We don't need to
@@ -790,7 +816,7 @@ class FuzzWorker:
                         # try/except.
                         break
                     target.run_one()
-                    if time.perf_counter() > deadline:
+                    if perf_counter() > deadline:
                         break
             except FailedFatally:
                 assert target.failed_fatally
@@ -836,7 +862,7 @@ class FuzzWorker:
             time.sleep(0.1)
 
         # give the hub up-to-date estimator states
-        current_lifetime = time.perf_counter() - self.worker_start
+        current_lifetime = perf_counter() - self.worker_start
         worker_state = self.shared_state["worker_state"]
         worker_state["current_lifetime"] = current_lifetime
         worker_state["expected_lifetime"] = None

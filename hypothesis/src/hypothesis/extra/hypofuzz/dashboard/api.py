@@ -23,9 +23,8 @@ from hypothesis.extra.hypofuzz.dashboard.models import (
     dashboard_test,
 )
 from hypothesis.extra.hypofuzz.dashboard.patching import (
-    PATCHES,
-    covering_patch,
-    failing_patch,
+    available_patches,
+    patches_for,
 )
 from hypothesis.extra.hypofuzz.database import HypofuzzEncoder
 
@@ -54,12 +53,7 @@ async def api_test(request: Request) -> Response:
 
 async def api_available_patches(request: Request) -> Response:
     # returns the nodeids with available patches
-    nodeids = [
-        nodeid
-        for nodeid, patches in PATCHES.items()
-        if patches["failing"] or patches["covering"]
-    ]
-    return HypofuzzJSONResponse(nodeids)
+    return HypofuzzJSONResponse(available_patches())
 
 
 async def api_patch(request: Request) -> Response:
@@ -67,9 +61,7 @@ async def api_patch(request: Request) -> Response:
     if nodeid not in state.TESTS:
         return Response(status_code=404)
 
-    return HypofuzzJSONResponse(
-        {"failing": failing_patch(nodeid), "covering": covering_patch(nodeid)}
-    )
+    return HypofuzzJSONResponse(await patches_for(nodeid))
 
 
 async def api_collection_status(request: Request) -> Response:
@@ -108,10 +100,14 @@ async def api_backing_state_observations(request: Request) -> Response:
 
 
 async def api_backing_state_api(request: Request) -> Response:
+    assert state.COLLECTION_RESULT is not None
     return HypofuzzJSONResponse(
         {
             "collection_status": state.collection_status(),
-            "patches": state.patches(),
+            "patches": {
+                target.nodeid: await patches_for(target.nodeid)
+                for target in state.COLLECTION_RESULT.fuzz_targets
+            },
         }
     )
 

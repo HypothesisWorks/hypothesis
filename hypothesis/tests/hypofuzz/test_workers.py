@@ -16,7 +16,6 @@ import sys
 import time
 from collections.abc import Sequence
 from multiprocessing import Process
-from random import Random
 
 import pytest
 
@@ -24,7 +23,7 @@ from hypothesis import given, settings, strategies as st
 from hypothesis._settings import local_settings
 from hypothesis.database import DirectoryBasedExampleDatabase, InMemoryExampleDatabase
 from hypothesis.extra.hypofuzz import hypofuzz
-from hypothesis.extra.hypofuzz.bayes import BehaviorRate
+from hypothesis.extra.hypofuzz.bayes import BehaviorRate, FirstLookPrior
 from hypothesis.extra.hypofuzz.database import HypofuzzDatabase
 from hypothesis.extra.hypofuzz.hypofuzz import (
     FuzzTarget,
@@ -37,6 +36,7 @@ from hypothesis.extra.hypofuzz.hypofuzz import (
 
 from tests.hypofuzz.common import (
     WAIT,
+    collect,
     setup_test_code,
     wait_for,
     write_test_for_this_process,
@@ -404,6 +404,48 @@ def test_target_rate_follows_what_fuzzing_finds():
     target._enter_fixtures()
     for _ in range(50):
         target.run_one()
-    target.sample_rate(Random(0))
-    assert target.rate.total_seconds == target.provider.elapsed_time_mutated > 0
-    assert target.age >= target.rate.total_seconds
+    prior = FirstLookPrior()
+    target.update_rate(prior)
+    assert target.age == target.provider.elapsed_time_mutated > 0
+    # we learn what to expect of other targets, but only from our first look
+    assert prior.seconds == FirstLookPrior().seconds + target.age
+    seconds = prior.seconds
+    for _ in range(50):
+        target.run_one()
+    target.update_rate(prior)
+    assert prior.seconds == seconds
+
+
+def test_worker_tries_new_targets_before_exhausting_the_first():
+    worker, (a, *_) = worker_with_targets(20)
+    worker._switch_to_target(a)
+    # a found a lot at first, and is still finding some
+    worker._prior.update(behaviors=50, seconds=0.25)
+    a.rate.update(behaviors=50, seconds=0.25)
+    a.rate.update(behaviors=5, seconds=1)
+    chosen = []
+    for _ in range(100):
+        worker._choose_target_at = -math.inf
+        chosen.append(worker._choose_target())
+    assert chosen.count(a) < 20
+
+
+def test_worker_stops_a_step_once_its_commitment_ends():
+    (collected,) = collect("""
+        import time
+
+        @given(st.none())
+        def test_slow(_):
+            time.sleep(0.1)
+        """).fuzz_targets
+    hub_state = {"nodeids": [collected.nodeid]}
+    worker = FuzzWorker(
+        pytest_args=[],
+        shared_state={"hub_state": hub_state, "worker_state": {"nodeids": {}}},
+    )
+    worker.worker_start = time.perf_counter()
+    worker.collected_targets = {collected.nodeid: collected}
+    worker.step()
+    (target,) = worker.targets.values()
+    assert 1 <= target.provider.ninputs < 20
+    target._exit_fixtures()

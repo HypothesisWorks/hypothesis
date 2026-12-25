@@ -37,6 +37,7 @@ Regressions:
 
 - :func:`~hypothesis.strategies.binary` and :func:`~hypothesis.strategies.text`
   with a very large ``min_size`` took seconds or minutes to fail a health check.
+  Thanks to Bortlesboat, who also reported and proposed a fix for this!
 - :func:`~hypothesis.extra.numpy.arrays` raised an error if the ``elements``
   strategy was explicitly cast to the array dtype with a loss of precision,
   such as ``floats().map(np.float32)``.

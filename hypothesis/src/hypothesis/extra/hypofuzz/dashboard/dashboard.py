@@ -64,6 +64,14 @@ async def load_initial_state(fuzz_target: FuzzTarget) -> None:
         # state.load_initial_state.
         await websocket.send_tests({test.nodeid: test})
 
+    # handle_event ignored anything which changed while we were loading this.
+    for db_event in await trio.to_thread.run_sync(
+        state.missed_events, fuzz_target.database_key
+    ):
+        event = state.dashboard_event(db_event)
+        if event is not None:
+            await broadcast_event(event)
+
 
 async def run_dashboard(port: int, host: str) -> None:
     assert state.COLLECTION_RESULT is not None
@@ -85,12 +93,8 @@ async def run_dashboard(port: int, host: str) -> None:
         else:
             send_channel.send_nowait(event)
 
-    # Any database events that get submitted while we're computing initial state
-    # won't be displayed until a dashboard restart. We could solve this by adding the
-    # listener first, then storing reports in a queue, to be resolved after
-    # computing initial state.
-    #
-    # For now this is an acceptable loss.
+    # We ignore events for each test until we've loaded it, and then look for what
+    # we missed.
     state.db._db.add_listener(send_nowait_from_anywhere)
 
     async with trio.open_nursery() as nursery:

@@ -85,6 +85,29 @@ class BehaviorRate:
         )
 
 
+class FirstLookPrior:
+    """What to expect of a source which we haven't tried yet, from how quickly
+    the others discovered behaviors when we first tried them.
+
+    Rates are highest at first, so expecting too little of new sources means
+    that we rarely leave the first few we try, while there are still many more
+    behaviors to find elsewhere.  We start from a guess that is worth very
+    little evidence, so a couple of sources are enough to correct it.
+    """
+
+    def __init__(self, *, behaviors: float = 1.0, seconds: float = 0.01) -> None:
+        self.behaviors = behaviors
+        self.seconds = seconds
+
+    def update(self, *, behaviors: float, seconds: float) -> None:
+        self.behaviors += behaviors
+        self.seconds += seconds
+
+    @property
+    def seconds_per_behavior(self) -> float:
+        return self.seconds / self.behaviors
+
+
 def thompson_sample(
     options: Sequence[T],
     samples: Sequence[float],
