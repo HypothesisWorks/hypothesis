@@ -790,3 +790,27 @@ def test_ignores_commitments_from_long_ago():
             )
         )
         assert peers.count_active == 1
+
+
+def test_shrinks_a_failure_despite_another_which_is_already_shrunk(db):
+    fails_for_negatives = False
+
+    @given(st.integers())
+    def test(n):
+        assert n < 1000
+        if n <= -1000 and fails_for_negatives:
+            raise ValueError
+
+    target = new_target(test, db)
+    run_until_failure(target)
+    assert failures(db, target) == {FailureState.SHRUNK: [(1000,)]}
+    # as if some worker found the other failure, but was stopped before it shrank it
+    fails_for_negatives = True
+    db.failures(state=FailureState.UNSHRUNK).save(
+        target.database_key, (-5000,), shrunk_observation(db, target)
+    )
+
+    new_target(test, db).run_one()
+    found = failures(db, target)
+    assert found.keys() == {FailureState.SHRUNK}
+    assert sorted(found[FailureState.SHRUNK]) == [(-1000,), (1000,)]

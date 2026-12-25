@@ -97,8 +97,9 @@ FIXED_FAILURE_EXPIRY = 8 * 24 * 60 * 60
 
 
 class QueuePriority(IntEnum):
-    FAILURE_SHRUNK = 0
-    FAILURE_UNSHRUNK = 1
+    # We stop once we reproduce a failure, so start with any that we have to shrink.
+    FAILURE_UNSHRUNK = 0
+    FAILURE_SHRUNK = 1
     FAILURE_FIXED = 2
     # we actually want STABILITY to have higher priority than COVERING, so that
     # corpus inputs which find new covered are re-executed immediately, without

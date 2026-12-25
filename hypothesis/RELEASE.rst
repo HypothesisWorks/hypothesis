@@ -14,3 +14,5 @@ This release also fixes several bugs in HypoFuzz:
   every test if ``conftest.py`` chose a database such as
   |RedisExampleDatabase|.
 - A flaky failure could be marked as fixed while another worker was still shrinking it.
+- A failure which we were stopped before we could shrink was never shrunk, if the same
+  test also had another failure.
