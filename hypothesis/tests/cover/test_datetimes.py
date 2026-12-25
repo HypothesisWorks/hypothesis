@@ -179,7 +179,11 @@ def test_generates_leap_second_adjacent_times():
 
 
 def test_generates_unix_rollover_adjacent_times():
-    find_any(datetimes(), lambda x: x.date() == dt.date(2038, 1, 19))
+    find_any(
+        datetimes(),
+        lambda x: x.date() == dt.date(2038, 1, 19),
+        settings(max_examples=10_000),
+    )
 
 
 def test_tricky_datetimes_respect_bounds():

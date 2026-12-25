@@ -34,6 +34,7 @@ from hypothesis.internal.conjecture.data import (
 from hypothesis.internal.conjecture.mutators import (
     duplicate_span,
     edit_sequence,
+    edit_string,
     randomize_span,
     replace_span,
 )
@@ -221,6 +222,7 @@ class Corpus:
             ),
             lambda: edit_sequence(choices, spans, random),
             lambda: randomize_span(choices, spans, random),
+            lambda: edit_string(choices, random),
             # keep the start, and draw the rest afresh
             lambda: choices[: random.randrange(len(choices) + 1)],
         ]

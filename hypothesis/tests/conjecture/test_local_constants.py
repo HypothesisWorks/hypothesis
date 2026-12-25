@@ -114,6 +114,22 @@ def test_ignores_patterns_we_cannot_match(monkeypatch, strategy, pattern):
         ConjectureData(random=random).draw(strategy)
 
 
+def test_mutates_matches_for_local_patterns_into_near_misses(monkeypatch):
+    pattern = r"ORD-\d{4}-[A-F]{2}"
+    monkeypatch.setattr(
+        providers, "_get_local_constants", lambda: Constants(patterns={pattern})
+    )
+    find_any(
+        st.text(),
+        lambda s: (
+            s.startswith("ORD-")
+            and s.count("-") == 2
+            and re.fullmatch(pattern, s) is None
+        ),
+        settings(max_examples=10_000),
+    )
+
+
 def test_actual_collection(monkeypatch, tmp_path):
     # covering test for doing some real work collecting constants. We'll fake
     # hypothesis as being the "local" module, just to get some real constant

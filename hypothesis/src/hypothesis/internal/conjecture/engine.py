@@ -67,7 +67,7 @@ from hypothesis.internal.conjecture.junkdrawer import (
     ensure_free_stackframes,
     startswith,
 )
-from hypothesis.internal.conjecture.mutators import duplicate_span
+from hypothesis.internal.conjecture.mutators import duplicate_span, edit_string
 from hypothesis.internal.conjecture.pareto import NO_SCORE, ParetoFront, ParetoOptimiser
 from hypothesis.internal.conjecture.providers import (
     AVAILABLE_PROVIDERS,
@@ -1425,6 +1425,10 @@ class ConjectureRunner:
         ):
             initial_calls = self.call_count
             failed_mutations = 0
+            # Similarly, we're unlikely to generate a string which is almost in
+            # some format by accident. There are many ways to edit a string, so we
+            # only try one, and only sometimes, to leave time for fresh test cases.
+            try_edit_string = self.random.random() < 0.25
 
             while (
                 self.should_generate_more()
@@ -1434,7 +1438,12 @@ class ConjectureRunner:
                 and self.call_count <= initial_calls + 5
                 and failed_mutations <= 5
             ):
-                attempt = duplicate_span(data.choices, data.spans, self.random)
+                attempt = None
+                if try_edit_string:
+                    attempt = edit_string(data.choices, self.random)
+                    try_edit_string = False
+                if attempt is None:
+                    attempt = duplicate_span(data.choices, data.spans, self.random)
                 if attempt is None:
                     break
 
