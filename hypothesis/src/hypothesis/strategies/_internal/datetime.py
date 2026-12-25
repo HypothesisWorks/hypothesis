@@ -11,6 +11,7 @@
 import datetime as dt
 import operator as op
 import sys
+import time
 import warnings
 import zoneinfo
 from functools import cache, lru_cache, partial
@@ -20,6 +21,7 @@ from typing import TYPE_CHECKING, Annotated, Any, overload
 
 from hypothesis.errors import InvalidArgument
 from hypothesis.internal.conjecture.choice import Impossible, InvertResultT
+from hypothesis.internal.conjecture.junkdrawer import exclude_from_timing
 from hypothesis.internal.validation import check_type, check_valid_interval
 from hypothesis.strategies._internal.core import sampled_from
 from hypothesis.strategies._internal.lazy import unwrap_strategies
@@ -96,9 +98,12 @@ def _timezones_kind(strat):
     """Classify the values a timezones= strategy can generate: "none" if only
     None, "aware" if only tzinfo instances, or "unknown" if we can't tell."""
     strat = unwrap_strategies(strat)
-    if isinstance(strat, SampledFromStrategy) and all(
-        name == "filter" for name, *_ in strat._transformations
-    ):
+    if isinstance(strat, SampledFromStrategy):
+        maps = [f for name, f, _ in strat._transformations if name == "map"]
+        if maps:
+            # Our own timezones() strategy maps keys to ZoneInfo instances.
+            is_zoneinfo = maps[-1] in (zoneinfo.ZoneInfo, zoneinfo.ZoneInfo.no_cache)
+            return "aware" if is_zoneinfo else "unknown"
         kinds = {
             "none" if e is None else "aware" if isinstance(e, dt.tzinfo) else "unknown"
             for e in strat.elements
@@ -146,13 +151,23 @@ def _instant(value):
     return value.replace(tzinfo=None) - dt.datetime.min - value.utcoffset()
 
 
+def _fold_width(value, tz):
+    # The difference between the UTC offsets of the naive value in tz with
+    # each fold, which is nonzero inside a DST fold, i.e. for a wall time
+    # which occurs twice, at instants this far apart.
+    try:
+        return abs(
+            replace_tzinfo(value.replace(fold=0), tz).utcoffset()
+            - replace_tzinfo(value.replace(fold=1), tz).utcoffset()
+        )
+    except OverflowError:  # from pytz, very close to datetime.min or datetime.max
+        return dt.timedelta(0)
+
+
 def _ambiguous(value, tz):
-    # Whether the naive value is inside a DST fold, i.e. is a wall time which
-    # occurs twice in tz, so that its utcoffset depends on the fold attribute.
-    return (
-        replace_tzinfo(value.replace(fold=0), tz).utcoffset()
-        != replace_tzinfo(value.replace(fold=1), tz).utcoffset()
-    )
+    # Whether the naive value is inside a DST fold, so that its utcoffset
+    # depends on the fold attribute.
+    return bool(_fold_width(value, tz))
 
 
 def datetime_does_not_exist(value):
@@ -387,13 +402,35 @@ def _probe_transitions(tz, lo, hi):
     return tuple(transitions)
 
 
+class _IdentityKey:
+    """A cache key for an unhashable tzinfo object, e.g. from dateutil, which
+    like the default hash and equality distinguishes each instance."""
+
+    __slots__ = ("tz",)
+
+    def __init__(self, tz):
+        self.tz = tz
+
+    def __hash__(self):
+        return id(self.tz)
+
+    def __eq__(self, other):
+        return isinstance(other, _IdentityKey) and self.tz is other.tz
+
+
 # cap memory usage in case of manually constructed timezones in a tight loop
 @lru_cache(maxsize=2048)
-def _transitions(tz):
-    return _probe_transitions(tz, _SCAN_LO, _SCAN_HI)
+def _transitions(key):
+    tz = key.tz if isinstance(key, _IdentityKey) else key
+    # This scan is slow for some tzinfo implementations, but done only once
+    # per timezone, so we don't charge it to whichever draw came first.
+    start = time.perf_counter()
+    try:
+        return _probe_transitions(tz, _SCAN_LO, _SCAN_HI)
+    finally:
+        exclude_from_timing(time.perf_counter() - start)
 
 
-@lru_cache(maxsize=256)
 def _interesting_instants(tz, lo, hi):
     """The interesting instants for ``tz`` within the window of UTC instants
     [lo, hi], as a sorted tuple of naive datetimes, plus the index to shrink
@@ -401,6 +438,15 @@ def _interesting_instants(tz, lo, hi):
 
     Returns ``((), 0)`` if there are none.
     """
+    try:
+        return _cached_interesting_instants(tz, lo, hi)
+    except TypeError:
+        return _cached_interesting_instants(_IdentityKey(tz), lo, hi)
+
+
+@lru_cache(maxsize=256)
+def _cached_interesting_instants(key, lo, hi):
+    tz = key.tz if isinstance(key, _IdentityKey) else key
     try:
         if tz is None:
             transitions = ()
@@ -421,7 +467,7 @@ def _interesting_instants(tz, lo, hi):
                 floor = lo
             transitions = _probe_transitions(tz, max(lo, floor), hi)
         else:
-            transitions = _transitions(tz)
+            transitions = _transitions(key)
     except Exception:
         return (), 0
     instants = tuple(
@@ -515,10 +561,7 @@ class DatetimeStrategy(SearchStrategy):
 
     def draw_tricky_datetime(self, data, tz):
         """Draw a tricky datetime using the interesting instants."""
-        try:
-            instants, nearest = _interesting_instants(tz, *self.instant_window)
-        except TypeError:  # eg an unhashable tzinfo
-            instants, nearest = (), 0
+        instants, nearest = _interesting_instants(tz, *self.instant_window)
         if self.aware:
             try:
                 window = self._wall_clock_window(tz)
@@ -547,13 +590,22 @@ class DatetimeStrategy(SearchStrategy):
         center = min(max(instant, lo), hi)
         low = center - min(width, center - lo)
         high = center + min(width, hi - center)
-        result = draw_capped_multipart(data, low, high)
-        value = replace_tzinfo(dt.datetime(**result), timezone=tz)
+        value = self._localize(data, draw_capped_multipart(data, low, high), tz)
         if self.aware and not self.in_bounds(value):
             # An ambiguous wall time next to a bound, with the out-of-bounds
             # fold, like draw_aware_datetime.
             data.mark_invalid(f"{value!r} is outside the bounds")
         return value
+
+    def _localize(self, data, fields, tz):
+        try:
+            return replace_tzinfo(dt.datetime(**fields), timezone=tz)
+        except (ValueError, OverflowError):
+            # pytz cannot localize wall times very close to datetime.min/max
+            data.mark_invalid(
+                f"Failed to draw a datetime between {self.min_value!r} and "
+                f"{self.max_value!r} with timezone from {self.tz_strat!r}."
+            )
 
     def in_bounds(self, value):
         return self.min_instant <= _instant(value) <= self.max_instant
@@ -576,8 +628,7 @@ class DatetimeStrategy(SearchStrategy):
                 return value.astimezone(tz)
             except OverflowError:
                 data.mark_invalid(f"{value!r} is not representable in {tz!r}")
-        result = draw_capped_multipart(data, *window)
-        value = replace_tzinfo(dt.datetime(**result), timezone=tz)
+        value = self._localize(data, draw_capped_multipart(data, *window), tz)
         if not self.in_bounds(value):
             # An ambiguous wall time next to a bound, with the out-of-bounds fold.
             data.mark_invalid(f"{value!r} is outside the bounds")
@@ -597,12 +648,24 @@ class DatetimeStrategy(SearchStrategy):
             except OverflowError:
                 # UTC offsets are less than a day, so an overflowing bound
                 # must be within a day of datetime.min/max, converting to a
-                # moment beyond them.  If every wall time representable in tz
-                # is on the in-bounds side, the bound is simply vacuous here;
-                # otherwise nothing in tz is in bounds.
+                # moment beyond them.
                 near_min = bound.replace(tzinfo=None) - dt.datetime.min < dt.timedelta(
                     days=2
                 )
+                # It may only be the conversion via UTC which overflowed, so
+                # we try the offset which tz has at that limit, and check that
+                # this gives a wall time in tz for the same moment.
+                try:
+                    limit = dt.datetime.min if near_min else dt.datetime.max
+                    offset = replace_tzinfo(limit, tz).utcoffset()
+                    local = dt.datetime.min + (_instant(bound) + offset)
+                    if replace_tzinfo(local, tz).utcoffset() == offset:
+                        return local
+                except OverflowError:
+                    pass
+                # If every wall time representable in tz is on the in-bounds
+                # side, the bound is simply vacuous here; otherwise nothing
+                # in tz is in bounds.
                 if near_min == (extreme is dt.datetime.min):
                     return extreme
                 raise _UnrepresentableBound(
@@ -611,22 +674,24 @@ class DatetimeStrategy(SearchStrategy):
 
         min_local = wall_clock(self.min_value, dt.datetime.min)
         max_local = wall_clock(self.max_value, dt.datetime.max)
+        min_fold = _fold_width(min_local, tz)
+        max_fold = _fold_width(max_local, tz)
         if min_local > max_local or (
-            max_local - min_local <= dt.timedelta(days=1)
-            and (_ambiguous(min_local, tz) or _ambiguous(max_local, tz))
+            max_local - min_local <= dt.timedelta(days=1) and (min_fold or max_fold)
         ):
             return None
+        # The repeat of a fold can put in-bounds moments at wall times up to
+        # the fold's width beyond an ambiguous bound, so we widen the window
+        # to cover the whole fold and let in_bounds() reject the excess.
+        if min_fold:
+            min_local = max(min_local, dt.datetime.min + min_fold) - min_fold
+        if max_fold:
+            max_local = min(max_local, dt.datetime.max - max_fold) + max_fold
         return min_local, max_local
 
     def draw_naive_datetime(self, data, tz):
         result = draw_capped_multipart(data, self.min_value, self.max_value)
-        try:
-            return replace_tzinfo(dt.datetime(**result), timezone=tz)
-        except (ValueError, OverflowError):
-            data.mark_invalid(
-                f"Failed to draw a datetime between {self.min_value!r} and "
-                f"{self.max_value!r} with timezone from {self.tz_strat!r}."
-            )
+        return self._localize(data, result, tz)
 
     def _invert(self, value: Any) -> InvertResultT:
         # do_draw draws the tricky-path selector after the timezone, when one
@@ -709,6 +774,10 @@ class DatetimeStrategy(SearchStrategy):
                 utc_value = value.astimezone(dt.timezone.utc)
             except OverflowError:
                 return Impossible(f"{value!r} is not representable in UTC")
+            if utc_value.astimezone(tz).fold != value.fold:
+                return Impossible(
+                    f"the UTC drawing frame cannot reproduce the fold of {value!r}"
+                )
             return self._invert_aware_fields(
                 utc_value, dt.timezone.utc, imaginary=False
             )
@@ -736,6 +805,10 @@ class DatetimeStrategy(SearchStrategy):
             func = parsed[0]
             try:
                 bound_aware = arg.utcoffset() is not None
+                # Whether the bound is an ambiguous or imaginary wall time
+                in_fold_or_gap = bound_aware and (
+                    arg.utcoffset() != arg.replace(fold=1 - arg.fold).utcoffset()
+                )
             except Exception:
                 # A tzinfo whose utcoffset() raises; comparing against this
                 # bound will raise the same error at draw time.
@@ -762,52 +835,84 @@ class DatetimeStrategy(SearchStrategy):
                         timezones=self.tz_strat,
                         allow_imaginary=self.allow_imaginary,
                     )
-            else:
-                # An aware bound constrains the instant of generated values,
-                # so we narrow our aware bounds to the closed interval of
-                # satisfying instants - retaining strict predicates below,
-                # which then reject at most the boundary instant per timezone.
-                # We compare bounds by their _instant() key, since comparison
-                # of datetimes which share a tzinfo would fall back to
-                # wall-clock order, ignoring the fold.
+            elif not (func is op.eq and in_fold_or_gap):
+                # An aware bound mostly constrains the instant of generated
+                # values, so we narrow our aware bounds to a closed interval
+                # containing every satisfying instant, and retain the
+                # predicate unless that interval is exactly the satisfying set.
                 if self.aware:
                     min_value, max_value = self.min_value, self.max_value
                 elif (self.min_value, self.max_value) == (
                     dt.datetime.min,
                     dt.datetime.max,
-                ) and _timezones_kind(self.tz_strat) != "none":
+                ) and _timezones_kind(self.tz_strat) == "aware":
                     # An unbounded naive-mode strategy whose values are all
                     # aware: promote to aware mode, bounded by the filter.
                     min_value = max_value = None
                 else:
                     return super().filter(condition)
-                key = _instant(arg)
-                if func in (op.lt, op.le, op.eq) and (
-                    min_value is None or _instant(min_value) < key
+                # Datetimes which share a tzinfo object are compared by wall
+                # clock, ignoring the fold, and all others as instants.  These
+                # agree if that tzinfo object has a fixed offset - as each of
+                # those which pytz attaches does - and == a bound outside any
+                # fold or gap implies the same instant.  Otherwise, UTC
+                # offsets are less than a day, so values in the bound's own
+                # timezone which satisfy an inequality are at most a day on
+                # the wrong side of the bound's wall time read as UTC - which
+                # is also within a day of the bound's instant.
+                fixed = type(arg.tzinfo) is dt.timezone or is_pytz_timezone(arg.tzinfo)
+                lower = upper = arg
+                if not (fixed or func is op.eq):
+                    wall = _as_naive_datetime(arg).replace(tzinfo=dt.timezone.utc)
+                    try:
+                        lower = wall - dt.timedelta(days=1)
+                    except OverflowError:
+                        lower = None
+                    try:
+                        upper = wall + dt.timedelta(days=1)
+                    except OverflowError:
+                        upper = None
+                # We compare bounds by their _instant() key, since comparison
+                # of datetimes which share a tzinfo would fall back to
+                # wall-clock order, ignoring the fold.
+                if (
+                    func in (op.lt, op.le, op.eq)
+                    and lower is not None
+                    and (min_value is None or _instant(min_value) < _instant(lower))
                 ):
-                    min_value = arg
-                if func in (op.gt, op.ge, op.eq) and (
-                    max_value is None or key < _instant(max_value)
+                    min_value = lower
+                if (
+                    func in (op.gt, op.ge, op.eq)
+                    and upper is not None
+                    and (max_value is None or _instant(upper) < _instant(max_value))
                 ):
-                    max_value = arg
+                    max_value = upper
                 if min_value is not None and max_value is not None:
                     lo, hi = _instant(min_value), _instant(max_value)
-                    if hi < lo or (func in (op.lt, op.gt) and lo == hi == key):
+                    if hi < lo or (
+                        fixed and func in (op.lt, op.gt) and lo == hi == _instant(arg)
+                    ):
                         # Only aware-mode strategies can reach this, and they
                         # generate only aware values (or raise for a bad
                         # timezones strategy), so this is provably empty.
                         return nothing()
-                if min_value is self.min_value and max_value is self.max_value:
+                if (min_value is None and max_value is None) or (
+                    min_value is self.min_value and max_value is self.max_value
+                ):
                     result = self
                 else:
                     result = DatetimeStrategy(
                         min_value, max_value, self.tz_strat, self.allow_imaginary
                     )
-                if func in (op.lt, op.gt):
-                    return FilteredStrategy(
-                        result, (condition,), (current_filter_call_site(),)
-                    )
-                return result
+                if fixed and func in (op.le, op.ge):
+                    return result
+                # Strict inequalities exclude the boundary instant; == is False
+                # for an equal instant in a fold or gap of another timezone;
+                # and comparison within the bound's own timezone may differ
+                # from the order of instants near its offset changes.
+                return FilteredStrategy(
+                    result, (condition,), (current_filter_call_site(),)
+                )
         return super().filter(condition)
 
 
@@ -1185,7 +1290,7 @@ def _timezone_key_strategies(*, allow_prefix):
             pass
         # On Python 3.12 (and others?), `available_timezones()` opens files
         # without specifying an encoding - which our selftests make an error.
-        available_timezones = ("UTC", *sorted(zoneinfo.available_timezones()))
+        available_timezones = ("UTC", *sorted(zoneinfo.available_timezones() - {"UTC"}))
 
     # TODO: filter out alias and deprecated names if disallowed
 

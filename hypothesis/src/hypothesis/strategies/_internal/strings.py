@@ -365,13 +365,14 @@ def _string_filter_rewrite(self, kind, condition):
             )
             return self
         elif condition.__name__ == "split":
+            # Splitting always returns at least one string, even if it's empty.
             warnings.warn(
                 f"You applied {pretty(condition)} as a filter, but this allows "
-                f"any nonempty string!  Did you mean .search ?",
+                f"any string at all!  Did you mean .search ?",
                 HypothesisWarning,
                 stacklevel=3,
             )
-            return self.filter(bool)
+            return self
 
     # We use ListStrategy filter logic for the conditions that *only* imply
     # the string is nonempty.  Here, we increment the min_size but still apply

@@ -8,6 +8,7 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import collections
 import datetime as dt
 import decimal
 import math
@@ -24,8 +25,9 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 from hypothesis.errors import HypothesisWarning, Unsatisfiable
 from hypothesis.internal.conjecture.providers import COLLECTION_DEFAULT_MAX_SIZE
 from hypothesis.internal.filtering import max_len, min_len
-from hypothesis.internal.floats import next_down, next_up
+from hypothesis.internal.floats import next_down, next_up, sign_aware_lte
 from hypothesis.internal.reflection import get_pretty_function_description
+from hypothesis.strategies._internal.collections import ListStrategy
 from hypothesis.strategies._internal.core import data
 from hypothesis.strategies._internal.datetime import (
     DatetimeStrategy,
@@ -65,6 +67,19 @@ A_FEW = 15  # speed up massively-parametrized tests
         (st.integers(1, 5), partial(operator.gt, 3.5), 1, 3),
         (st.integers(1, 5), partial(operator.lt, -math.inf), 1, 5),
         (st.integers(1, 5), partial(operator.gt, math.inf), 1, 5),
+        # Integers with integral bounds of other types
+        (st.integers(1, 5), partial(operator.lt, 3.0), 4, 5),
+        (st.integers(1, 5), partial(operator.le, 3.0), 3, 5),
+        (st.integers(1, 5), partial(operator.eq, 3.0), 3, 3),
+        (st.integers(1, 5), partial(operator.ge, Fraction(3)), 1, 3),
+        (st.integers(1, 5), partial(operator.gt, decimal.Decimal(3)), 1, 2),
+        (st.integers(), lambda x: x >= 3.0, 3, None),
+        (st.integers(), lambda x: x == 3.0, 3, 3),
+        (st.integers(), lambda x: -2.0 <= x <= 2.0, -2, 2),
+        # Integers with bounds too large to convert to a float
+        (st.integers(1, 5), partial(operator.ge, 10**400), 1, 5),
+        (st.integers(1, 5), partial(operator.lt, Fraction(-(10**400))), 1, 5),
+        (st.integers(), partial(operator.le, 10**400), 10**400, None),
         # Integers with only one bound
         (st.integers(min_value=1), partial(operator.lt, 3), 4, None),
         (st.integers(min_value=1), partial(operator.le, 3), 3, None),
@@ -185,6 +200,8 @@ def test_filter_rewriting_floats(data, strategy, predicate, min_value, max_value
         partial(operator.ge, 0),
         partial(operator.lt, math.inf),
         partial(operator.gt, -math.inf),
+        partial(operator.le, 10**400),
+        partial(operator.gt, Fraction(-(10**400))),
     ],
 )
 @pytest.mark.parametrize("s", [st.integers(1, 5), st.floats(1, 5)])
@@ -210,6 +227,8 @@ def test_erroring_rewrite_unsatisfiable_filter(s, pred):
         (st.floats(), math.isinf),
         (st.floats(0, math.inf), math.isinf),
         (st.floats(), math.isnan),
+        (st.floats(min_value=math.inf), math.isinf),
+        (st.floats(max_value=-math.inf), math.isinf),
     ],
 )
 @given(data=st.data())
@@ -226,6 +245,10 @@ def test_misc_sat_filter_rewrites(data, strategy, predicate):
         (st.floats(allow_infinity=False), math.isinf),
         (st.floats(0, math.inf), math.isnan),
         (st.floats(allow_nan=False), math.isnan),
+        (st.floats(min_value=math.inf), math.isfinite),
+        (st.floats(max_value=-math.inf), math.isfinite),
+        (st.floats(min_value=math.inf), math.isnan),
+        (st.floats(max_value=-math.inf), math.isnan),
     ],
 )
 @given(data=st.data())
@@ -515,17 +538,118 @@ def test_filter_rewriting_text_lambda_len(data, strategy, predicate, start, end)
     for pred in unwrapped.flat_conditions:
         assert pred.__name__ == "<lambda>"
 
-    if isinstance(unwrapped.filtered_strategy, MappedStrategy):
-        unwrapped = unwrapped.filtered_strategy.mapped_strategy
+    resized = unwrapped.filtered_strategy
+    if isinstance(resized, MappedStrategy):
+        # The predicate is for the mapped value, so we don't filter the list.
+        resized = resized.mapped_strategy
 
     # binary() has a finite-but-effectively-infinite cap instead.
     if isinstance(unwrapped_nofilter, BytesStrategy) and end is None:
         end = COLLECTION_DEFAULT_MAX_SIZE
 
-    assert unwrapped.filtered_strategy.min_size == start
-    assert unwrapped.filtered_strategy.max_size == end
+    assert resized.min_size == start
+    assert resized.max_size == end
     value = data.draw(s)
     assert predicate(value)
+
+
+class LowercaseKeyDict(dict):
+    def __init__(self, items):
+        super().__init__((str(k).lower(), v) for k, v in items)
+
+
+class Pair(tuple):
+    def __new__(cls, items):
+        return super().__new__(cls, (items, items))
+
+
+INTS = st.integers(0, 255)
+BITS = st.integers(0, 1)
+PAIRS = st.tuples(INTS, INTS)
+
+
+@pytest.mark.parametrize(
+    "strategy, min_size, max_size",
+    [
+        # The collection always has the same length as the list
+        (st.lists(INTS).map(tuple), 2, 3),
+        (st.lists(INTS).map(list), 2, 3),
+        (st.lists(INTS).map(sorted), 2, 3),
+        (st.lists(INTS).map(bytes), 2, 3),
+        (st.lists(INTS).map(collections.deque), 2, 3),
+        (st.lists(INTS, unique=True).map(set), 2, 3),
+        (st.lists(INTS, unique=True).map(frozenset), 2, 3),
+        (st.lists(INTS, unique=True).map(collections.Counter), 2, 3),
+        (st.lists(PAIRS, unique_by=lambda kv: kv[0]).map(dict), 2, 3),
+        (st.lists(PAIRS, unique_by=lambda kv: kv[0]).map(set), 2, 3),
+        (st.dictionaries(INTS, INTS, dict_class=collections.OrderedDict), 2, 3),
+        # The collection might be shorter than the list, if it drops duplicates
+        (st.lists(INTS).map(set), 2, None),
+        (st.lists(INTS).map(frozenset), 2, None),
+        (st.lists(INTS).map(collections.Counter), 2, None),
+        (st.lists(INTS, max_size=5).map(set), 2, 5),
+        (st.lists(st.integers(), unique_by=lambda x: x % 17).map(set), 2, None),
+        (st.lists(PAIRS).map(dict), 2, None),
+        (st.lists(PAIRS, unique=True).map(dict), 2, None),
+        (st.lists(PAIRS, unique_by=lambda kv: kv[1]).map(dict), 2, None),
+        (st.dictionaries(st.text("aA"), INTS, dict_class=LowercaseKeyDict), 2, None),
+        # We don't know how the length of the result relates to that of the list
+        (st.lists(INTS).map(str), 0, None),
+        (st.lists(INTS).map(Pair), 0, None),
+        (st.lists(INTS).map(lambda x: x[::-1]), 0, None),
+    ],
+    ids=get_pretty_function_description,
+)
+def test_len_filter_on_mapped_lists_only_rewrites_implied_bounds(
+    strategy, min_size, max_size
+):
+    s = unwrap_strategies(strategy.filter(lambda x: 2 <= len(x) <= 3))
+    assert isinstance(s, FilteredStrategy)
+    assert isinstance(s.filtered_strategy, MappedStrategy)
+    inner = s.filtered_strategy.mapped_strategy
+    assert isinstance(inner, ListStrategy)
+    assert (inner.min_size, inner.max_size) == (min_size, max_size)
+    find_any(s)
+
+
+@pytest.mark.parametrize(
+    "strategy, predicate",
+    [
+        (st.lists(BITS).map(str), lambda s: len(s) == 3),
+        (st.lists(BITS).map(Pair), lambda s: len(s) == 2 and len(s[0]) > 2),
+        (
+            st.lists(BITS).map(collections.Counter),
+            lambda c: len(c) == 1 and c.total() > 1,
+        ),
+        (st.lists(BITS).map(set), lambda s: len(s) == 1 and isinstance(s, set)),
+        (st.lists(BITS).map(tuple), lambda t: len(t) == 2 and t == (0, 1)),
+        (st.sets(BITS), lambda s: len(s) >= 1 and s <= {1, 2}),
+        (st.dictionaries(BITS, BITS), lambda d: len(d) >= 1 and 1 in d.values()),
+        (
+            st.dictionaries(st.text("aA"), INTS, dict_class=LowercaseKeyDict),
+            lambda d: len(d) == 1 and len(next(iter(d))) > 1,
+        ),
+    ],
+    ids=get_pretty_function_description,
+)
+def test_len_filter_on_mapped_lists_applies_to_the_mapped_value(strategy, predicate):
+    # The predicate is for the collection, so we can't use it to filter the list
+    # which we map over - only to adjust the size of that list.
+    find_any(strategy.filter(predicate))
+
+
+def test_upper_bound_on_len_is_not_rewritten_if_packing_drops_duplicates():
+    s = unwrap_strategies(st.lists(INTS).map(set).filter(lambda x: len(x) <= 2))
+    inner = s.filtered_strategy.mapped_strategy
+    assert (inner.min_size, inner.max_size) == (0, None)
+    find_any(s, lambda x: len(x) == 2)
+
+
+@pytest.mark.parametrize("pack", [set, frozenset, collections.Counter])
+def test_nonempty_filter_is_rewritten_for_collections_which_drop_duplicates(pack):
+    s = unwrap_strategies(st.lists(INTS).map(pack).filter(bool))
+    assert s.filtered_strategy.mapped_strategy.min_size == 1
+    assert_all_examples(s, bool)
 
 
 two = 2
@@ -841,7 +965,11 @@ def test_aware_datetimes_filter_rewriting_narrows_bounds():
         partial(operator.ge, UTC_2000 - dt.timedelta(days=1))
     )
     assert upper.max_value == UTC_2000 - dt.timedelta(days=1)
+    # Equality pins the instant, but is false of ambiguous or imaginary times
+    # in other timezones, so we also retain the predicate.
     pinned = s.filter(partial(operator.eq, UTC_2000))
+    assert isinstance(pinned, FilteredStrategy)
+    pinned = pinned.filtered_strategy
     assert (pinned.min_value, pinned.max_value) == (UTC_2000, UTC_2000)
 
 
@@ -918,6 +1046,11 @@ def test_timezones_strategy_classification():
     assert _timezones_kind(st.none() | st.just(utc)) == "unknown"
     assert _timezones_kind(st.none().map(lambda x: x)) == "unknown"
     assert _timezones_kind(st.just("not a tzinfo")) == "unknown"
+    assert _timezones_kind(st.timezones()) == "aware"
+    assert _timezones_kind(st.timezones(no_cache=True)) == "aware"
+    assert _timezones_kind(st.timezones().filter(lambda x: True)) == "aware"
+    assert _timezones_kind(st.timezones().map(lambda x: x)) == "unknown"
+    assert _timezones_kind(st.none() | st.timezones()) == "unknown"
 
 
 @fails_with(ValueError)
@@ -975,6 +1108,17 @@ def test_aware_mode_datetimes_with_naive_bound_error_at_draw_time(value):
     pass
 
 
+def test_aware_bound_is_not_rewritten_if_values_might_be_naive():
+    # Promoting to aware bounds would make drawing a None timezone an error
+    # about bounds which the user never passed, instead of a rejected draw.
+    mixed = unwrap_strategies(
+        st.datetimes(timezones=st.none() | st.just(dt.timezone.utc))
+    )
+    s = mixed.filter(partial(operator.eq, UTC_2000))
+    assert isinstance(s, FilteredStrategy)
+    assert s.filtered_strategy is mixed
+
+
 @pytest.mark.skipif(
     sys.version_info[:2] < (3, 14), reason="functools.Placeholder is new in 3.14"
 )
@@ -1023,6 +1167,16 @@ def test_filter_by_split_excludes_whitespace_only_strings(base, method):
 
 
 @pytest.mark.parametrize(
+    "base, pattern", [(st.text(), re.compile("a")), (st.binary(), re.compile(b"a"))]
+)
+def test_filter_by_pattern_split_allows_empty_string(base, pattern):
+    # Splitting always returns at least one substring, i.e. a non-empty list.
+    assert pattern.split(pattern.pattern[:0])
+    with pytest.warns(HypothesisWarning, match="allows any string at all"):
+        find_any(base.filter(pattern.split), lambda x: not x)
+
+
+@pytest.mark.parametrize(
     "base, method", [(st.text(), str.isascii), (st.binary(), bytes.isascii)]
 )
 def test_filter_by_isascii_allows_empty_string(base, method):
@@ -1049,3 +1203,175 @@ def test_float_filter_rewriting_treats_zeros_as_equal():
     find_any(st.floats().filter(lambda x: x <= -0.0), is_positive_zero)
     assert_all_examples(st.floats().filter(lambda x: x > -0.0), lambda x: x != 0)
     assert_all_examples(st.floats().filter(lambda x: x < 0.0), lambda x: x != 0)
+
+
+@pytest.mark.parametrize(
+    "strategy",
+    [
+        st.binary(max_size=0),
+        st.binary().filter(lambda b: len(b) == 0),
+        st.text().filter(lambda s: len(s) == 0),
+        st.lists(st.none()).filter(lambda ls: len(ls) == 0),
+    ],
+    ids=repr,
+)
+@pytest.mark.parametrize("pred", [bool, len, lambda x: x], ids=["bool", "len", "id"])
+def test_nonempty_filter_on_always_empty_collection_is_unsatisfiable(strategy, pred):
+    with pytest.raises(Unsatisfiable):
+        check_can_generate_examples(strategy.filter(pred))
+
+
+@pytest.mark.parametrize(
+    "strategy",
+    [
+        st.lists(st.none(), max_size=1),
+        st.lists(st.none(), max_size=2),
+        st.lists(st.booleans(), unique=True),
+        st.sets(st.sampled_from("ab")),
+        st.dictionaries(st.booleans(), st.none()),
+        st.text(max_size=2),
+        st.binary(max_size=2),
+    ],
+    ids=repr,
+)
+@pytest.mark.parametrize("pred", [bool, len, lambda x: x], ids=["bool", "len", "id"])
+def test_nonempty_filter_on_small_collections(strategy, pred):
+    s = strategy.filter(pred)
+    assert_all_examples(s, lambda x: 1 <= len(x) <= 2)
+    find_any(s, lambda x: len(x) == 1)
+
+
+@pytest.mark.parametrize(
+    "predicate, min_value, max_value",
+    [
+        # Bounds that round down to float
+        (partial(operator.le, decimal.Decimal("0.3")), next_up(0.3), math.inf),
+        (partial(operator.lt, decimal.Decimal("0.3")), next_up(0.3), math.inf),
+        (partial(operator.ge, decimal.Decimal("0.3")), -math.inf, 0.3),
+        (partial(operator.gt, decimal.Decimal("0.3")), -math.inf, 0.3),
+        (partial(operator.le, Fraction(1, 3)), next_up(1 / 3), math.inf),
+        (partial(operator.ge, Fraction(1, 3)), -math.inf, 1 / 3),
+        (partial(operator.le, 2**53 + 1), float(2**53 + 2), math.inf),
+        (partial(operator.ge, 2**53 + 1), -math.inf, float(2**53)),
+        # Bounds that round up to float
+        (partial(operator.le, decimal.Decimal("0.1")), 0.1, math.inf),
+        (partial(operator.lt, decimal.Decimal("0.1")), 0.1, math.inf),
+        (partial(operator.ge, decimal.Decimal("0.1")), -math.inf, next_down(0.1)),
+        (partial(operator.gt, decimal.Decimal("0.1")), -math.inf, next_down(0.1)),
+        (partial(operator.le, 2**53 + 3), float(2**53 + 4), math.inf),
+        (partial(operator.ge, 2**53 + 3), -math.inf, float(2**53 + 2)),
+        # Subnormal-underflowing bounds
+        (partial(operator.le, Fraction(1, 10**400)), next_up(0.0), math.inf),
+        (partial(operator.ge, Fraction(1, 10**400)), -math.inf, 0.0),
+        (partial(operator.le, Fraction(-1, 10**400)), -0.0, math.inf),
+        (partial(operator.ge, Fraction(-1, 10**400)), -math.inf, next_down(-0.0)),
+        # Bounds larger than sys.float_info.max
+        (partial(operator.le, 10**400), math.inf, math.inf),
+        (partial(operator.lt, 10**400), math.inf, math.inf),
+        (partial(operator.ge, 10**400), -math.inf, float_info.max),
+        (partial(operator.gt, 10**400), -math.inf, float_info.max),
+        (partial(operator.le, -(10**400)), -float_info.max, math.inf),
+        (partial(operator.ge, -(10**400)), -math.inf, -math.inf),
+        # Infinite bounds still exclude NaN
+        (partial(operator.le, -math.inf), -math.inf, math.inf),
+        (partial(operator.ge, math.inf), -math.inf, math.inf),
+        (lambda x: x >= -1e309, -math.inf, math.inf),
+        (lambda x: x <= 1e309, -math.inf, math.inf),
+    ],
+    ids=get_pretty_function_description,
+)
+def test_float_filter_rewriting_non_float_and_infinite_bounds(
+    predicate, min_value, max_value
+):
+    s = unwrap_strategies(st.floats().filter(predicate))
+    assert isinstance(s, FloatStrategy)
+    assert s.min_value == min_value
+    assert s.max_value == max_value
+    assert not s.allow_nan
+    assert predicate(min_value)
+    assert predicate(max_value)
+    if math.isfinite(min_value) or min_value == math.inf:
+        prev = next_down(-0.0 if min_value == 0 else min_value)
+        if not math.isnan(prev):
+            assert not predicate(prev)
+    if math.isfinite(max_value) or max_value == -math.inf:
+        nxt = next_up(0.0 if max_value == 0 else max_value)
+        if not math.isnan(nxt):
+            assert not predicate(nxt)
+    assert_all_examples(s, predicate)
+
+
+def test_int_filter_rewriting_large_bounds_do_not_overflow():
+    big = 10**400
+    s_min = unwrap_strategies(st.integers().filter(partial(operator.le, big)))
+    assert isinstance(s_min, IntegersStrategy)
+    assert (s_min.start, s_min.end) == (big, None)
+
+    s_max = unwrap_strategies(st.integers().filter(partial(operator.ge, -big)))
+    assert isinstance(s_max, IntegersStrategy)
+    assert (s_max.start, s_max.end) == (None, -big)
+
+    s_inf = unwrap_strategies(st.integers().filter(lambda x: x >= -1e309))
+    assert isinstance(s_inf, IntegersStrategy)
+    assert (s_inf.start, s_inf.end) == (None, None)
+
+
+def test_float_filter_rewriting_strict_infinite_bounds_are_empty():
+    assert st.floats().filter(partial(operator.lt, math.inf)).is_empty
+    assert st.floats().filter(partial(operator.gt, -math.inf)).is_empty
+    assert (
+        st.floats().filter(partial(operator.lt, decimal.Decimal("Infinity"))).is_empty
+    )
+    assert (
+        st.floats().filter(partial(operator.gt, decimal.Decimal("-Infinity"))).is_empty
+    )
+
+
+INEXACT_BOUNDS = st.one_of(
+    st.integers(),
+    st.integers(-10, 10).map(lambda n: 2**53 + n),
+    st.integers(-10, 10).map(lambda n: -(2**53) + n),
+    st.sampled_from([10**400, -(10**400), 2**1024, -(2**1024)]),
+    st.floats(allow_nan=False),
+    st.fractions(),
+    st.decimals(allow_nan=False),
+    st.sampled_from(["1e-400", "-1e-400", "1e999", "-1e999", "0.1", "-0.1"]).map(
+        decimal.Decimal
+    ),
+)
+COMPARISONS = st.sampled_from(
+    [operator.lt, operator.le, operator.eq, operator.ge, operator.gt]
+)
+
+
+def permits(strategy, value):
+    if isinstance(strategy, FloatStrategy):
+        return sign_aware_lte(strategy.min_value, value) and sign_aware_lte(
+            value, strategy.max_value
+        )
+    if isinstance(strategy, IntegersStrategy):
+        return (strategy.start is None or strategy.start <= value) and (
+            strategy.end is None or value <= strategy.end
+        )
+    assert strategy.is_empty
+    return False
+
+
+@given(st.data(), INEXACT_BOUNDS, COMPARISONS)
+def test_numeric_filter_rewriting_is_exact_for_any_bound(data, bound, op):
+    # The rewritten strategy must only generate values which satisfy the
+    # predicate, and must be able to generate those nearest to the bound.
+    pred = partial(op, bound)
+    try:
+        nearest = float(bound)
+    except OverflowError:
+        nearest = math.inf if bound > 0 else -math.inf
+    floats = [next_down(next_down(nearest)), next_down(nearest), nearest]
+    floats += [next_up(nearest), next_up(next_up(nearest)), 0.0, -0.0]
+    ints = [int(nearest) + n for n in (-1, 0, 1)] if math.isfinite(nearest) else []
+    for base, values in [(st.floats(), floats), (st.integers(), ints)]:
+        s = base.filter(pred)
+        if not s.is_empty:
+            assert pred(data.draw(s))
+        for value in values:
+            assert permits(s.wrapped_strategy, value) == pred(value)

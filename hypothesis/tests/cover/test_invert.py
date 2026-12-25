@@ -284,6 +284,20 @@ def test_aware_datetimes_roundtrip_both_folds():
         assert_roundtrip(strategy, value)
 
 
+def test_aware_datetimes_roundtrip_across_a_bound_inside_a_fold():
+    # The window of wall times is widened to cover the whole of a fold which
+    # a bound is inside, where both folds have moments inside the bounds.
+    strategy = st.datetimes(
+        dt.datetime(2020, 10, 30, 12, tzinfo=_NY),
+        dt.datetime(2020, 11, 1, 1, 15, fold=1, tzinfo=_NY),
+        timezones=st.just(_NY),
+    )
+    assert_roundtrip(strategy, dt.datetime(2020, 11, 1, 1, 30, tzinfo=_NY))
+    assert_roundtrip(strategy, dt.datetime(2020, 11, 1, 1, 15, fold=1, tzinfo=_NY))
+    out_of_bounds = dt.datetime(2020, 11, 1, 1, 30, fold=1, tzinfo=_NY)
+    assert isinstance(strategy._invert(out_of_bounds), Impossible)
+
+
 def test_aware_datetimes_utc_frame_encodes_utc_wall_time():
     strategy = st.datetimes(
         dt.datetime(2020, 11, 1, 1, 59, tzinfo=_NY, fold=0),
@@ -704,14 +718,26 @@ def test_roundtrip_explicit(strategy, value):
             ),
             dt.datetime(2024, 3, 10, 2, 30, tzinfo=_NY),
         ),
-        # inside the instant bounds, but outside the wall-clock drawing window
+        # an imaginary value at a moment inside the instant bounds, but with
+        # a wall time outside the wall-clock drawing window
         (
             st.datetimes(
-                dt.datetime(2020, 10, 30, 12, tzinfo=_NY),
-                dt.datetime(2020, 11, 1, 1, 15, fold=1, tzinfo=_NY),
+                dt.datetime(2024, 3, 10, 3, 10, tzinfo=_NY),
+                dt.datetime(2024, 3, 12, tzinfo=_NY),
                 timezones=st.just(_NY),
             ),
-            dt.datetime(2020, 11, 1, 1, 30, tzinfo=_NY),
+            dt.datetime(2024, 3, 10, 2, 30, tzinfo=_NY),
+        ),
+        # a redundant fold=1 on an unambiguous time, which is only generated
+        # when drawing wall times - and with a bound inside a fold less than
+        # a day from the other, we draw in UTC and convert instead.
+        (
+            st.datetimes(
+                dt.datetime(2020, 11, 1, 0, 30, tzinfo=_NY),
+                dt.datetime(2020, 11, 1, 1, 30, tzinfo=_NY),
+                timezones=st.just(_NY),
+            ),
+            dt.datetime(2020, 11, 1, 0, 45, fold=1, tzinfo=_NY),
         ),
         # subclasses of the choice types are not produced by these strategies,
         # and are not themselves valid choices

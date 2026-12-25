@@ -16,11 +16,13 @@ import pytest
 from hypothesis import HealthCheck, example, given, settings, strategies as st
 from hypothesis.errors import InvalidArgument, StopTest, Unsatisfiable
 from hypothesis.internal.conjecture.data import ConjectureData
+from hypothesis.internal.conjecture.junkdrawer import gc_cumulative_time
 from hypothesis.strategies import dates, datetimes, timedeltas, times
 from hypothesis.strategies._internal.datetime import (
     _instant,
     _interesting_instants,
     _num_days_in_month,
+    _transitions,
 )
 from hypothesis.strategies._internal.lazy import unwrap_strategies
 
@@ -261,15 +263,34 @@ class _UnhashableTimezone(dt.tzinfo):
         return "Unhashable"
 
 
-@pytest.mark.parametrize("tz_class", [_BrokenTimezone, _UnhashableTimezone])
-def test_tricky_draw_with_unusable_tzinfo_falls_back(tz_class):
-    # A tzinfo whose methods raise when probed, or which the
-    # interesting-instants cache cannot hash, yields no interesting instants;
+def test_tricky_draw_with_unusable_tzinfo_falls_back():
+    # A tzinfo whose methods raise when probed yields no interesting instants;
     # a tricky draw falls back to an ordinary one instead of erroring.
-    strategy = unwrap_strategies(datetimes(timezones=st.just(tz_class())))
+    strategy = unwrap_strategies(datetimes(timezones=st.just(_BrokenTimezone())))
     data = ConjectureData.for_choices((True, 2001, 2, 3, 4, 5, 6, 7, 0))
     value = strategy.do_draw(data)
     assert value.replace(tzinfo=None) == dt.datetime(2001, 2, 3, 4, 5, 6, 7)
+
+
+def test_tricky_draw_with_unhashable_tzinfo():
+    # Timezones from e.g. dateutil are unhashable, but still have interesting
+    # instants, which we cache by the identity of the tzinfo object.
+    tz = _UnhashableTimezone()
+    strategy = unwrap_strategies(datetimes(timezones=st.just(tz)))
+    # The tricky selector; the first interesting instant, the Unix epoch; the
+    # narrowest window around it; and then a wall time within that window.
+    choices = (True, 0, 0, 1970, 1, 1, 0, 0, 0, 7, 0)
+    data = ConjectureData.for_choices(choices)
+    value = strategy.do_draw(data)
+    assert value.replace(tzinfo=None) == dt.datetime(1970, 1, 1, 0, 0, 0, 7)
+    assert data.choices == choices
+    with pytest.raises(TypeError):
+        hash(tz)
+    window = (dt.datetime(1972, 1, 1), dt.datetime(1972, 2, 1))
+    instants, _ = _interesting_instants(tz, *window)
+    assert instants == (dt.datetime(1972, 1, 1),)
+    assert _interesting_instants(tz, *window)[0] is instants
+    assert _interesting_instants(_UnhashableTimezone(), *window)[0] is not instants
 
 
 def test_tricky_path_is_skipped_when_provably_fruitless():
@@ -308,6 +329,13 @@ def test_early_transition_timezone_interesting_instants():
     instants, nearest = _interesting_instants(_EarlyTransitionTimezone(), lo, hi)
     assert instants == (dt.datetime(1699, 6, 1),)
     assert nearest == 0
+
+
+def test_probing_for_transitions_is_not_counted_as_draw_time():
+    # It's a one-off cost per timezone, on behalf of every later draw.
+    before = gc_cumulative_time()
+    assert _transitions(_EarlyTransitionTimezone()) == ()
+    assert gc_cumulative_time() > before
 
 
 def test_interesting_instants_near_datetime_min():
@@ -382,6 +410,41 @@ def test_bounds_unrepresentable_in_timezone_are_rejected():
     tz = dt.timezone(dt.timedelta(hours=5))
     with pytest.raises(Unsatisfiable):
         check_can_generate_examples(datetimes(min_value=lo, timezones=st.just(tz)))
+
+
+class _FarFromUTCAtTheLimits(dt.tzinfo):
+    def utcoffset(self, value):
+        naive = value.replace(tzinfo=None)
+        sign = (naive == dt.datetime.min) - (naive == dt.datetime.max)
+        return dt.timedelta(hours=14 * sign)
+
+    def dst(self, value):
+        return dt.timedelta(0)
+
+    def tzname(self, value):
+        return "Far"
+
+
+@pytest.mark.parametrize(
+    "bound, extreme, hours",
+    [("max_value", dt.datetime.min, 14), ("min_value", dt.datetime.max, -14)],
+)
+def test_bounds_representable_only_far_from_utc(bound, extreme, hours):
+    # These moments are beyond the range of datetimes in UTC, but not in a
+    # timezone as far from UTC as the bound's own.
+    offset = dt.timedelta(hours=hours)
+    value = extreme.replace(minute=30, tzinfo=dt.timezone(offset))
+    tz = dt.timezone(offset, "another tzinfo")
+    strategy = unwrap_strategies(datetimes(**{bound: value}, timezones=st.just(tz)))
+    assert_all_examples(strategy, strategy.in_bounds)
+    assert minimal(strategy, lambda d: d.minute == 30) == value
+    # Timezones closer to UTC cannot, including one which is only as far from
+    # UTC at the very limit of the range.
+    for closer in (dt.timezone(offset * 13 / 14), _FarFromUTCAtTheLimits()):
+        with pytest.raises(Unsatisfiable):
+            check_can_generate_examples(
+                datetimes(**{bound: value}, timezones=st.just(closer))
+            )
 
 
 @given(

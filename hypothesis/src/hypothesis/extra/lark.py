@@ -116,7 +116,9 @@ class LarkStrategy(st.SearchStrategy):
             else:
                 self.terminal_strategies[t.name] = s
 
-        self.ignored_symbols = tuple(self.names_to_symbols[n] for n in ignore_names)
+        self.ignored_symbols = tuple(
+            self.names_to_symbols[n] for n in ignore_names if n not in disallowed
+        )
 
         all_terminals = get_terminal_names(terminals, rules, ignore_names)
         if unknown_explicit := sorted(set(explicit) - all_terminals):

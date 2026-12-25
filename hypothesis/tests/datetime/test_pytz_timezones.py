@@ -25,6 +25,7 @@ from hypothesis.strategies._internal.datetime import (
     _tz_state,
     datetime_does_not_exist,
 )
+from hypothesis.strategies._internal.lazy import unwrap_strategies
 
 from tests.common.debug import assert_all_examples, find_any, minimal
 from tests.common.utils import Why, xfail_on_crosshair
@@ -72,6 +73,25 @@ def test_datetimes_stay_within_aware_bounds(data, lo, hi):
         lo, hi = hi, lo
     out = data.draw(datetimes(lo, hi, timezones=timezones()))
     assert _instant(lo) <= _instant(out) <= _instant(hi)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"min_value": dt.datetime(2000, 1, 1, tzinfo=pytz.UTC)},
+        {"max_value": dt.datetime(2000, 1, 1, tzinfo=pytz.UTC)},
+        # localizing a wall time this close to the limits can overflow
+        {"min_value": dt.datetime(9999, 12, 28, tzinfo=pytz.UTC)},
+        {"max_value": dt.datetime(1, 1, 4, tzinfo=pytz.UTC)},
+        {
+            "min_value": dt.datetime(9999, 12, 31, tzinfo=pytz.UTC),
+            "max_value": dt.datetime(9999, 12, 31, 12, tzinfo=pytz.UTC),
+        },
+    ],
+)
+def test_datetimes_stay_within_one_sided_and_extreme_aware_bounds(kwargs):
+    strategy = unwrap_strategies(datetimes(**kwargs, timezones=timezones()))
+    assert_all_examples(strategy, strategy.in_bounds)
 
 
 @pytest.mark.parametrize("hour, minute, inverted", [(1, 15, True), (3, 0, False)])
