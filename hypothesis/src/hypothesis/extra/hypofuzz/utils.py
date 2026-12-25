@@ -10,6 +10,7 @@
 
 import heapq
 import math
+import multiprocessing
 import os
 import platform
 import sys
@@ -18,6 +19,7 @@ from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from enum import Enum
 from functools import cache
+from multiprocessing.process import BaseProcess
 from typing import Any, TypeVar
 from uuid import uuid4
 
@@ -43,6 +45,13 @@ def environment() -> str:
     """What a failure might be specific to, and so where we have to look for it."""
     version = ".".join(map(str, sys.version_info[:2]))
     return f"{platform.python_implementation()} {version} on {platform.system()}"
+
+
+def new_process(**kwargs: Any) -> BaseProcess:
+    # We collect tests again in each process. A fork of this one would have already
+    # imported them, but would run conftest.py again, so that they might not have the
+    # same database as the settings profile does by then.
+    return multiprocessing.get_context("spawn").Process(**kwargs)
 
 
 def convert_to_fuzzjson(value: Any) -> Any:

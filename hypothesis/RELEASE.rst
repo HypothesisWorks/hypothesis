@@ -7,3 +7,9 @@ own workers, without considering any others.
 
 Workers also now stop fuzzing a test if they can reproduce a failure which another
 worker has already shrunk, instead of looking for it themselves.
+
+This release also fixes several bugs in HypoFuzz:
+
+- Except on Python 3.14 and later, or on macOS or Windows, workers might have skipped
+  every test if ``conftest.py`` chose a database such as
+  |RedisExampleDatabase|.

@@ -142,6 +142,44 @@ def test_exits_once_no_test_is_left_to_fuzz(tmp_path):
     assert "not today" in skip.metadata.traceback
 
 
+def test_settings_from_conftest(tmp_path):
+    # Each time we collect tests we run conftest.py again. If that was in the same
+    # process as before then the test would still have the previous database.
+    (tmp_path / "conftest.py").write_text(
+        """
+from hypothesis import settings
+from hypothesis.database import DirectoryBasedExampleDatabase
+
+class Database(DirectoryBasedExampleDatabase):
+    # as for a database which contains a connection
+    __eq__ = object.__eq__
+    __hash__ = object.__hash__
+
+settings.register_profile("fuzz", database=Database("examples"))
+settings.load_profile("fuzz")
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "test_a.py").write_text(
+        """
+from hypothesis import given, strategies as st
+
+@given(st.integers())
+def test_a(n):
+    assert False
+""",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        ["hypothesis", "fuzz", "-n", "1", "--no-dashboard"],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=WAIT,
+        cwd=tmp_path,
+    )
+    assert "Found a failing input for every test!" in result.stderr
+
+
 def test_dashboard_only_exits_if_collection_fails(tmp_path):
     result = subprocess.run(
         ["hypothesis", "fuzz", "--dashboard-only", "--", str(tmp_path)],

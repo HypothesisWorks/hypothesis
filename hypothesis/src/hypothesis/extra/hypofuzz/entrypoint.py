@@ -12,7 +12,6 @@
 
 import os
 import sys
-from multiprocessing import Process
 from typing import NoReturn
 
 import click
@@ -43,8 +42,9 @@ def run_fuzzer(
         from hypothesis.extra.hypofuzz.dashboard.dashboard import (
             start_dashboard_process,
         )
+        from hypothesis.extra.hypofuzz.utils import new_process
 
-        dash_proc = Process(
+        dash_proc = new_process(
             target=start_dashboard_process,
             kwargs={
                 "host": host,

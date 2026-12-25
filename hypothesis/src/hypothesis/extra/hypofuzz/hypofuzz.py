@@ -29,6 +29,7 @@ from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext, redirect_stdout
 from functools import cache, partial
+from multiprocessing.process import BaseProcess
 from pathlib import Path
 from random import Random
 from typing import Any, NamedTuple, NoReturn
@@ -77,6 +78,7 @@ from hypothesis.extra.hypofuzz.database import (
 from hypothesis.extra.hypofuzz.provider import HypofuzzProvider
 from hypothesis.extra.hypofuzz.utils import (
     environment,
+    new_process,
     perf_counter,
     process_uuid,
     wall_time,
@@ -865,16 +867,10 @@ class FuzzWorker:
 
     def start(self) -> None:
         self.setup()
-        # If the command which started us was killed then it couldn't stop us. With
-        # fork(), parent_process() can't tell until our siblings have exited too.
+        # If the command which started us was killed then it couldn't stop us.
         parent = multiprocessing.parent_process()
-        ppid = os.getppid()
         try:
-            while (
-                self.valid_targets
-                and os.getppid() == ppid
-                and (parent is None or parent.is_alive())
-            ):
+            while self.valid_targets and (parent is None or parent.is_alive()):
                 self.step()
         finally:
             # Our process might exit without waiting for threads which are still
@@ -989,9 +985,7 @@ def run_workers(pytest_args: Sequence[str], *, n_processes: int) -> None:
     """Run some workers in processes of their own, until each has nothing left to
     fuzz. We don't communicate with them, only wait for them."""
     processes = [
-        multiprocessing.Process(
-            target=_start_worker, kwargs={"pytest_args": pytest_args}
-        )
+        new_process(target=_start_worker, kwargs={"pytest_args": pytest_args})
         for _ in range(n_processes)
     ]
     crashed = False
@@ -1016,8 +1010,8 @@ def run_workers(pytest_args: Sequence[str], *, n_processes: int) -> None:
         sys.exit("Exiting because a worker crashed")
 
 
-def _stop_processes(processes: list[multiprocessing.Process]) -> None:
-    def join_all(timeout: float) -> list[multiprocessing.Process]:
+def _stop_processes(processes: Sequence[BaseProcess]) -> None:
+    def join_all(timeout: float) -> list[BaseProcess]:
         # join() all processes within a single shared deadline, so one slow
         # worker doesn't make us wait N * timeout in the worst case.
         deadline = time.monotonic() + timeout
