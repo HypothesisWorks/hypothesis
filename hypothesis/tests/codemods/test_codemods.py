@@ -192,3 +192,32 @@ class TestFixCharactersArguments(CodemodTest):
                 st.characters({args})
             """
         self.assertCodemod(before=before, after=before.replace(args, "categories=IN"))
+
+    def test_remove_redundant_exclude_categories_as_last_argument(self) -> None:
+        before = """
+            import hypothesis.strategies as st
+            st.characters(whitelist_categories=IN, blacklist_categories=OUT)
+            st.characters(
+                whitelist_categories=IN,
+                blacklist_categories=OUT,
+            )
+        """
+        after = """
+            import hypothesis.strategies as st
+            st.characters(categories=IN)
+            st.characters(
+                categories=IN,
+            )
+        """
+        self.assertCodemod(before=before, after=after)
+
+    def test_keeps_exclude_categories_if_categories_is_none(self) -> None:
+        before = """
+            import hypothesis.strategies as st
+            st.characters(whitelist_categories=None, blacklist_categories=OUT, min_codepoint=1)
+        """
+        after = """
+            import hypothesis.strategies as st
+            st.characters(categories=None, exclude_categories=OUT, min_codepoint=1)
+        """
+        self.assertCodemod(before=before, after=after)

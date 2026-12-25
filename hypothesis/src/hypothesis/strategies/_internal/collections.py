@@ -9,7 +9,9 @@
 # obtain one at https://mozilla.org/MPL/2.0/.
 
 import copy
+from bisect import bisect_left
 from collections.abc import Callable, Iterable, Mapping
+from itertools import islice
 from typing import Any, TypeGuard, overload
 
 from hypothesis import strategies as st
@@ -518,27 +520,29 @@ class UniqueSampledListStrategy(UniqueListStrategy):
         # do_draw indexes into the pool of not-yet-drawn elements, so each
         # index is relative to what remains, not to the original elements.
         assert isinstance(self.element_strategy, SampledFromStrategy)
-        remaining = list(self.element_strategy.elements)
+        pool = self.element_strategy.elements
+        # A range with no transformations is indexed directly, as in
+        # SampledFromStrategy._invert.  Otherwise we scan the pool, giving up
+        # - like sampled_from - past its first _MAX_FILTER_CALLS elements.
+        direct = isinstance(pool, range) and not self.element_strategy._transformations
+        limit = self.element_strategy._MAX_FILTER_CALLS
+        remaining = [] if direct else list(islice(pool, limit))
+        drawn: list[int] = []  # sorted indices into a directly-indexed pool
         elements = cu.invert_many(self.min_size, self.max_size)
         choices: list[ChoiceT | ValueHole] = []
         for i, (element, target) in enumerate(zip(value, targets, strict=True)):
             choices.extend(elements.more())
-            unknown = False
-            for j, candidate in enumerate(remaining):
-                try:
-                    result, impure = self.element_strategy._invert_transform(candidate)
-                    matches = equal_values(result, target)
-                except (ImpureInversion, Exception):
-                    # as for sampled_from, user code which draws or errors
-                    # tells us nothing about whether this candidate matches
-                    unknown = True
-                    continue
-                if matches and not impure:
-                    choices.append(j)
-                    remaining.pop(j)
-                    break
-                unknown |= matches
-            else:
+            j, unknown = None, False
+            if not direct:
+                j, unknown = self._pop_match(remaining, target)
+                unknown |= len(pool) > limit
+            elif type(target) is int and target in pool:
+                index = pool.index(target)
+                before = bisect_left(drawn, index)
+                if drawn[before : before + 1] != [index]:
+                    drawn.insert(before, index)
+                    j = index - before
+            if j is None:
                 if unknown:
                     # a hole here would desynchronize the later pool indices
                     return self._hole(
@@ -548,6 +552,7 @@ class UniqueSampledListStrategy(UniqueListStrategy):
                     f"at index {i} of {value!r}: {target!r} is not among the "
                     f"remaining elements of {self!r}"
                 )
+            choices.append(j)
             if self.tuple_suffixes is not None:
                 sub = self.tuple_suffixes._invert(tuple(element[1:]))
                 if isinstance(sub, Impossible):
@@ -557,6 +562,27 @@ class UniqueSampledListStrategy(UniqueListStrategy):
                 choices.extend(sub)
         choices.extend(elements.done())
         return tuple(choices)
+
+    def _pop_match(self, remaining: list[Any], target: Any) -> tuple[int | None, bool]:
+        # Remove the first element of remaining which certainly transforms to
+        # target and return its index - or None, and whether some element
+        # might have done so.
+        assert isinstance(self.element_strategy, SampledFromStrategy)
+        unknown = False
+        for j, candidate in enumerate(remaining):
+            try:
+                result, impure = self.element_strategy._invert_transform(candidate)
+                matches = equal_values(result, target)
+            except (ImpureInversion, Exception):
+                # as for sampled_from, user code which draws or errors
+                # tells us nothing about whether this candidate matches
+                unknown = True
+                continue
+            if matches and not impure:
+                remaining.pop(j)
+                return j, unknown
+            unknown |= matches
+        return None, unknown
 
 
 class FixedDictStrategy(SearchStrategy[Mapping[Any, Any]]):

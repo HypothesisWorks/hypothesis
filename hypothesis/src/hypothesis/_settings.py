@@ -125,6 +125,10 @@ class Verbosity(Enum):
             return super().__eq__(other)
         return Verbosity._int_value(self) == other
 
+    def __hash__(self) -> int:
+        # consistent with __eq__, which also compares equal to the int value
+        return hash(Verbosity._int_value(self))
+
     def __gt__(self, other: Any) -> bool:
         value1 = Verbosity._int_value(self)
         value2 = Verbosity._int_value(other) if isinstance(other, Verbosity) else other
@@ -136,7 +140,7 @@ class Verbosity(Enum):
         return value1 >= value2
 
 
-# we would just map Verbosity keys, except it's not hashable
+# keyed by name rather than by Verbosity, because hashing a Verbosity uses this
 _VERBOSITY_INT_VALUES = {"quiet": 0, "normal": 1, "verbose": 2, "debug": 3}
 # make sure we don't forget any new verbosity members
 assert list(_VERBOSITY_INT_VALUES) == [verbosity.name for verbosity in Verbosity]
@@ -480,7 +484,10 @@ def _validate_stateful_step_count(stateful_step_count: int) -> int:
 
 
 def _validate_suppress_health_check(suppressions: object) -> tuple[HealthCheck, ...]:
-    converted = try_convert(tuple, suppressions, "suppress_health_check")
+    converted = tuple(
+        _validate_enum_value(HealthCheck, health_check, name="suppress_health_check")
+        for health_check in try_convert(tuple, suppressions, "suppress_health_check")
+    )
     for health_check in converted:
         if health_check in (HealthCheck.return_value, HealthCheck.not_a_test_method):
             note_deprecation(
@@ -489,10 +496,7 @@ def _validate_suppress_health_check(suppressions: object) -> tuple[HealthCheck, 
                 has_codemod=False,
                 stacklevel=2,
             )
-    return tuple(
-        _validate_enum_value(HealthCheck, health_check, name="suppress_health_check")
-        for health_check in converted
-    )
+    return converted
 
 
 def _validate_deadline(
@@ -1133,7 +1137,9 @@ class settings(metaclass=settingsMeta):
 
             if issubclass(_test, RuleBasedStateMachine):
                 attr_name = "_hypothesis_internal_settings_applied"
-                if getattr(test, attr_name, False):
+                # look only at this class, so that subclasses of a decorated
+                # state machine can be decorated with their own settings.
+                if attr_name in vars(test):
                     raise InvalidArgument(
                         "Applying the @settings decorator twice would "
                         "overwrite the first version; merge their arguments "

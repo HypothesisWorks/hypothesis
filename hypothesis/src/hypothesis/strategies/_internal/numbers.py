@@ -88,7 +88,7 @@ class IntegersStrategy(SearchStrategy[int]):
         )
 
     def _invert(self, value: Any) -> InvertResultT:
-        if not isinstance(value, int) or isinstance(value, bool):
+        if type(value) is not int:
             return Impossible(f"{value!r} is not an integer")
         if self.start is not None and value < self.start:
             return Impossible(f"{value!r} is below min_value={self.start!r}")

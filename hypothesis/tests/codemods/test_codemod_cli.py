@@ -67,10 +67,16 @@ def test_codemod_multiple_files(tmp_path):
         assert f.read_text(encoding="utf-8") == AFTER
 
 
+def test_codemod_directory_without_python_files(tmp_path):
+    (tmp_path / "notes.txt").write_text(BEFORE, encoding="utf-8")
+    result = run("hypothesis codemod .", cwd=tmp_path)
+    assert result.returncode == 0
+
+
 def test_codemod_from_stdin():
     result = run("hypothesis codemod -", input=BEFORE)
     assert result.returncode == 0
-    assert result.stdout.rstrip() == AFTER.rstrip()
+    assert result.stdout == AFTER
 
 
 def test_codemod_stdin_rejects_additional_paths(tmp_path):

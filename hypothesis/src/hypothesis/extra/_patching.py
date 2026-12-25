@@ -30,6 +30,7 @@ from collections.abc import Sequence
 from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from textwrap import indent
 from typing import Any
 
 import libcst as cst
@@ -64,10 +65,6 @@ def dedent(text: str) -> tuple[str, str]:
     # pyrefly false alarm: https://github.com/facebook/pyrefly/issues/4886
     prefix: str = min(_leading_space_re.findall(text), key=len)
     return re.sub(r"(?m)^" + prefix, "", text), prefix
-
-
-def indent(text: str, prefix: str) -> str:
-    return "".join(prefix + line for line in text.splitlines(keepends=True))
 
 
 class AddExamplesCodemod(VisitorBasedCodemodCommand):

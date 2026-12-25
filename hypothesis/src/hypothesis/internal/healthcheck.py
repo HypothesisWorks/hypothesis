@@ -10,19 +10,25 @@
 
 from typing import TYPE_CHECKING
 
+from hypothesis._settings import HealthCheck
 from hypothesis.errors import FailedHealthCheck
 
 if TYPE_CHECKING:
-    from hypothesis._settings import HealthCheck, settings as Settings
+    from hypothesis._settings import settings as Settings
 
 
 def fail_health_check(
-    settings: "Settings", message: str, health_check: "HealthCheck"
+    settings: "Settings", message: str, health_check: HealthCheck
 ) -> None:
     # Tell pytest to omit the body of this function from tracebacks
     # https://docs.pytest.org/en/latest/example/simple.html#writing-well-integrated-assertion-helpers
     __tracebackhide__ = True
 
-    if health_check in settings.suppress_health_check:
+    # the deprecated health checks are always errors, and cannot be suppressed
+    deprecated = (HealthCheck.return_value, HealthCheck.not_a_test_method)
+    if (
+        health_check in settings.suppress_health_check
+        and health_check not in deprecated
+    ):
         return
     raise FailedHealthCheck(message)

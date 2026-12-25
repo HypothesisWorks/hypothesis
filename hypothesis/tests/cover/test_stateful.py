@@ -1864,3 +1864,78 @@ def test_deadline_applies_to_rules_and_invariants(decorator):
 
     with pytest.raises(DeadlineExceeded):
         run_state_machine_as_test(Slow, settings=Settings(deadline=500, max_examples=5))
+
+
+def test_subclass_inherits_settings_from_decorated_machine():
+    @Settings(stateful_step_count=5)
+    class Parent(RuleBasedStateMachine):
+        @rule()
+        def r(self):
+            pass
+
+    class Child(Parent):
+        pass
+
+    class Grandchild(Child):
+        pass
+
+    assert Child.TestCase.settings.stateful_step_count == 5
+    assert Grandchild.TestCase.settings.stateful_step_count == 5
+
+    # assigning settings to a subclass does not affect its parents
+    Child.TestCase.settings = Settings(stateful_step_count=6)
+    assert Parent.TestCase.settings.stateful_step_count == 5
+    assert Child.TestCase.settings.stateful_step_count == 6
+    assert Grandchild.TestCase.settings.stateful_step_count == 6
+
+
+def test_subclass_inherits_settings_assigned_to_test_case():
+    class Parent(RuleBasedStateMachine):
+        @rule()
+        def r(self):
+            pass
+
+    class Child(Parent):
+        pass
+
+    # even if the subclass TestCase already exists
+    assert Child.TestCase.settings.stateful_step_count != 5
+    Parent.TestCase.settings = Settings(stateful_step_count=5)
+    assert Child.TestCase.settings.stateful_step_count == 5
+    assert RuleBasedStateMachine.TestCase.settings.stateful_step_count != 5
+
+
+def test_can_decorate_subclass_of_decorated_machine_with_settings():
+    @Settings(stateful_step_count=5)
+    class Parent(RuleBasedStateMachine):
+        @rule()
+        def r(self):
+            pass
+
+    @Settings(stateful_step_count=6)
+    class Child(Parent):
+        pass
+
+    assert Parent.TestCase.settings.stateful_step_count == 5
+    assert Child.TestCase.settings.stateful_step_count == 6
+
+    with pytest.raises(InvalidArgument, match="decorator twice"):
+        Settings()(Child)
+    with pytest.raises(InvalidArgument, match="decorator twice"):
+        Settings()(Parent)
+
+
+def test_subclass_test_case_runs_the_subclass():
+    ran = []
+
+    @Settings(stateful_step_count=1, max_examples=1, database=None)
+    class Parent(RuleBasedStateMachine):
+        @rule()
+        def r(self):
+            ran.append(type(self))
+
+    class Child(Parent):
+        pass
+
+    Child.TestCase().runTest()
+    assert set(ran) == {Child}

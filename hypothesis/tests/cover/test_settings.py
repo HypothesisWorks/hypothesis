@@ -653,6 +653,15 @@ def test_verbosity_is_comparable():
     assert Verbosity.normal > 0
 
 
+def test_verbosity_is_hashable():
+    assert len(set(Verbosity)) == len(Verbosity)
+    for verbosity in Verbosity:
+        assert verbosity in {verbosity}
+    # equal objects must have equal hashes
+    assert hash(Verbosity.quiet) == hash(0)
+    assert {Verbosity.verbose: "a"}[2] == "a"
+
+
 @checks_deprecated_behaviour
 def test_can_set_verbosity_to_integers():
     assert Verbosity(0) is Verbosity.quiet
