@@ -11,26 +11,37 @@
 import io
 import math
 import multiprocessing
+import os
 import signal
 import sys
 import time
-from collections.abc import Sequence
 from multiprocessing import Process
+from pathlib import Path
 
 import pytest
 
 from hypothesis import given, settings, strategies as st
 from hypothesis._settings import local_settings
-from hypothesis.database import DirectoryBasedExampleDatabase, InMemoryExampleDatabase
+from hypothesis.database import (
+    BackgroundWriteDatabase,
+    DirectoryBasedExampleDatabase,
+    InMemoryExampleDatabase,
+    MultiplexedDatabase,
+)
 from hypothesis.extra.hypofuzz import hypofuzz
 from hypothesis.extra.hypofuzz.bayes import BehaviorRate, FirstLookPrior
-from hypothesis.extra.hypofuzz.database import HypofuzzDatabase
+from hypothesis.extra.hypofuzz.database import (
+    FailureState,
+    HypofuzzDatabase,
+    test_keys_key,
+)
 from hypothesis.extra.hypofuzz.hypofuzz import (
     FuzzTarget,
     FuzzWorker,
-    FuzzWorkerHub,
     _git_head,
     _start_worker,
+    _stop_processes,
+    run_workers,
     worker_identity,
 )
 
@@ -57,95 +68,94 @@ def test_c():
 """
 
 
-def start_worker(manager, *, pytest_args, nodeids: Sequence[str] = ()) -> None:
-    shared_state = manager.dict()
-    shared_state["hub_state"] = manager.dict()
-    shared_state["hub_state"]["nodeids"] = list(nodeids)
-    shared_state["worker_state"] = manager.dict()
-    shared_state["worker_state"]["nodeids"] = manager.dict()
-    shared_state["worker_state"]["valid_nodeids"] = manager.list()
-    shared_state["worker_state"]["current_lifetime"] = 0.0
-    shared_state["worker_state"]["expected_lifetime"] = 0.0
-    process = Process(
-        target=_start_worker,
-        kwargs={"pytest_args": pytest_args, "shared_state": shared_state},
-    )
+def start_worker(*, pytest_args):
+    process = Process(target=_start_worker, kwargs={"pytest_args": pytest_args})
     process.start()
-    return (process, shared_state)
+    return process
 
 
-def test_workers(tmp_path):
-    test_dir, _db_dir = setup_test_code(tmp_path, test_code)
-
-    with multiprocessing.Manager() as manager:
-        process, shared_state = start_worker(manager, pytest_args=[str(test_dir)])
-        assert shared_state["hub_state"]["nodeids"] == []
-
-        shared_state["hub_state"]["nodeids"] = ["test_a.py::test_a"]
-        wait_for(
-            lambda: shared_state["worker_state"]["valid_nodeids"]
-            == ["test_a.py::test_a"],
-            interval=0.01,
-        )
-        assert shared_state["worker_state"]["current_lifetime"] > 0.0
-
-        process.kill()
-        process.join()
-
-
-def test_hub_shuts_down_workers_cleanly(tmp_path):
-    # Regression test for Zac-HD/hypofuzz#246: when the hub finishes a full exploration pass
-    # (here, triggered by an always-failing test), it must signal workers to
-    # exit before tearing down the Manager. Otherwise workers crash with
-    # BrokenPipeError / FileNotFoundError on their next shared_state access.
+def test_workers_stop_once_nothing_is_left_to_fuzz(tmp_path):
     code = """
 @given(st.integers())
 def test_always_fails(n):
     assert False
 """
-    test_dir, _db_dir = setup_test_code(tmp_path, code)
+    test_dir, db_dir = setup_test_code(tmp_path, code)
+    run_workers([str(test_dir)], n_processes=2)
+    db = HypofuzzDatabase(DirectoryBasedExampleDatabase(db_dir))
+    (key,) = db.fetch(test_keys_key)
+    assert len(list(db.failures(state=FailureState.SHRUNK).fetch(key))) == 1
+    assert not list(db.failures(state=FailureState.UNSHRUNK).fetch(key))
 
-    hub = FuzzWorkerHub(
-        nodeids=["test_a.py::test_always_fails"],
-        pytest_args=[str(test_dir)],
-        n_processes=1,
-    )
-    hub._rebalance_interval = 0.5
-    hub.start()
 
-    assert hub.processes
-    for process in hub.processes:
-        assert process.exitcode == 0, (
-            f"worker exited with code {process.exitcode} (likely crashed on "
-            f"shared_state access after Manager shutdown)"
-        )
+def start_worker_and_die(pytest_args):
+    start_worker(pytest_args=pytest_args)
+    os.kill(os.getpid(), signal.SIGKILL)
+
+
+def test_workers_stop_if_their_parent_is_killed(tmp_path):
+    test_dir, db_dir = setup_test_code(tmp_path, test_code)
+    db = HypofuzzDatabase(DirectoryBasedExampleDatabase(db_dir))
+    process = Process(target=start_worker_and_die, args=([str(test_dir)],))
+    process.start()
+    process.join()
+    uuid = wait_for(lambda: list(db.worker_uuids.fetch()), interval=0.01)[0]
+    pid = wait_for(lambda: db.worker_identities.fetch(uuid), interval=0.01).pid
+
+    def stopped():
+        # if nothing reaps orphans here, then it's left as a zombie
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        except OSError:
+            return True
+        return stat.rpartition(")")[2].split()[0] == "Z"
+
+    wait_for(stopped, interval=0.01)
 
 
 def test_worker_writes_worker_identity(tmp_path):
     test_dir, db_dir = setup_test_code(tmp_path, test_code)
     db = HypofuzzDatabase(DirectoryBasedExampleDatabase(db_dir))
-    with multiprocessing.Manager() as manager:
-        process, _shared_state = start_worker(manager, pytest_args=[str(test_dir)])
+    process = start_worker(pytest_args=[str(test_dir)])
 
-        wait_for(lambda: len(list(db.worker_uuids.fetch())) > 0, interval=0.01)
-        uuid = next(iter(db.worker_uuids.fetch()))
-        wait_for(lambda: db.worker_identities.fetch(uuid) is not None, interval=0.01)
+    wait_for(lambda: len(list(db.worker_uuids.fetch())) > 0, interval=0.01)
+    uuid = next(iter(db.worker_uuids.fetch()))
+    wait_for(lambda: db.worker_identities.fetch(uuid) is not None, interval=0.01)
 
-        process.kill()
-        process.join()
+    process.kill()
+    process.join()
 
 
 def test_each_worker_has_its_own_uuid(tmp_path):
     test_dir, db_dir = setup_test_code(tmp_path, test_code)
     db = HypofuzzDatabase(DirectoryBasedExampleDatabase(db_dir))
-    with multiprocessing.Manager() as manager:
-        workers = [start_worker(manager, pytest_args=[str(test_dir)]) for _ in range(2)]
-        try:
-            wait_for(lambda: len(list(db.worker_uuids.fetch())) == 2, interval=0.01)
-        finally:
-            for process, _shared_state in workers:
-                process.kill()
-                process.join()
+    workers = [start_worker(pytest_args=[str(test_dir)]) for _ in range(2)]
+    try:
+        wait_for(lambda: len(list(db.worker_uuids.fetch())) == 2, interval=0.01)
+    finally:
+        for process in workers:
+            process.kill()
+            process.join()
+
+
+def test_worker_saves_its_progress_when_terminated(tmp_path):
+    test_dir, db_dir = setup_test_code(tmp_path, test_code)
+    db = HypofuzzDatabase(DirectoryBasedExampleDatabase(db_dir))
+    process = start_worker(pytest_args=[str(test_dir)])
+
+    def progress():
+        return [p for key in db.fetch(test_keys_key) for p in db.progress.fetch(key)]
+
+    wait_for(lambda: any(p.total_seconds for p in progress()), interval=0.01)
+    process.terminate()
+    process.join(WAIT)
+    assert process.exitcode == 1
+    assert progress()
+    assert not any(p.committed_seconds for p in progress())
+    # and this was not mistaken for a failure of the test
+    for key in db.fetch(test_keys_key):
+        for state in FailureState:
+            assert not list(db.failures(state=state).fetch(key))
 
 
 def ignore_sigterm(started):
@@ -154,17 +164,13 @@ def ignore_sigterm(started):
     time.sleep(WAIT)
 
 
-def test_hub_kills_workers_which_do_not_stop():
+def test_kills_workers_which_do_not_stop():
     started = multiprocessing.Event()
     process = Process(target=ignore_sigterm, args=(started,))
     process.start()
     assert started.wait(WAIT)
 
-    hub = FuzzWorkerHub(nodeids=[], pytest_args=[], n_processes=1)
-    hub.processes = [process]
-    # as if the Manager has already gone away
-    hub.shared_states = [{}]
-    hub._shutdown_workers()
+    _stop_processes([process])
     assert process.exitcode == -signal.SIGKILL
 
 
@@ -223,59 +229,89 @@ def test_skipping_fixture(skipping, n):
 """
 
 
-class Hub(dict):
-    """
-    The hub's side of the shared state. It takes away test_passes after the
-    worker has fuzzed nothing else for a while, and then stops the worker.
-    """
-
-    def __init__(self, worker_state, nodeids):
-        self.worker_state = worker_state
-        self.nodeids = nodeids
-        self.only_passes = 0
-
-    def __getitem__(self, key):
-        assert key == "nodeids"
-        valid = self.worker_state.get("valid_nodeids")
-        self.only_passes += valid == self.nodeids[:1]
-        return [] if self.only_passes >= 3 else self.nodeids
-
-    def get(self, key, default):
-        assert key == "shutdown"
-        return self.worker_state.get("valid_nodeids") == []
-
-
 def test_worker_loop(tmp_path, monkeypatch):
     path = write_test_for_this_process(tmp_path, WORKER_LOOP_CODE)
     monkeypatch.chdir(tmp_path)
-    names = [
-        "passes",
-        "fails",
-        "skips",
-        "broken_fixture",
-        "skipping_fixture",
-    ]
-    worker_state = {"nodeids": {}}
-    hub_state = Hub(worker_state, [f"{path.name}::test_{name}" for name in names])
-    worker = FuzzWorker(
-        pytest_args=[path.name],
-        shared_state={"hub_state": hub_state, "worker_state": worker_state},
-    )
+    worker = FuzzWorker(pytest_args=[path.name])
     with local_settings(settings(database=InMemoryExampleDatabase())):
-        worker.start()
+        worker.setup()
+        targets = {
+            nodeid.removeprefix(f"{path.name}::test_"): target
+            for nodeid, target in worker.targets.items()
+        }
+        while (
+            worker.valid_targets != [targets["passes"]]
+            or targets["passes"].provider.ninputs <= 100
+        ):
+            worker.step()
 
-    assert not worker.targets
-    targets = {
-        nodeid.removeprefix(f"{path.name}::test_"): target
-        for nodeid, target in worker.dropped_targets.items()
-    }
-    assert targets.keys() == set(names)
-    assert targets["passes"].provider.ninputs > 100
     assert targets["fails"].has_found_failure
     assert targets["skips"].skipped_dynamically
     assert targets["broken_fixture"].failed_fatally
     assert targets["skipping_fixture"].skipped_dynamically
-    assert worker_state["nodeids"].keys() == set(hub_state.nodeids)
+
+
+class SlowDatabase(InMemoryExampleDatabase):
+    def save(self, key, value):
+        time.sleep(0.02)
+        super().save(key, value)
+
+
+def test_worker_finishes_writing_before_it_exits(tmp_path, monkeypatch):
+    code = """
+import pytest
+from hypothesis import given, strategies as st
+
+@given(st.integers())
+def test_skips(n):
+    pytest.skip()
+"""
+    path = write_test_for_this_process(tmp_path, code)
+    monkeypatch.chdir(tmp_path)
+    database = SlowDatabase()
+    with local_settings(settings(database=database)):
+        FuzzWorker(pytest_args=[path.name]).start()
+    # read this directly, since fetching from the worker's database would wait
+    saved = {key: set(values) for key, values in database.data.items()}
+    time.sleep(0.5)
+    assert database.data == saved
+    db = HypofuzzDatabase(database)
+    (key,) = db.fetch(test_keys_key)
+    shrunk = FailureState.SHRUNK
+    (choices,) = db.failures(state=shrunk).fetch(key)
+    assert db.failure_observations(state=shrunk).fetch(key, choices) is not None
+    (progress,) = db.progress.fetch(key)
+    assert not progress.committed_seconds
+
+
+class FailingDatabase(InMemoryExampleDatabase):
+    def save(self, key, value):
+        raise ConnectionError
+
+
+def test_worker_finishes_writing_despite_errors(capsys, monkeypatch):
+    slow = SlowDatabase()
+    worker, targets = worker_with_targets(3)
+    for target, db in zip(
+        targets,
+        [
+            FailingDatabase(),
+            # we have to look inside this to know when it's done
+            MultiplexedDatabase(
+                InMemoryExampleDatabase(), BackgroundWriteDatabase(slow)
+            ),
+            InMemoryExampleDatabase(),
+        ],
+        strict=True,
+    ):
+        target.database = HypofuzzDatabase(BackgroundWriteDatabase(db))
+        for i in range(10):
+            target.database.save(b"key", bytes([i]))
+    monkeypatch.setattr(worker, "setup", lambda: None)
+    monkeypatch.setattr(FuzzWorker, "valid_targets", [])
+    worker.start()
+    assert len(slow.data[b"key"]) == 10
+    assert "ConnectionError" in capsys.readouterr().err
 
 
 def worker_with_targets(n):
@@ -283,7 +319,7 @@ def worker_with_targets(n):
     def test(x):
         pass
 
-    worker = FuzzWorker(pytest_args=[], shared_state={})
+    worker = FuzzWorker(pytest_args=[])
     database = HypofuzzDatabase(InMemoryExampleDatabase())
     for i in range(n):
         target = FuzzTarget.from_hypothesis_test(test, database=database)
@@ -292,8 +328,9 @@ def worker_with_targets(n):
 
 
 def prefer(target):
-    # a posterior so optimistic that we'd choose this target over any other
-    target.rate = BehaviorRate(prior_behaviors=1e9)
+    # such good evidence that we'd choose this target over any other
+    target.rate = BehaviorRate()
+    target.rate.update(behaviors=1e9, seconds=1)
 
 
 def test_worker_commits_to_its_target():
@@ -405,14 +442,16 @@ def test_target_rate_follows_what_fuzzing_finds():
     for _ in range(50):
         target.run_one()
     prior = FirstLookPrior()
-    target.update_rate(prior)
-    assert target.age == target.provider.elapsed_time_mutated > 0
+    target.update_prior(prior)
+    seconds = target.rate.total_seconds
+    assert seconds == target.provider.elapsed_time_mutated > 0
+    assert target.pooled_rate(prior).total_seconds == seconds
     # we learn what to expect of other targets, but only from our first look
-    assert prior.seconds == FirstLookPrior().seconds + target.age
+    assert prior.seconds == FirstLookPrior().seconds + seconds
     seconds = prior.seconds
     for _ in range(50):
         target.run_one()
-    target.update_rate(prior)
+    target.update_prior(prior)
     assert prior.seconds == seconds
 
 
@@ -431,21 +470,15 @@ def test_worker_tries_new_targets_before_exhausting_the_first():
 
 
 def test_worker_stops_a_step_once_its_commitment_ends():
-    (collected,) = collect("""
+    (target,) = collect("""
         import time
 
         @given(st.none())
         def test_slow(_):
             time.sleep(0.1)
         """).fuzz_targets
-    hub_state = {"nodeids": [collected.nodeid]}
-    worker = FuzzWorker(
-        pytest_args=[],
-        shared_state={"hub_state": hub_state, "worker_state": {"nodeids": {}}},
-    )
-    worker.worker_start = time.perf_counter()
-    worker.collected_targets = {collected.nodeid: collected}
+    worker = FuzzWorker(pytest_args=[])
+    worker.targets = {target.nodeid: target}
     worker.step()
-    (target,) = worker.targets.values()
     assert 1 <= target.provider.ninputs < 20
     target._exit_fixtures()

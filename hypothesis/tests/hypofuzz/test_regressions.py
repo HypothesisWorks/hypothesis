@@ -9,13 +9,10 @@
 # obtain one at https://mozilla.org/MPL/2.0/.
 
 import inspect
-import multiprocessing
 import os
 import subprocess
 import sys
 import threading
-import time
-from types import SimpleNamespace
 
 import pytest
 
@@ -35,8 +32,8 @@ from hypothesis.extra.hypofuzz.hypofuzz import (
     FailedFatally,
     FuzzTarget,
     FuzzWorker,
-    FuzzWorkerHub,
     SkippedDuringSetup,
+    run_workers,
 )
 from hypothesis.extra.hypofuzz.provider import QueuePriority, _should_save_timed_report
 from hypothesis.stateful import RuleBasedStateMachine, get_state_machine_test, rule
@@ -89,34 +86,12 @@ def test_replays_sequences_with_forced_choices(test):
         assert run(target, choices) == choices
 
 
-def run_hub(tmp_path, body, *, seconds):
+def test_reports_crashed_workers(tmp_path, capsys):
+    body = "import os; os._exit(1)"
     test_dir, _ = setup_test_code(tmp_path, f"@given(st.none())\ndef test(_): {body}")
-    deadline = time.monotonic() + seconds
-
-    class Hub(FuzzWorkerHub):
-        _rebalance_interval = 0.1
-
-        def _rebalance(self):
-            if time.monotonic() > deadline:
-                raise TimeoutError
-            super()._rebalance()
-
-    args = [str(test_dir), f"--rootdir={test_dir}"]
-    try:
-        Hub(nodeids=["test_a.py::test"], pytest_args=args, n_processes=1).start()
-    finally:
-        for process in multiprocessing.active_children():
-            process.kill()
-
-
-def test_hub_waits_for_slow_tests(tmp_path):
-    with pytest.raises(TimeoutError):
-        run_hub(tmp_path, "import time; time.sleep(1)", seconds=2)
-
-
-def test_hub_reports_crashed_workers(tmp_path):
     with pytest.raises(SystemExit, match="a worker crashed"):
-        run_hub(tmp_path, "import os; os._exit(1)", seconds=30)
+        run_workers([str(test_dir), f"--rootdir={test_dir}"], n_processes=2)
+    assert capsys.readouterr().err.count("exited unexpectedly with code 1") == 2
 
 
 def test_broken_fixture_does_not_break_other_tests():
@@ -137,7 +112,7 @@ def test_broken_fixture_does_not_break_other_tests():
     def test_b(_): ...
     """
     a, b = collect(code).fuzz_targets
-    worker = FuzzWorker(pytest_args=[], shared_state={})
+    worker = FuzzWorker(pytest_args=[])
     with pytest.raises(FailedFatally):
         worker._switch_to_target(a)
     worker._switch_to_target(b)
@@ -221,7 +196,7 @@ def switch_to_first_of(code):
     """Collect test_a and test_b, and set up the fixtures for test_a."""
     a, b = collect(code).fuzz_targets
     assert (a.test_fn.__name__, b.test_fn.__name__) == ("test_a", "test_b")
-    worker = FuzzWorker(pytest_args=[], shared_state={})
+    worker = FuzzWorker(pytest_args=[])
     return worker, a, b
 
 
@@ -371,30 +346,6 @@ def test_shrunk_failure_replaces_the_unshrunk_one():
     assert list(db.failures(state=FailureState.UNSHRUNK).fetch(key)) == []
 
 
-def test_hub_shares_a_crashed_workers_tests_between_the_others(capsys):
-    nodeids = [f"test_a.py::test_{i}" for i in range(40)]
-    hub = FuzzWorkerHub(nodeids=nodeids, pytest_args=[], n_processes=4)
-    hub.shared_states = [{"hub_state": {}} for _ in range(4)]
-    hub.processes = [SimpleNamespace(pid=i, exitcode=None) for i in range(4)]
-
-    def assigned():
-        return [state["hub_state"].get("nodeids") for state in hub.shared_states]
-
-    hub._rebalance()
-    assert set().union(*assigned()) == set(nodeids)
-    assert capsys.readouterr().err == ""
-
-    hub.processes[1].exitcode = -11
-    del hub.shared_states[1]["hub_state"]["nodeids"]
-    for _ in range(2):
-        hub._rebalance()
-    live = [nodeids for nodeids in assigned() if nodeids is not None]
-    assert len(live) == 3
-    assert set().union(*live) == set(nodeids)
-    # we say so, once
-    assert capsys.readouterr().err.count("pid 1) exited unexpectedly") == 1
-
-
 def test_explains_that_it_needs_a_database(tmp_path):
     # with no profile of its own, a test suite gets the "ci" profile in CI,
     # which has no database.
@@ -435,7 +386,7 @@ def test_patching_the_clock_does_not_change_how_long_switching_takes():
         @given(st.none())
         def test_a(frozen, _): ...
         """)
-    worker = FuzzWorker(pytest_args=[], shared_state={})
+    worker = FuzzWorker(pytest_args=[])
     worker._switch_to_target(*collected.fuzz_targets)
     assert worker._switch_cost.seconds < WAIT
     collected.fuzz_targets[0]._exit_fixtures()

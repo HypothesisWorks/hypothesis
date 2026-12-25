@@ -89,7 +89,7 @@ def _debug_ranges_disabled() -> bool:
 
 
 def _fuzz_impl(n_processes: int, pytest_args: tuple[str, ...]) -> None:
-    from hypothesis.extra.hypofuzz.hypofuzz import FuzzWorkerHub
+    from hypothesis.extra.hypofuzz.hypofuzz import run_workers
 
     if sys.version_info[:2] >= (3, 12) and _debug_ranges_disabled():
         raise Exception(
@@ -124,11 +124,6 @@ def _fuzz_impl(n_processes: int, pytest_args: tuple[str, ...]) -> None:
         f"test{tests_s}{skipped_msg}"
     )
 
-    hub = FuzzWorkerHub(
-        nodeids=[t.nodeid for t in tests],
-        pytest_args=pytest_args,
-        n_processes=n_processes,
-    )
-    hub.start()
+    run_workers(pytest_args, n_processes=n_processes)
 
     print("Found a failing input for every test!", file=sys.stderr)

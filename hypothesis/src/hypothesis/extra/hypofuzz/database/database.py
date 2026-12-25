@@ -41,6 +41,7 @@ from hypothesis.extra.hypofuzz.database.models import (
     ObservationMetadata,
     Report,
     WorkerIdentity,
+    WorkerProgress,
 )
 from hypothesis.extra.hypofuzz.database.utils import HashableIterable
 from hypothesis.internal.conjecture.choice import ChoicesT, ChoiceT
@@ -56,6 +57,7 @@ rolling_observations_key = b".hypofuzz.observations"
 corpus_key = covering_key(b"")
 failures_key = b".hypofuzz.failures"
 fatal_failure_key = b".hypofuzz.fatal_failure"
+progress_key = b".hypofuzz.progress"
 
 
 def _encode(data: Any) -> bytes:
@@ -135,6 +137,7 @@ class DatabaseEventKey(Enum):
     FAILURE_UNSHRUNK = "failure_unshrunk"
     FAILURE_FIXED = "failure_fixed"
     FAILURE_FATAL = "failure_fatal"
+    PROGRESS = "progress"
 
     ROLLING_OBSERVATION = "rolling_observation"
     CORPUS_OBSERVATION = "corpus_observation"
@@ -325,8 +328,8 @@ class FailureEntry(DatabaseEntry):
         choices: ChoicesT,
         observation: Observation | None,
     ) -> None:
-        self.db.save(self._key(key, state=self.state), choices_to_bytes(choices))
-
+        # save the observation first, because other workers look for it as soon as
+        # they hear about the choices.
         if observation is not None:
             _check_observation(observation)
             existing_observations = list(
@@ -341,6 +344,8 @@ class FailureEntry(DatabaseEntry):
                     self.db.failure_observations(state=self.state).delete(
                         key, choices, existing
                     )
+
+        self.db.save(self._key(key, state=self.state), choices_to_bytes(choices))
 
     def delete(
         self,
@@ -459,6 +464,30 @@ class FatalFailureEntry(DatabaseEntry):
             return None
 
 
+class ProgressEntry(DatabaseEntry):
+    parse: Any = WorkerProgress.from_json
+    key = DatabaseEventKey.PROGRESS
+
+    @staticmethod
+    def matches(full_key: bytes) -> bool:
+        return full_key.endswith(progress_key)
+
+    def save(
+        self, key: bytes, progress: WorkerProgress, *, replaces: WorkerProgress | None
+    ) -> None:
+        # save before deleting, so that our progress is never missing
+        self.db.save(key + progress_key, _encode(progress))
+        if replaces is not None:
+            self.delete(key, replaces)
+
+    def delete(self, key: bytes, progress: WorkerProgress) -> None:
+        self.db.delete(key + progress_key, _encode(progress))
+
+    def fetch(self, key: bytes) -> list[WorkerProgress]:
+        values = map(WorkerProgress.from_json, self.db.fetch(key + progress_key))
+        return [progress for progress in values if progress is not None]
+
+
 class WorkerIdentityEntry(DatabaseEntry):
     parse: Any = WorkerIdentity.from_json
     key = DatabaseEventKey.WORKER_IDENTITY
@@ -522,6 +551,7 @@ ALL_ENTRIES: list[type[DatabaseEntry]] = [
     FailureObservationShrunkEntry,
     FailureObservationUnshrunkEntry,
     FatalFailureEntry,
+    ProgressEntry,
     WorkerIdentityEntry,
 ]
 
@@ -601,6 +631,7 @@ class HypofuzzDatabase:
         self.corpus = CorpusEntry(self)
         self.corpus_observations = CorpusObservationEntry(self)
         self.fatal_failures = FatalFailureEntry(self)
+        self.progress = ProgressEntry(self)
         self.worker_identities = WorkerIdentityEntry(self)
         self.worker_uuids = WorkerUUIDEntry(self)
 
@@ -623,6 +654,11 @@ class HypofuzzDatabase:
 
     def fetch(self, key: bytes) -> Iterable[bytes]:
         yield from self._db.fetch(key)
+
+    def flush(self) -> None:
+        """Wait for a BackgroundWriteDatabase to finish writing."""
+        # list(), because fetch might be a generator
+        list(self._db.fetch(b""))
 
     def delete(self, key: bytes, value: bytes) -> None:
         self._db.delete(key, value)

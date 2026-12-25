@@ -124,17 +124,8 @@ def test_exits_once_no_test_is_left_to_fuzz(tmp_path):
             pytest.skip("not today")
         """,
     )
-    # otherwise the hub only checks on its workers once a minute
-    script = """
-from hypothesis.extra.cli import main
-from hypothesis.extra.hypofuzz.hypofuzz import FuzzWorkerHub
-
-FuzzWorkerHub._rebalance_interval = 0.5
-main()
-"""
     result = subprocess.run(
-        [sys.executable, "-c", script]
-        + ["fuzz", "-n", "1", "--no-dashboard", "--", str(test_dir)],
+        ["hypothesis", "fuzz", "-n", "1", "--no-dashboard", "--", str(test_dir)],
         capture_output=True,
         encoding="utf-8",
         timeout=WAIT,

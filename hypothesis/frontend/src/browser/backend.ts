@@ -100,7 +100,7 @@ class Backend {
           // hears about everything the workers do.
           const count = defaultWorkers()
           for (let index = 0; index < count; index++) {
-            this.startWorker({ kind: "worker", index, of: count }, source, channel)
+            this.startWorker({ kind: "worker" }, source, channel)
           }
           break
         }
