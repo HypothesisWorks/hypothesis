@@ -24,7 +24,7 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 from hypothesis.errors import HypothesisWarning, Unsatisfiable
 from hypothesis.internal.conjecture.providers import COLLECTION_DEFAULT_MAX_SIZE
 from hypothesis.internal.filtering import max_len, min_len
-from hypothesis.internal.floats import next_down, next_up
+from hypothesis.internal.floats import next_down, next_up, sign_aware_lte
 from hypothesis.internal.reflection import get_pretty_function_description
 from hypothesis.strategies._internal.core import data
 from hypothesis.strategies._internal.datetime import (
@@ -198,6 +198,8 @@ def test_filter_rewriting_floats(data, strategy, predicate, min_value, max_value
         partial(operator.ge, 0),
         partial(operator.lt, math.inf),
         partial(operator.gt, -math.inf),
+        partial(operator.le, 10**400),
+        partial(operator.gt, Fraction(-(10**400))),
     ],
 )
 @pytest.mark.parametrize("s", [st.integers(1, 5), st.floats(1, 5)])
@@ -1148,3 +1150,53 @@ def test_float_filter_rewriting_strict_infinite_bounds_are_empty():
     assert (
         st.floats().filter(partial(operator.gt, decimal.Decimal("-Infinity"))).is_empty
     )
+
+
+INEXACT_BOUNDS = st.one_of(
+    st.integers(),
+    st.integers(-10, 10).map(lambda n: 2**53 + n),
+    st.integers(-10, 10).map(lambda n: -(2**53) + n),
+    st.sampled_from([10**400, -(10**400), 2**1024, -(2**1024)]),
+    st.floats(allow_nan=False),
+    st.fractions(),
+    st.decimals(allow_nan=False),
+    st.sampled_from(["1e-400", "-1e-400", "1e999", "-1e999", "0.1", "-0.1"]).map(
+        decimal.Decimal
+    ),
+)
+COMPARISONS = st.sampled_from(
+    [operator.lt, operator.le, operator.eq, operator.ge, operator.gt]
+)
+
+
+def permits(strategy, value):
+    if isinstance(strategy, FloatStrategy):
+        return sign_aware_lte(strategy.min_value, value) and sign_aware_lte(
+            value, strategy.max_value
+        )
+    if isinstance(strategy, IntegersStrategy):
+        return (strategy.start is None or strategy.start <= value) and (
+            strategy.end is None or value <= strategy.end
+        )
+    assert strategy.is_empty
+    return False
+
+
+@given(st.data(), INEXACT_BOUNDS, COMPARISONS)
+def test_numeric_filter_rewriting_is_exact_for_any_bound(data, bound, op):
+    # The rewritten strategy must only generate values which satisfy the
+    # predicate, and must be able to generate those nearest to the bound.
+    pred = partial(op, bound)
+    try:
+        nearest = float(bound)
+    except OverflowError:
+        nearest = math.inf if bound > 0 else -math.inf
+    floats = [next_down(next_down(nearest)), next_down(nearest), nearest]
+    floats += [next_up(nearest), next_up(next_up(nearest)), 0.0, -0.0]
+    ints = [int(nearest) + n for n in (-1, 0, 1)] if math.isfinite(nearest) else []
+    for base, values in [(st.floats(), floats), (st.integers(), ints)]:
+        s = base.filter(pred)
+        if not s.is_empty:
+            assert pred(data.draw(s))
+        for value in values:
+            assert permits(s.wrapped_strategy, value) == pred(value)
