@@ -8,6 +8,7 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import gc
 import os
 import sys
 import textwrap
@@ -175,6 +176,75 @@ def test_disabled_tracer_collects_nothing():
     with Tracer() as tracer:
         source_to_trace(True)
     assert not tracer.branches
+
+
+class Finalized:
+    def __init__(self, finalizer):
+        self.cycle = self
+        self.finalizer = finalizer
+
+    def __del__(self):
+        self.finalizer()
+
+
+@pytest.fixture
+def no_automatic_gc():
+    gc.collect()
+    gc.disable()
+    yield
+    gc.enable()
+
+
+needs_gc_callbacks = pytest.mark.skipif(
+    PYPY, reason="has no gc.callbacks, or never calls them"
+)
+
+
+@needs_gc_callbacks
+@pytest.mark.usefixtures("no_automatic_gc")
+@pytest.mark.skipif(
+    not Tracer.can_trace(), reason="something else is using sys.settrace"
+)
+def test_collects_nothing_from_finalizers():
+    nested = Tracer(branches=True, lines=True)
+    finalized = []
+
+    def finalizer():
+        with nested:
+            loop(10)
+        loop(10)
+        source_to_trace(True)
+        finalized.append(True)
+
+    callbacks = list(gc.callbacks)
+    Finalized(finalizer)
+    with Tracer(branches=True, lines=True) as tracer:
+        gc.collect()
+        # ran in the finalizer too, which mustn't stop us from hearing about it
+        source_to_trace(True)
+    assert finalized
+    assert gc.callbacks == callbacks
+    if branches.HAS_MONITORING:
+        assert not nested.branches
+        assert not nested.lines.keys()
+    assert not within(tracer.branches, loop)
+    assert not tracer.lines.keys() & lines_of(loop)
+    assert within(tracer.branches, source_to_trace)
+    assert tracer.lines.keys() & lines_of(source_to_trace)
+
+
+@needs_monitoring
+@needs_gc_callbacks
+@skipif_emscripten
+@pytest.mark.usefixtures("no_automatic_gc")
+def test_gc_in_another_thread_does_not_stop_us_collecting():
+    seen = []
+    Finalized(lambda: seen.append((branches._collecting, branches._paused)))
+    with Tracer(branches=True) as tracer:
+        thread = threading.Thread(target=gc.collect)
+        thread.start()
+        thread.join()
+    assert seen == [(tracer.branches, None)]
 
 
 def test_falls_back_to_tracing_lines_without_monitoring(monkeypatch):
