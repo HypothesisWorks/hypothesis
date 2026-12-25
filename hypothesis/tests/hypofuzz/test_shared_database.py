@@ -26,6 +26,7 @@ from hypothesis.extra.hypofuzz.database import (
     HypofuzzDatabase,
     HypofuzzEncoder,
 )
+from hypothesis.extra.hypofuzz.database.database import rolling_observations_key
 from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
 
 from tests.common.debug import minimal
@@ -134,3 +135,21 @@ def test_retries_an_unshrunk_failure_for_eight_days(db, broken, monkeypatch, age
     assert failures(db, target).keys() == {FailureState.FIXED}
     new_target(sometimes_broken, db).run_one()
     assert bool(failures(db, target)) == kept
+
+
+def test_shared_rolling_observations_are_bounded(db):
+    observation = minimal(observations())
+    workers = [HypofuzzDatabase(db._db) for _ in range(4)]
+    most = 0
+    for i in range(500):
+        for j, worker in enumerate(workers):
+            worker.rolling_observations.save(
+                b"key",
+                dataclasses.replace(observation, run_start=i + j / 10),
+                discard_over=300,
+            )
+        most = max(most, len(set(db._db.fetch(b"key" + rolling_observations_key))))
+    # each worker only notices what others have saved occasionally
+    assert 300 <= most <= 300 + 4 * 100
+    saved = [o.run_start for o in db.rolling_observations.fetch(b"key")]
+    assert max(saved) == 499.3
