@@ -554,3 +554,83 @@ def test_start_patching_thread(monkeypatch):
     patching.start_patching_thread()
     assert started.wait(WAIT)
     patching._thread.join()
+
+
+def test_finds_events_it_missed(dash):
+    dash.load()
+    db, key = dash.db, dash.key
+    assert state.missed_events(key) == []
+    test = state.TESTS[dash.nodeid]
+
+    report = dataclasses.replace(REPORT, nodeid=dash.nodeid, database_key=dash.key_str)
+    observation = dataclasses.replace(OBSERVATION, property=dash.nodeid)
+    failure = dataclasses.replace(
+        observation, status=ObservationStatus.FAILED, status_reason="reason"
+    )
+    db.reports.save(key, report)
+    db.rolling_observations.save(key, observation, discard_over=10)
+    db.corpus.save(key, (1,))
+    db.corpus_observations.save(key, (1,), observation)
+    db.failures(state=FailureState.UNSHRUNK).save(key, (2,), failure)
+    db.fatal_failures.save(key, FatalFailure(dash.nodeid, "traceback"))
+
+    missed = state.missed_events(key)
+    assert len(missed) == 5
+    assert all(state.dashboard_event(event) is not None for event in missed)
+    assert len(test.linear_reports) == 1
+    assert test.rolling_observations == test.corpus_observations == [observation]
+    assert test.failures == {"reason": (FailureState.UNSHRUNK, failure)}
+    assert test.fatal_failure is not None
+    assert state.missed_events(key) == []
+
+    # and what was deleted, or changed
+    db.fatal_failures.delete(key)
+    db.failures(state=FailureState.SHRUNK).save(key, (2,), failure)
+    db.failures(state=FailureState.UNSHRUNK).delete(key, (2,))
+    for event in state.missed_events(key):
+        state.dashboard_event(event)
+    assert test.failures == {"reason": (FailureState.SHRUNK, failure)}
+    assert test.fatal_failure is None
+    db.failures(state=FailureState.SHRUNK).delete(key, (2,))
+    for event in state.missed_events(key):
+        state.dashboard_event(event)
+    assert test.failures == {}
+    assert state.missed_events(key) == []
+
+
+def test_ignores_events_for_what_it_already_has(dash):
+    dash.load()
+    report = dataclasses.replace(REPORT, nodeid=dash.nodeid, database_key=dash.key_str)
+    observation = dataclasses.replace(OBSERVATION, property=dash.nodeid)
+    for key, value in [
+        (DatabaseEventKey.REPORT, report),
+        (DatabaseEventKey.ROLLING_OBSERVATION, observation),
+        (DatabaseEventKey.CORPUS_OBSERVATION, observation),
+    ]:
+        event = save(key, value, database_key=dash.key)
+        assert state.dashboard_event(event) is not None
+        assert state.dashboard_event(event) is None
+    # another report from the same moment is not the same report
+    later = dataclasses.replace(report, timestamp=report.timestamp + 1)
+    event = save(DatabaseEventKey.REPORT, later, database_key=dash.key)
+    assert state.dashboard_event(event) is not None
+
+
+def test_dashboard_finds_what_was_saved_while_loading(dash, monkeypatch):
+    recorder = Recorder()
+    websockets.add(websocket.OverviewWebsocket(recorder))
+    report = dataclasses.replace(REPORT, nodeid=dash.nodeid, database_key=dash.key_str)
+    load_initial_state = state.load_initial_state
+
+    def load_then_save(fuzz_target):
+        load_initial_state(fuzz_target)
+        dash.db.reports.save(dash.key, report)
+
+    monkeypatch.setattr(state, "load_initial_state", load_then_save)
+    serve(
+        dash,
+        client=lambda port: wait_for(
+            lambda: DashboardEventType.ADD_REPORTS in recorder.types, interval=0.01
+        ),
+    )
+    assert len(state.TESTS[dash.nodeid].linear_reports) == 1

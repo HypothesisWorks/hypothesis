@@ -52,13 +52,14 @@ class InProcessDashboard:
         assert state.COLLECTION_RESULT is not None
         assert state.db is not None
 
-        for fuzz_target in state.COLLECTION_RESULT.fuzz_targets:
-            state.load_initial_state(fuzz_target)
-            state.LOADING_STATE[fuzz_target.database_key] = True
-        # the database may call its listeners from another thread
+        # The database may call its listeners from another thread. We handle events
+        # after loading everything, and ignore those for what we loaded.
         state.db._db.add_listener(
             lambda event: loop.call_soon_threadsafe(self._on_event, event)
         )
+        for fuzz_target in state.COLLECTION_RESULT.fuzz_targets:
+            state.load_initial_state(fuzz_target)
+            state.LOADING_STATE[fuzz_target.database_key] = True
 
     def _on_event(self, listener_event: ListenerEventT) -> None:
         event = state.handle_listener_event(listener_event)
