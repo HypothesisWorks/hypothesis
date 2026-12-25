@@ -26,3 +26,6 @@ It also fixes several bugs in HypoFuzz:
 Hypothesis' explanations of failures, and the coverage reported by
 :ref:`observability <observability>`, also no longer include code which was only run
 by the garbage collector.
+
+On PyPy for Python 3.12, time spent in garbage collection no longer counts towards
+the :obj:`~hypothesis.settings.deadline`.

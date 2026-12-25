@@ -495,7 +495,20 @@ def gc_cumulative_time() -> float:
     # runs, by the thread which initiated the gc.
 
     if not _gc_initialized:
-        if hasattr(gc, "callbacks"):
+        if hasattr(gc, "hooks"):  # pragma: no cover
+            # PyPy, which might also have gc.callbacks but never calls them
+            def hook(stats: Any) -> None:
+                global _gc_cumulative_time
+                try:
+                    _gc_cumulative_time += stats.duration
+                except RecursionError:
+                    pass
+
+            if gc.hooks.on_gc_minor is None:
+                gc.hooks.on_gc_minor = hook
+            if gc.hooks.on_gc_collect_step is None:
+                gc.hooks.on_gc_collect_step = hook
+        elif hasattr(gc, "callbacks"):  # pragma: no branch
             # CPython
             def gc_callback(
                 phase: Literal["start", "stop"], info: dict[str, int]
@@ -523,19 +536,6 @@ def gc_cumulative_time() -> float:
             # keep junkdrawer's globals (including pytest's AssertionRewritingHook
             # __loader__ and its reference to Config/Session) alive past shutdown.
             atexit.register(remove_gc_callback, gc_callback)
-        elif hasattr(gc, "hooks"):  # pragma: no cover  # pypy only
-            # PyPy
-            def hook(stats: Any) -> None:
-                global _gc_cumulative_time
-                try:
-                    _gc_cumulative_time += stats.duration
-                except RecursionError:
-                    pass
-
-            if gc.hooks.on_gc_minor is None:
-                gc.hooks.on_gc_minor = hook
-            if gc.hooks.on_gc_collect_step is None:
-                gc.hooks.on_gc_collect_step = hook
 
         _gc_initialized = True
 
