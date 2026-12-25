@@ -737,3 +737,56 @@ def test_pools_evidence_in_the_order_it_was_saved(db):
     assert pooled(peer_saved_at=now - 100).behaviors > (
         pooled(peer_saved_at=now + 100).behaviors
     )
+
+
+def test_does_not_mark_as_fixed_what_another_worker_is_shrinking(
+    db, broken, monkeypatch
+):
+    finder = new_target(sometimes_broken, db)
+    shrink = finder._execute_once
+    started = []
+
+    def start_late(data):
+        # this failure is flaky, and another worker starts while we're shrinking
+        if not started and finder.provider.phase is Phase.SHRINK:
+            broken(False)
+            monkeypatch.setattr(hypofuzz, "process_uuid", lambda: "late")
+            late = new_target(sometimes_broken, db)
+            late.refresh()
+            late.run_one()
+            started.append(failures(db, late))
+            monkeypatch.undo()
+        shrink(data)
+
+    monkeypatch.setattr(finder, "_execute_once", start_late)
+    run_until_failure(finder)
+    assert [found.keys() for found in started] == [{FailureState.UNSHRUNK}]
+    assert failures(db, finder) == {FailureState.SHRUNK: [(1000,)]}
+
+    # but once nobody is, we do
+    broken(False)
+    target = new_target(sometimes_broken, db)
+    unshrunk = db.failures(state=FailureState.UNSHRUNK)
+    unshrunk.save(target.database_key, (5000,), shrunk_observation(db, target))
+    for _ in range(3):
+        target.run_one()
+    assert failures(db, target).keys() == {FailureState.FIXED}
+
+
+def shrunk_observation(db, target):
+    entry = db.failure_observations(state=FailureState.SHRUNK)
+    return entry.fetch(target.database_key, (1000,))
+
+
+def test_ignores_commitments_from_long_ago():
+    peers = PeerProgress()
+    peers.update(progress(timestamp=time.time() - 1000, committed_seconds=100))
+    assert peers.count_active == 0
+    # though its clock might be a little different to ours
+    for sequence, offset in enumerate([-30, 30, 10_000], start=1):
+        peers.update(
+            progress(
+                sequence=sequence, timestamp=time.time() + offset, committed_seconds=5
+            )
+        )
+        assert peers.count_active == 1

@@ -13,7 +13,7 @@ import math
 import time
 from base64 import b64encode
 from collections import Counter, deque
-from collections.abc import Generator, Set
+from collections.abc import Callable, Generator, Set
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import IntEnum
@@ -243,6 +243,8 @@ class HypofuzzProvider(PrimitiveProvider):
         # whether the last test case reproduced a failure which has already been
         # shrunk, so there's nothing more for us to do about it.
         self.reproduced_shrunk_failure = False
+        # whether any other worker is running this test, which might be to shrink it
+        self.is_shared: Callable[[], bool] = lambda: False
 
         self._last_timed_report: Report | None = None
         self._last_saved_report_at = -math.inf
@@ -625,6 +627,10 @@ class HypofuzzProvider(PrimitiveProvider):
             # This might only fail in the environment where it was found, so leave
             # it for a worker which is running there - unless it's been so long
             # that there might not be any.
+            return
+        if state is FailureState.UNSHRUNK and self.is_shared():
+            # Whoever found this might still be shrinking it, in which case it's only
+            # flaky.
             return
 
         assert self.db is not None

@@ -114,6 +114,8 @@ MIN_COMMITMENT = 0.25
 # How often in seconds to look in the database for anything about a test which
 # we weren't told about, since database events can be lost.
 REFRESH_INTERVAL = 60.0
+# How far apart in seconds the clocks of different workers might be
+MAX_CLOCK_SKEW = 60.0
 # How long in seconds we keep the progress of workers which have stopped
 PROGRESS_EXPIRY = 24 * 60 * 60
 
@@ -172,8 +174,12 @@ class PeerProgress:
         ):
             return
         self.by_worker[uuid] = progress
-        if progress.committed_seconds:
-            self._busy_until[uuid] = perf_counter() + progress.committed_seconds
+        # It might be long since a worker which was killed saved this.
+        remaining = progress.timestamp + progress.committed_seconds - wall_time()
+        if progress.committed_seconds and remaining > -MAX_CLOCK_SKEW:
+            self._busy_until[uuid] = perf_counter() + min(
+                progress.committed_seconds, remaining + MAX_CLOCK_SKEW
+            )
         else:
             self._busy_until.pop(uuid, None)
         self._version += 1
@@ -271,6 +277,7 @@ class FuzzTarget:
         self.rate = BehaviorRate()
         # ...and what others have, for the version of the code we're testing.
         self.peers = PeerProgress()
+        self.provider.is_shared = lambda: self.peers.count_active > 0
         self.code_version = ""
         self._saved_progress: WorkerProgress | None = None
 
@@ -503,6 +510,7 @@ class FuzzTarget:
         # _start_phase here is a horrible horrible hack, reporting and phase
         # logic needs to be extracted / unified somehow
         self.provider._start_phase(Phase.SHRINK)
+        self.save_progress(committed_seconds=SHRINK_TIMEOUT)
         # The runner creates its own data without our provider, so these
         # executions are not observed. Nor do we give it our database: we write
         # failures there ourselves.
@@ -569,6 +577,7 @@ class FuzzTarget:
                     self.database_key, found.choices
                 )
         self.save_report()
+        self.save_progress()
 
     def _execute_once(self, data: ConjectureData) -> None:
         # Who observes this test case is up to data.observability. Data from

@@ -13,3 +13,4 @@ This release also fixes several bugs in HypoFuzz:
 - Except on Python 3.14 and later, or on macOS or Windows, workers might have skipped
   every test if ``conftest.py`` chose a database such as
   |RedisExampleDatabase|.
+- A flaky failure could be marked as fixed while another worker was still shrinking it.
