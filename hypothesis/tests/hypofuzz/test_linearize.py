@@ -10,6 +10,7 @@
 
 import dataclasses
 from collections import defaultdict
+from itertools import accumulate, groupby, pairwise
 
 import pytest
 
@@ -19,30 +20,12 @@ from hypothesis.extra.hypofuzz.database import (
     Phase,
     Report,
     StatusCounts,
-    WorkerIdentity,
 )
 from hypothesis.internal.conjecture.data import Status
 
+from tests.common.debug import find_any
 
-def workers(*, uuid):
-    return st.builds(
-        WorkerIdentity,
-        uuid=st.just(uuid),
-        operating_system=st.sampled_from(["darwin", "emscripten", "linux", "win"]),
-        python_version=st.just("3.12.10"),
-        hypothesis_version=st.just("6.101.2"),
-        pid=st.integers(min_value=0),
-        hostname=st.text(st.characters(codec="ascii")),
-        pod_name=st.just(None),
-        pod_namespace=st.just(None),
-        node_name=st.just(None),
-        pod_ip=st.just(None),
-        container_id=st.just(None),
-        git_hash=st.just(None),
-    )
-
-
-_shared_tests = [(b"database_key_" + str(i).encode(), f"nodeid_{i}") for i in range(10)]
+_shared_tests = [(f"database_key_{i}", f"nodeid_{i}") for i in range(10)]
 
 
 def report_inline(
@@ -73,80 +56,104 @@ def report_inline(
 
 
 @st.composite
+def worker_reports(draw, *, database_key, nodeid, worker_uuid) -> list[Report]:
+    """The reports saved by a single worker, in order.
+
+    elapsed_time, status_counts, behaviors, and fingerprints never decrease.
+    timestamp usually tracks elapsed_time, but can jump in either direction if the
+    system clock is adjusted, and is relative to an arbitrary (maybe negative) start.
+    """
+    elapsed_time = 0.0
+    clock_offset = 0.0
+    status_counts = StatusCounts()
+    behaviors = fingerprints = since_new_behavior = 0
+    can_fail = draw(st.booleans())
+
+    reports = []
+    for ran_test_cases in draw(st.lists(st.booleans())):
+        # We also save a report when switching phases, which might be without having
+        # run anything since the last report. That is the only way for two reports
+        # to have the same elapsed_time, and only their timestamp and phase differ.
+        if ran_test_cases:
+            elapsed_time += draw(st.floats(0.001, 10_000))
+            new_counts = StatusCounts(
+                {status: draw(st.integers(0, 1000)) for status in Status}
+            )
+            if not can_fail:
+                new_counts[Status.INTERESTING] = 0
+            if not any(new_counts.values()):
+                new_counts[Status.VALID] = 1
+            status_counts += new_counts
+
+            # a new behavior is always part of a new fingerprint
+            new_behaviors = draw(st.integers(0, 10))
+            behaviors += new_behaviors
+            fingerprints += draw(st.integers(min(new_behaviors, 1), 10))
+            if new_behaviors:
+                since_new_behavior = 0
+            else:
+                since_new_behavior += draw(st.integers(0, sum(new_counts.values())))
+
+        if draw(st.integers(0, 9)) == 9:
+            clock_offset += draw(st.floats(-10_000, 10_000))
+
+        reports.append(
+            Report(
+                database_key=database_key,
+                nodeid=nodeid,
+                elapsed_time=elapsed_time,
+                timestamp=elapsed_time + clock_offset,
+                worker_uuid=worker_uuid,
+                status_counts=status_counts,
+                behaviors=behaviors,
+                fingerprints=fingerprints,
+                since_new_behavior=(
+                    None
+                    if status_counts[Status.INTERESTING]
+                    or not any(status_counts.values())
+                    else since_new_behavior
+                ),
+                phase=draw(st.sampled_from(Phase)),
+            )
+        )
+    return reports
+
+
+@st.composite
 def reports(
-    draw, *, count_workers: int | None = None, overlap: bool = False
+    draw, *, count_workers: int | None = None, overlap: bool = True
 ) -> list[Report]:
-    # all of this min_size=len(uuids) etc is going to lead to terrible shrinking.
-    # But the alternative of while draw(st.booleans()) will generate too-small
-    # collections. Use `more` from hypothesis internals?
+    """Reports for a single test, grouped by worker and in order for each worker.
+
+    If ``overlap=False``, each worker starts after the previous worker has finished.
+    """
     database_key, nodeid = draw(st.sampled_from(_shared_tests))
     uuids = draw(
         st.lists(
-            st.uuids(version=4), min_size=count_workers or 0, max_size=count_workers
-        )
-    )
-    # determine where each interval will start and end
-    # TODO right now none of the generated intervals overlap, implement that for
-    # overlap=True
-    assert not overlap
-    intervals = draw(
-        st.lists(
-            st.tuples(st.floats(min_value=0), st.floats(min_value=0)).map(sorted),
-            min_size=len(uuids),
-            max_size=len(uuids),
+            st.uuids(version=4).map(str),
+            min_size=count_workers or 0,
+            max_size=5 if count_workers is None else count_workers,
+            unique=True,
         )
     )
     reports = []
-    for uuid, (start_time, end_time) in zip(uuids, intervals, strict=True):
-        # reports from the same worker always have monotonically increasing
-        # coverage, ninputs, and elapsed_time. timestamp is usually sorted as well,
-        # but need not be (and we do not rely on it being sorted).
-        ninputs = draw(st.lists(st.integers(min_value=0)).map(sorted))
-        timestamps = draw(
-            st.lists(
-                st.floats(start_time, end_time),
-                min_size=len(ninputs),
-                max_size=len(ninputs),
-            )
+    earliest_start = 0.0
+    for uuid in uuids:
+        worker = draw(
+            worker_reports(database_key=database_key, nodeid=nodeid, worker_uuid=uuid)
         )
-        elapsed_times = draw(
-            st.lists(
-                # limit to reasonably-sized floats, we don't care about fp
-                # precision loss
-                st.floats(0, 1_000_000),
-                min_size=len(ninputs),
-                max_size=len(ninputs),
-                # strictly increasing: reports from the same worker always advance
-                # elapsed_time by a nonzero amount. Ties in the strategy would
-                # generate unrealistic reports with equal elapsed_time but
-                # different status_counts, which the linearization logic (and
-                # reality) is not designed to handle.
-                unique=True,
-            ).map(sorted)
-        )
-        for ninput, timestamp, elapsed_time in zip(
-            ninputs, timestamps, elapsed_times, strict=True
-        ):
-            status_counts = StatusCounts()
-            # TODO distribute ninput over all the statuses
-            status_counts[Status.VALID] = ninput
-            report = draw(
-                st.builds(
-                    Report,
-                    database_key=st.just(database_key),
-                    nodeid=st.just(nodeid),
-                    elapsed_time=st.just(elapsed_time),
-                    timestamp=st.just(timestamp),
-                    worker_uuid=st.just(uuid),
-                    status_counts=st.just(status_counts),
-                    behaviors=st.integers(min_value=0),
-                    fingerprints=st.integers(min_value=0),
-                    since_new_behavior=st.integers(min_value=0),
-                    phase=...,
-                )
-            )
-            reports.append(report)
-
+        if not worker:
+            continue
+        start = earliest_start + draw(st.floats(1, 10_000))
+        offset = start - min(r.timestamp for r in worker)
+        worker = [
+            dataclasses.replace(r, timestamp=r.timestamp + offset) for r in worker
+        ]
+        reports += worker
+        if not overlap:
+            # an upper bound on timestamp_monotonic, which exceeds every timestamp
+            # if the clock went backwards.
+            earliest_start = max(r.timestamp for r in worker) + worker[-1].elapsed_time
     return reports
 
 
@@ -189,24 +196,74 @@ def _test_for_reports(reports, *, database_key: bytes = b"", nodeid: str = "") -
     return test
 
 
-@pytest.mark.skip(reason="reports() needs more work to behave closer to reality")
+@given(reports())
+def test_reports_strategy_is_monotonic_within_each_worker(reports):
+    for _, worker in groupby(reports, key=lambda r: r.worker_uuid):
+        for r1, r2 in pairwise(worker):
+            assert r1.elapsed_time <= r2.elapsed_time
+            assert r1.status_counts <= r2.status_counts
+            assert r1.behaviors <= r2.behaviors
+            assert r1.fingerprints <= r2.fingerprints
+            assert (r1.elapsed_time == r2.elapsed_time) == (
+                r1.status_counts == r2.status_counts
+            )
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        pytest.param(
+            lambda reports: any(
+                r1.worker_uuid == r2.worker_uuid and r1.timestamp > r2.timestamp
+                for r1, r2 in pairwise(reports)
+            ),
+            id="clock-goes-backwards",
+        ),
+        pytest.param(
+            lambda reports: any(
+                r1.worker_uuid == r2.worker_uuid and r1.elapsed_time == r2.elapsed_time
+                for r1, r2 in pairwise(reports)
+            ),
+            id="tied-elapsed-time",
+        ),
+        pytest.param(
+            lambda reports: len(
+                list(
+                    groupby(
+                        sorted(reports, key=lambda r: r.timestamp),
+                        key=lambda r: r.worker_uuid,
+                    )
+                )
+            )
+            > len({r.worker_uuid for r in reports}),
+            id="overlapping-workers",
+        ),
+    ],
+)
+def test_reports_strategy_can_generate(condition):
+    find_any(reports(), condition)
+
+
 @given(reports(count_workers=1))
 def test_single_worker(reports):
-    assert len({r.worker_uuid for r in reports}) <= 1
-    # linearizing reports from a single worker just puts them in a sorted order,
-    # ignoring any Phase.REPLAY reports.
-    actual = _test_for_reports(reports).linear_reports
-    expected = sorted(
-        (r for r in reports if r.phase is not Phase.REPLAY),
-        key=lambda r: r.elapsed_time,
+    # linearizing reports from a single worker leaves them in order. This includes
+    # any Phase.REPLAY reports, because a lone worker never loses coverage.
+    test = _test_for_reports(reports)
+    assert_reports_almost_equal(test.linear_reports, reports)
+    assert test.linear_status_counts() == [r.status_counts for r in reports]
+    assert test.linear_elapsed_time() == pytest.approx(
+        [r.elapsed_time for r in reports]
     )
-    assert_reports_almost_equal(actual, expected)
 
 
 @given(reports(overlap=False))
 def test_non_overlapping_reports(reports):
-    test = _test_for_reports(reports)
-    test._check_invariants()
+    # each worker's reports stay together, in the order that the workers ran
+    linear = [
+        r for r in _test_for_reports(reports).linear_reports if r.phase != Phase.REPLAY
+    ]
+    expected = [r for r in reports if r.phase != Phase.REPLAY]
+    assert_reports_almost_equal(linear, expected)
 
 
 @given(st.data())
@@ -237,19 +294,21 @@ def test_linearize_decomposes_with_addition(data):
     assert_reports_almost_equal(test1.linear_reports, test2.linear_reports)
 
 
-@given(reports())
+@given(reports().filter(bool).flatmap(st.permutations))
 @settings(suppress_health_check=[HealthCheck.too_slow])
 def test_out_of_order_report_invalidates_cache(reports):
-    assume(len(reports) > 1)
     test = _test_for_reports(
         [], database_key=reports[0].database_key, nodeid=reports[0].nodeid
     )
-    # this is a pretty bad PBT, but asserting the actual property requires
-    # reimplementing the linearization logic for the multi-worker case.
     for report in reports:
         test.add_report(report)
-        assert len(test.linear_status_counts()) == len(test.linear_reports)
-        assert len(test.linear_elapsed_time()) == len(test.linear_reports)
+        # the cached values are the same as if we computed them from scratch
+        assert test.linear_status_counts() == list(
+            accumulate(r.status_counts_diff for r in test.linear_reports)
+        )
+        assert test.linear_elapsed_time() == list(
+            accumulate(r.elapsed_time_diff for r in test.linear_reports)
+        )
 
     test._check_invariants()
 
@@ -512,9 +571,16 @@ def test_add_report_is_permutation_invariant(data):
     # the linearization should produce the same result. Excluding REPLAY is
     # deliberate - its inclusion in linear_reports depends on the running
     # max behaviors/fingerprints and so is intentionally order-dependent.
-    reports_ = data.draw(reports())
-    assume(len(reports_) > 1)
-    reports_ = [r for r in reports_ if r.phase is not Phase.REPLAY]
+    #
+    # We also keep only one of any reports which are tied on elapsed_time for the
+    # same worker, because add_report leaves those in the order they arrived.
+    reports_ = list(
+        {
+            (r.worker_uuid, r.elapsed_time): r
+            for r in data.draw(reports())
+            if r.phase is not Phase.REPLAY
+        }.values()
+    )
     assume(len(reports_) > 1)
 
     permutation = data.draw(st.permutations(reports_))
