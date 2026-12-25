@@ -16,7 +16,7 @@ import time
 import warnings
 from collections.abc import Iterable
 from contextlib import AbstractContextManager, contextmanager
-from functools import cached_property
+from functools import cached_property, lru_cache
 from random import Random
 from sys import float_info
 from typing import (
@@ -32,7 +32,7 @@ from typing import (
 
 from sortedcontainers import SortedSet
 
-from hypothesis.errors import HypothesisWarning
+from hypothesis.errors import HypothesisWarning, StopTest, UnsatisfiedAssumption
 from hypothesis.internal.cache import LRUCache
 from hypothesis.internal.compat import WINDOWS, int_from_bytes
 from hypothesis.internal.conjecture.choice import (
@@ -78,6 +78,7 @@ from hypothesis.lowlevel import many
 if TYPE_CHECKING:
     from hypothesis.internal.conjecture.data import ConjectureData
     from hypothesis.internal.constants_ast import ConstantT
+    from hypothesis.strategies import SearchStrategy
 
 T = TypeVar("T")
 LifetimeT: TypeAlias = Literal["test_case", "test_function"]
@@ -142,6 +143,8 @@ AVAILABLE_PROVIDERS: dict[str, str | type["PrimitiveProvider"]] = {
 CacheKeyT: TypeAlias = tuple[ChoiceTypeT, tuple[Any, ...]]
 CacheValueT: TypeAlias = tuple[tuple["ConstantT", ...], tuple["ConstantT", ...]]
 CONSTANTS_CACHE: LRUCache[CacheKeyT, CacheValueT] = LRUCache(1024)
+# Limit on the size of the matches we generate for regex patterns in local code.
+PATTERN_MAX_CHOICES = 100
 
 
 _constants_integers = (
@@ -316,6 +319,8 @@ _local_constants = Constants(
     floats=SortedSet(key=float_to_int),
     bytes=SortedSet(),
     strings=SortedSet(),
+    # str and bytes aren't comparable
+    patterns=SortedSet(key=repr),
 )
 # Modules that we've already seen and processed for local constants. These are
 # are all modules, not necessarily local ones. This lets us quickly see which
@@ -393,6 +398,23 @@ def _get_local_constants() -> Constants:
         CONSTANTS_CACHE.cache.clear()
 
     return _local_constants
+
+
+@lru_cache(1024)
+def _pattern_strategy(
+    pattern: str | bytes, intervals: IntervalSet | None
+) -> Optional["SearchStrategy[str | bytes]"]:
+    # avoid circular imports
+    from hypothesis.strategies._internal.regex import regex_strategy
+    from hypothesis.strategies._internal.strings import OneCharStringStrategy
+
+    alphabet = None if intervals is None else OneCharStringStrategy(intervals)
+    try:
+        return regex_strategy(pattern, fullmatch=True, alphabet=alphabet)  # type: ignore
+    except Exception:
+        # The pattern may be impossible to match with this alphabet, or not be
+        # a valid regex despite being parseable.
+        return None
 
 
 @contextmanager
@@ -850,6 +872,16 @@ class HypothesisProvider(PrimitiveProvider):
         constants_lists = ([global_constants] if global_constants else []) + (
             [local_constants] if local_constants else []
         )
+        # Generating a match draws single characters or bytes, so as well as being
+        # unhelpful, allowing a max_size of one here would recurse.
+        patterns: tuple[str | bytes, ...] = ()
+        if choice_type in ("string", "bytes") and constraints["max_size"] > 1:  # type: ignore
+            pattern_type = str if choice_type == "string" else bytes
+            patterns = tuple(
+                p for p in self._local_constants.patterns if isinstance(p, pattern_type)
+            )
+        if patterns:
+            constants_lists.append(patterns)
         if not constants_lists:
             return None
 
@@ -859,7 +891,29 @@ class HypothesisProvider(PrimitiveProvider):
         # Note that this approach has a different probability distribution than
         # attempting a random.random for both global_constants and local_constants.
         constants = self._random.choice(constants_lists)
+        if constants is patterns:
+            return self._draw_pattern_match(self._random.choice(patterns), constraints)
         return self._random.choice(constants)
+
+    def _draw_pattern_match(
+        self, pattern: str | bytes, constraints: ChoiceConstraintsT
+    ) -> str | bytes | None:
+        # avoid circular imports
+        from hypothesis.control import BuildContext
+        from hypothesis.internal.conjecture.data import ConjectureData
+
+        strategy = _pattern_strategy(pattern, constraints.get("intervals"))
+        if strategy is None:
+            return None
+        # Use separate data, so that the match is a single choice in our own; and a
+        # separate context because we may not be in one, e.g. for a novel prefix.
+        data = ConjectureData(random=self._random, suffix_limit=PATTERN_MAX_CHOICES)
+        try:
+            with BuildContext(data, wrapped_test=self._draw_pattern_match):
+                match = data.draw(strategy)
+        except (StopTest, UnsatisfiedAssumption):
+            return None
+        return match if choice_permitted(match, constraints) else None
 
     def draw_boolean(
         self,

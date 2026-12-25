@@ -50,6 +50,11 @@ constants_classes = st.builds(
     floats=st.sets(constant_floats),
     bytes=st.sets(constant_bytes),
     strings=st.sets(constant_strings),
+    patterns=st.sets(
+        st.sampled_from(
+            [r"\d+", r"['\"]\\", "\n|\u2028é", rb"\w*", b"[\x00-\xff]", "a" * 50 + "?"]
+        )
+    ),
 )
 
 
@@ -300,14 +305,65 @@ def test_ignores_ast_parse_error(tmp_path):
 @given(constants_classes)
 def test_constant_visitor_roundtrips_string(constants):
     # our files in storage_directory("constants") rely on this roundtrip
-    visitor = ConstantVisitor(limit=True)
-
-    s = _constants_file_str(constants)
-    visitor.visit(ast.parse(s))
+    roundtripped = _constants_from_source(_constants_file_str(constants), limit=True)
+    # short patterns are also collected as strings or bytes
+    for p in constants.patterns:
+        if len(p) <= 20:
+            constants.add(p)
 
     note(f"{constants=}")
-    note(f"{visitor.constants=}")
-    assert visitor.constants == constants
+    note(f"{roundtripped=}")
+    assert roundtripped == constants
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        (r"a = r'\d+'", {r"\d+"}),
+        (r"a = R'\d+'", {r"\d+"}),
+        (r"a = rb'\d+'", {rb"\d+"}),
+        (r"a = Br'\d+'", {rb"\d+"}),
+        (r'a = r"""\d+"""', {r"\d+"}),
+        (r"a = f(r'\d+', r'\w')", {r"\d+", r"\w"}),
+        # column offsets are in utf-8 bytes
+        (r"a = 'é😍', r'\d+'", {r"\d+"}),
+        ("a = [\r\n    r'x+',\r\n]", {"x+"}),
+        # the first of several concatenated literals determines the prefix
+        (r"a = r'\d' '+'", {r"\d+"}),
+        (r"a = '\\d' r'+'", set()),
+        # the following are ignored:
+        # * non-raw strings
+        ("a = 'x+'", set()),
+        ("a = b'x+'", set()),
+        ("a = u'x+'", set()),
+        # * patterns which can only match themselves
+        ("a = r'abc'", set()),
+        # * invalid patterns, or those which emit a warning
+        ("a = r'(x+'", set()),
+        ("a = r'[[a]'", set()),
+        # * long patterns
+        (f"a = r'{'x' * 100}+'", set()),
+        # * docstrings and f-strings
+        ("r'x+'", set()),
+        ("a = rf'x+{y}'", set()),
+    ],
+)
+def test_collects_patterns_from_raw_strings(source, expected):
+    assert _constants_from_source(source, limit=True).patterns == expected
+    assert _constants_from_source(source.encode(), limit=True).patterns == expected
+
+
+def test_collects_patterns_with_declared_encoding():
+    source = "# coding: latin-1\na = 'é', r'é+'".encode("latin-1")
+    assert _constants_from_source(source, limit=True).patterns == {"é+"}
+
+
+def test_patterns_count_towards_limit():
+    # too long to be collected as strings
+    patterns = [f"r'{i:030}+'" for i in range(ConstantVisitor.CONSTANTS_LIMIT + 1)]
+    source = f"a = [{', '.join(patterns)}]"
+    assert _constants_from_source(source, limit=True) == Constants()
+    assert len(_constants_from_source(source, limit=False).patterns) == len(patterns)
 
 
 def test_too_many_constants():
@@ -368,7 +424,7 @@ def test_cache_file_is_written_via_a_temporary_file(tmp_path, monkeypatch):
     try:
         assert constants_from_module(module) == Constants(integers={constant})
         source_hash = hashlib.sha1(p.read_bytes()).hexdigest()[:16]
-        cache_p = storage_directory("constants").path / source_hash
+        cache_p = storage_directory("constants").path / f"{source_hash}_v2"
         cached = _constants_from_source(cache_p.read_bytes(), limit=True)
     finally:
         set_hypothesis_home_dir(previous_home_dir)

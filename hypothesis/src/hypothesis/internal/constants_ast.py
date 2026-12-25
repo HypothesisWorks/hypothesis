@@ -13,10 +13,15 @@ import hashlib
 import inspect
 import math
 import os
+import re
+import re._constants as sre
+import re._parser as sre_parse
 import tempfile
+import warnings
 from ast import Constant, Expr, NodeVisitor, UnaryOp, USub
-from collections.abc import Iterator, MutableSet
+from collections.abc import Iterator, MutableSet, Sequence
 from functools import lru_cache
+from importlib.util import decode_source
 from itertools import chain
 from pathlib import Path
 from types import ModuleType
@@ -32,6 +37,8 @@ ConstantT: TypeAlias = int | float | bytes | str
 # unfortunate collision with builtin. I don't want to name the init arg bytes_.
 bytesT = bytes
 
+RAW_PREFIX = re.compile(rb"(r|br|rb)['\"]", flags=re.IGNORECASE)
+
 
 class Constants:
     def __init__(
@@ -41,11 +48,18 @@ class Constants:
         floats: MutableSet[float] | None = None,
         bytes: MutableSet[bytes] | None = None,
         strings: MutableSet[str] | None = None,
+        patterns: MutableSet[str | bytesT] | None = None,
     ):
         self.integers: MutableSet[int] = set() if integers is None else integers
         self.floats: MutableSet[float] = set() if floats is None else floats
         self.bytes: MutableSet[bytesT] = set() if bytes is None else bytes
         self.strings: MutableSet[str] = set() if strings is None else strings
+        # Regex patterns, from raw string literals. Unlike the other sets, these
+        # are not themselves values to generate - we generate matches for them -
+        # so they aren't included when iterating over the constants.
+        self.patterns: MutableSet[str | bytesT] = (
+            set() if patterns is None else patterns
+        )
 
     def set_for_type(
         self, constant_type: type[ConstantT] | ChoiceTypeT
@@ -72,6 +86,7 @@ class Constants:
             floats=self.floats | other.floats,  # type: ignore
             bytes=self.bytes | other.bytes,  # type: ignore
             strings=self.strings | other.strings,  # type: ignore
+            patterns=self.patterns | other.patterns,  # type: ignore
         )
 
     def __iter__(self) -> Iterator[ConstantT]:
@@ -83,7 +98,7 @@ class Constants:
         )
 
     def __repr__(self) -> str:
-        return f"Constants({self.integers=}, {self.floats=}, {self.bytes=}, {self.strings=})"
+        return f"Constants({self.integers=}, {self.floats=}, {self.bytes=}, {self.strings=}, {self.patterns=})"
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Constants):
@@ -93,6 +108,7 @@ class Constants:
             and self.floats == other.floats
             and self.bytes == other.bytes
             and self.strings == other.strings
+            and self.patterns == other.patterns
         )
 
 
@@ -102,16 +118,49 @@ class TooManyConstants(Exception):
     pass
 
 
+def _is_interesting_pattern(value: str | bytes) -> bool:
+    # long patterns are slow to generate from, and unlikely to match anything
+    # which would fit in the strings we're asked for.
+    if len(value) > 100:
+        return False
+    try:
+        with warnings.catch_warnings():
+            # e.g. "FutureWarning: Possible nested set". We'd emit this again when
+            # generating from the pattern, so it's simplest to skip these.
+            warnings.simplefilter("error")
+            parsed = sre_parse.parse(value)
+    except Exception:
+        return False
+    # A pattern of only literals has only one match, and we already collect short
+    # strings as constants.
+    return any(op is not sre.LITERAL for op, _ in parsed)
+
+
 class ConstantVisitor(NodeVisitor):
     CONSTANTS_LIMIT: int = 1024
 
-    def __init__(self, *, limit: bool):
+    def __init__(self, *, limit: bool, source_lines: Sequence[bytes] = ()):
         super().__init__()
         self.constants = Constants()
         self.limit = limit
+        # utf-8 encoded, to match the offsets of ast nodes. If not provided, we
+        # don't collect patterns.
+        self.source_lines = source_lines
+
+    def _is_raw_literal(self, node: Constant) -> bool:
+        # The ast doesn't record string prefixes, so look at the source. For
+        # implicitly concatenated literals, we only check the first.
+        if not self.source_lines:
+            return False
+        line = self.source_lines[node.lineno - 1]
+        return RAW_PREFIX.match(line, node.col_offset) is not None
 
     def _add_constant(self, value: object) -> None:
-        if self.limit and len(self.constants) >= self.CONSTANTS_LIMIT:
+        if (
+            self.limit
+            and len(self.constants) + len(self.constants.patterns)
+            >= self.CONSTANTS_LIMIT
+        ):
             raise TooManyConstants
 
         if isinstance(value, str) and (
@@ -177,12 +226,19 @@ class ConstantVisitor(NodeVisitor):
 
     def visit_Constant(self, node):
         self._add_constant(node.value)
+        if (
+            isinstance(node.value, (str, bytes))
+            and self._is_raw_literal(node)
+            and _is_interesting_pattern(node.value)
+        ):
+            self.constants.patterns.add(node.value)
         self.generic_visit(node)
 
 
 def _constants_from_source(source: str | bytes, *, limit: bool) -> Constants:
     tree = ast.parse(source)
-    visitor = ConstantVisitor(limit=limit)
+    text = source if isinstance(source, str) else decode_source(source)
+    visitor = ConstantVisitor(limit=limit, source_lines=text.encode().split(b"\n"))
 
     try:
         visitor.visit(tree)
@@ -195,7 +251,15 @@ def _constants_from_source(source: str | bytes, *, limit: bool) -> Constants:
 
 
 def _constants_file_str(constants: Constants) -> str:
-    return str(sorted(constants, key=lambda v: (str(type(v)), v)))
+    # We parse this file in the same way as any other source code, so patterns must
+    # be raw literals. Not every string can be written as a single raw literal, but
+    # we only look at the first of several implicitly concatenated literals.
+    items = [repr(v) for v in sorted(constants, key=lambda v: (str(type(v)), v))]
+    items += [
+        ("r'' " if isinstance(p, str) else "rb'' ") + repr(p)
+        for p in sorted(constants.patterns, key=repr)
+    ]
+    return f"[{', '.join(items)}]"
 
 
 @lru_cache(4096)
@@ -216,9 +280,11 @@ def constants_from_module(module: ModuleType, *, limit: bool = True) -> Constant
     source_hash = hashlib.sha1(source_bytes).hexdigest()[:16]
     # separate cache files for each limit param. see discussion in pull/4398
     cache_dir = storage_directory("constants")
-    cache_p = cache_dir.path / (source_hash + ("" if limit else "_nolimit"))
+    # The _v2 suffix avoids reading files written before we collected patterns.
+    cache_p = cache_dir.path / (source_hash + ("" if limit else "_nolimit") + "_v2")
     try:
-        return _constants_from_source(cache_p.read_bytes(), limit=limit)
+        # We checked the limit before writing this file.
+        return _constants_from_source(cache_p.read_bytes(), limit=False)
     except Exception:
         # if the cached location doesn't exist, or it does exist but there was
         # a problem reading it, fall back to standard computation of the constants
