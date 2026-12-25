@@ -8,6 +8,7 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import gc
 import os
 
 import pytest
@@ -30,3 +31,13 @@ def _consistently_increment_time():
     # Override the fixture of this name in tests/conftest.py: these tests wait
     # on real subprocesses, so they need real clocks.
     pass
+
+
+@pytest.fixture
+def no_gc():
+    """For tests of exactly which branches we saw, which would otherwise include
+    those in the finalizer of any garbage that is collected during a test case."""
+    gc.collect()
+    gc.disable()
+    yield
+    gc.enable()
