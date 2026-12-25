@@ -220,8 +220,8 @@ class HypofuzzProvider(PrimitiveProvider):
         # on_event runs in the database listener's thread, and SortedList isn't
         # thread-safe, so it hands choices over through here.
         self._inbox: deque[tuple[QueuePriority, ChoicesT]] = deque()
-        # we tracked the choice sequences that we initially loaded from the
-        # database for replay, because we don't want to save observations for
+        # we track the choice sequences that we loaded from the database for
+        # replay, whether initially or from other workers since then, because we don't want to save observations for
         # these, even if they add new coverage (which they probably will, since
         # they were saved as corpus/failures).
         self._loaded_for_replay: set[Choices] = set()
@@ -290,6 +290,8 @@ class HypofuzzProvider(PrimitiveProvider):
             current_pytest_item.value, "nodeid", None
         ) or get_pretty_function_description(wrapped_test)
 
+        # on_event ignores anything saved before we set this, so do that before we
+        # read from the database.
         self.corpus = Corpus(self.db, self.database_key)
 
         # restore our saved minimal covering corpus, as well as any failures to
@@ -345,14 +347,16 @@ class HypofuzzProvider(PrimitiveProvider):
         # this worker.
         if event.type == "save":
             if event.key is DatabaseEventKey.CORPUS:
+                if self.corpus is None:
+                    # we'll load the whole corpus if we start this test
+                    return
                 # the worker which saved this choice sequence might have been *us*,
                 # or we might simply already have this choice sequence in our
                 # corpus.
-                if (
-                    self.corpus is not None
-                    and Choices(event.value) in self.corpus.corpus
-                ):
+                choices = Choices(event.value)
+                if choices in self.corpus.corpus or choices in self._loaded_for_replay:
                     return
+                self._loaded_for_replay.add(choices)
                 self._inbox.append((QueuePriority.COVERING, event.value))
             # (should we also replay failures found by other workers? we may not
             # want to stop early, since we could still find a different failure.

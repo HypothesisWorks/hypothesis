@@ -17,16 +17,21 @@ import time
 
 import pytest
 
-from hypothesis import given, settings, strategies as st
+from hypothesis import event, given, settings, strategies as st
 from hypothesis._settings import local_settings
-from hypothesis.database import InMemoryExampleDatabase
+from hypothesis.database import InMemoryExampleDatabase, choices_to_bytes
 from hypothesis.extra.hypofuzz import provider
+from hypothesis.extra.hypofuzz.corpus import Choices
 from hypothesis.extra.hypofuzz.database import (
+    DatabaseEvent,
     FailureState,
     HypofuzzDatabase,
     HypofuzzEncoder,
 )
-from hypothesis.extra.hypofuzz.database.database import rolling_observations_key
+from hypothesis.extra.hypofuzz.database.database import (
+    corpus_key,
+    rolling_observations_key,
+)
 from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
 
 from tests.common.debug import minimal
@@ -94,18 +99,17 @@ def broken(monkeypatch):
     return lambda value: monkeypatch.setattr(Flag, "broken", value)
 
 
-def test_observations_are_timestamped(db, monkeypatch):
+def test_observations_are_timestamped(db, broken, monkeypatch):
     monkeypatch.setattr(provider.HypofuzzProvider, "ROLLING_OBSERVATION_INTERVAL", 0)
-
-    @given(st.integers())
-    def test(n):
-        assert n < 1000
-
+    broken(False)
     before = time.time()
     # as if by a fixture
     with monkeypatch.context() as patch:
         patch.setattr(time, "time", lambda: 0.0)
-        target = new_target(test, db)
+        target = new_target(sometimes_broken, db)
+        for _ in range(20):
+            target.run_one()
+        broken(True)
         run_until_failure(target)
     after = time.time()
 
@@ -153,3 +157,46 @@ def test_shared_rolling_observations_are_bounded(db):
     assert 300 <= most <= 300 + 4 * 100
     saved = [o.run_start for o in db.rolling_observations.fetch(b"key")]
     assert max(saved) == 499.3
+
+
+@given(st.integers())
+def rare_event(n):
+    event(str(n == 123456))
+
+
+@pytest.fixture
+def listening(db):
+    """A target which hears about each change to the database, as in a worker."""
+    target = new_target(rare_event, db)
+
+    def listener(listener_event):
+        if database_event := DatabaseEvent.from_event(listener_event):
+            target.provider.on_event(database_event)
+
+    db._db.add_listener(listener)
+    return target
+
+
+def test_keeps_the_observation_of_another_workers_input(db, listening):
+    listening.run_one()
+    key = listening.database_key
+    theirs = minimal(observations())
+    db.corpus.save(key, (123456,))
+    db.corpus_observations.save(key, (123456,), theirs)
+    for _ in range(5):
+        listening.run_one()
+    assert (123456,) in {c.choices for c in listening.provider.corpus.corpus}
+    assert list(db.corpus_observations.fetch_all(key, (123456,))) == [theirs]
+
+
+def test_ignores_other_workers_inputs_until_we_start(db, listening):
+    key = listening.database_key
+    db.corpus.save(key, (123456,))
+    assert not listening.provider._inbox
+    # because we load it from the database when we do
+    listening.run_one()
+    assert Choices((123456,)) in listening.provider._loaded_for_replay
+    # and we only replay each input from another worker once
+    for _ in range(2):
+        db._db._broadcast_change(("save", (key + corpus_key, choices_to_bytes((1,)))))
+    assert len(listening.provider._inbox) == 1
