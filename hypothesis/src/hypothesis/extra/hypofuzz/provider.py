@@ -16,7 +16,6 @@ from collections import Counter, deque
 from collections.abc import Generator, Set
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, timedelta
 from enum import IntEnum
 from random import Random
 from typing import Any, TypeVar, cast
@@ -41,7 +40,7 @@ from hypothesis.extra.hypofuzz.database import (
     test_keys_key,
 )
 from hypothesis.extra.hypofuzz.detection import in_hypofuzz_run
-from hypothesis.extra.hypofuzz.utils import lerp, perf_counter, process_uuid
+from hypothesis.extra.hypofuzz.utils import lerp, perf_counter, process_uuid, wall_time
 from hypothesis.internal.branches import TOOL_ID, Branch, Tracer
 from hypothesis.internal.conjecture.choice import (
     ChoiceConstraintsT,
@@ -86,6 +85,11 @@ def _should_save_timed_report(elapsed_time: float, last_saved_at: float) -> bool
     return elapsed_time > last_saved_at + increment
 
 
+# How long in seconds after finding a failure we keep trying it, once it no longer
+# reproduces.
+FIXED_FAILURE_EXPIRY = 8 * 24 * 60 * 60
+
+
 class QueuePriority(IntEnum):
     FAILURE_SHRUNK = 0
     FAILURE_UNSHRUNK = 1
@@ -107,7 +111,9 @@ class QueuePriority(IntEnum):
 class State:
     choices: ChoicesHolesT
     priority: QueuePriority | None
+    # for measuring how long this takes, and for when it happened
     start_time: float
+    timestamp: float
     save_rolling_observation: bool
     # whether to re-execute this observation for stability, or save it with
     # stability=None
@@ -389,7 +395,7 @@ class HypofuzzProvider(PrimitiveProvider):
             database_key=b64encode(self.database_key).decode(),
             nodeid=self.nodeid,
             elapsed_time=self.elapsed_time,
-            timestamp=time.time(),
+            timestamp=wall_time(),
             worker_uuid=process_uuid(),
             status_counts=StatusCounts(self.status_counts),
             behaviors=len(self.corpus.behavior_counts),
@@ -506,6 +512,7 @@ class HypofuzzProvider(PrimitiveProvider):
             fresh_provider=ConjectureData(random=self.random).provider,
             priority=priority,
             start_time=start,
+            timestamp=wall_time(),
             extra_queue_data=extra_queue_data,
             save_rolling_observation=save_rolling_observation,
             rolling_observation_stability=rolling_observation_stability,
@@ -572,8 +579,7 @@ class HypofuzzProvider(PrimitiveProvider):
 
         if (
             state is FailureState.FIXED
-            and date.fromtimestamp(observation.run_start) + timedelta(days=8)
-            < date.today()
+            and observation.run_start + FIXED_FAILURE_EXPIRY < wall_time()
         ):
             # failures are hard to find, and shrunk ones even more so. If a failure
             # does not reproduce, only delete it if it's been more than 8 days,
@@ -631,7 +637,7 @@ class HypofuzzProvider(PrimitiveProvider):
             # reuse per FuzzTarget. Overwrite with the current timestamp for use
             # in sorting observations. This is not perfectly reliable in a
             # distributed setting, but is good enough.
-            run_start=self._state.start_time,
+            run_start=self._state.timestamp,
             # "arguments" duplicates part of the call repr in "representation".
             # We don't use this for anything, and it can be substantial in size, so
             # drop it.

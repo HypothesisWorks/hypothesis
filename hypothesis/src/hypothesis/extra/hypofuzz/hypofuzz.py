@@ -69,7 +69,7 @@ from hypothesis.extra.hypofuzz.database import (
     convert_db_key,
 )
 from hypothesis.extra.hypofuzz.provider import HypofuzzProvider
-from hypothesis.extra.hypofuzz.utils import perf_counter, process_uuid
+from hypothesis.extra.hypofuzz.utils import perf_counter, process_uuid, wall_time
 from hypothesis.internal.branches import Tracer
 from hypothesis.internal.conjecture.data import (
     ConjectureData,
@@ -237,7 +237,7 @@ class FuzzTarget:
                 data_status=Status.INTERESTING,
             ),
             property=self.nodeid,
-            run_start=time.time(),
+            run_start=wall_time(),
             stability=None,
         )
         self.database.failures(state=FailureState.SHRUNK).save(
@@ -470,6 +470,7 @@ class FuzzTarget:
             # we are stopped part way or the dashboard reads in between.
             observation = observations[-1]
             assert isinstance(observation, TestCaseObservation)
+            observation = dataclasses.replace(observation, run_start=wall_time())
             self.database.failures(state=FailureState.SHRUNK).save(
                 self.database_key,
                 data.choices,

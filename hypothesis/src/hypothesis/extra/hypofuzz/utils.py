@@ -124,3 +124,8 @@ def perf_counter(*, _perf_counter: Callable[[], float] = time.perf_counter) -> f
     can't find the default value of an argument.
     """
     return _perf_counter()
+
+
+def wall_time(*, _time: Callable[[], float] = time.time) -> float:
+    """``time.time()``, even while a test or fixture has patched it."""
+    return _time()
