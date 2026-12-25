@@ -290,7 +290,7 @@ def _resume_after_gc(phase: str, info: dict[str, int]) -> None:
 
 
 def _add_gc_callbacks() -> None:
-    if hasattr(gc, "callbacks"):  # pragma: no branch  # not on PyPy
+    if not PYPY:  # pragma: no branch  # where gc.callbacks are never called
         # Outside any others, so that we don't trace those either. We're never
         # without the callback which resumes while we have the one which pauses.
         gc.callbacks.append(_resume_after_gc)
@@ -298,7 +298,7 @@ def _add_gc_callbacks() -> None:
 
 
 def _remove_gc_callbacks() -> None:
-    if hasattr(gc, "callbacks"):  # pragma: no branch  # not on PyPy
+    if not PYPY:  # pragma: no branch  # where gc.callbacks are never called
         remove_gc_callback(_pause_for_gc)
         remove_gc_callback(_resume_after_gc)
 

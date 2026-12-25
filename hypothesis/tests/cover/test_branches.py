@@ -196,7 +196,7 @@ def no_automatic_gc():
 
 
 needs_gc_callbacks = pytest.mark.skipif(
-    not hasattr(gc, "callbacks"), reason="PyPy doesn't tell us when GC runs"
+    PYPY, reason="has no gc.callbacks, or never calls them"
 )
 
 
