@@ -11,6 +11,8 @@
 import heapq
 import math
 import os
+import platform
+import sys
 import time
 from bisect import bisect_right
 from collections.abc import Callable, Sequence
@@ -34,6 +36,13 @@ def _uuid_for(pid: int) -> str:
 def process_uuid() -> str:
     # Not a constant, because forked workers would all inherit the same one.
     return _uuid_for(os.getpid())
+
+
+@cache
+def environment() -> str:
+    """What a failure might be specific to, and so where we have to look for it."""
+    version = ".".join(map(str, sys.version_info[:2]))
+    return f"{platform.python_implementation()} {version} on {platform.system()}"
 
 
 def convert_to_fuzzjson(value: Any) -> Any:

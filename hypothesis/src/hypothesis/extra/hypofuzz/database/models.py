@@ -18,7 +18,7 @@ from typing import (
     Union,
 )
 
-from hypothesis.extra.hypofuzz.utils import convert_to_fuzzjson
+from hypothesis.extra.hypofuzz.utils import convert_to_fuzzjson, environment
 from hypothesis.internal.conjecture.data import Status
 from hypothesis.internal.observability import (
     ObservationMetadata as HypothesisObservationMetadata,
@@ -92,6 +92,8 @@ class ObservationMetadata(FromJSON):
     data_status: "Status"
     # of a failure: the lines which were always and only run by failing test cases
     explanation: str | None = None
+    # where this ran, see utils.environment(). None if we didn't record it.
+    environment: str | None = None
 
     @classmethod
     def from_hypothesis(
@@ -107,6 +109,7 @@ class ObservationMetadata(FromJSON):
             imported_at=metadata.imported_at,
             data_status=metadata.data_status,
             explanation=explanation,
+            environment=environment(),
         )
 
 

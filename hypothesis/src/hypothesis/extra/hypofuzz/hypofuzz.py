@@ -69,7 +69,12 @@ from hypothesis.extra.hypofuzz.database import (
     convert_db_key,
 )
 from hypothesis.extra.hypofuzz.provider import HypofuzzProvider
-from hypothesis.extra.hypofuzz.utils import perf_counter, process_uuid, wall_time
+from hypothesis.extra.hypofuzz.utils import (
+    environment,
+    perf_counter,
+    process_uuid,
+    wall_time,
+)
 from hypothesis.internal.branches import Tracer
 from hypothesis.internal.conjecture.data import (
     ConjectureData,
@@ -235,6 +240,7 @@ class FuzzTarget:
                 os_getpid=os.getpid(),
                 imported_at=_imported_at,
                 data_status=Status.INTERESTING,
+                environment=environment(),
             ),
             property=self.nodeid,
             run_start=wall_time(),

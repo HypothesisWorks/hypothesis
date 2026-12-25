@@ -246,3 +246,30 @@ def test_shrinks_a_different_failure_of_the_same_input(db):
     reasons = {o.status_reason for o in saved.fetch_all(target.database_key, choices)}
     assert any("TypeError" in reason for reason in reasons)
     assert failures(db, target).keys() == {FailureState.SHRUNK}
+
+
+def test_failures_are_only_fixed_where_they_were_found(db, broken, monkeypatch):
+    target = new_target(sometimes_broken, db)
+    run_until_failure(target)
+    found = failures(db, target)
+    assert found == {FailureState.SHRUNK: [(1000,)]}
+
+    broken(False)
+    with monkeypatch.context() as patch:
+        patch.setattr(provider, "environment", lambda: "somewhere else")
+        new_target(sometimes_broken, db).run_one()
+        assert failures(db, target) == found
+
+    new_target(sometimes_broken, db).run_one()
+    assert failures(db, target) == {FailureState.FIXED: [(1000,)]}
+
+
+def test_old_failures_are_fixed_anywhere(db, broken, monkeypatch):
+    target = new_target(sometimes_broken, db)
+    run_until_failure(target)
+    broken(False)
+    later = time.time() + 9 * DAY
+    monkeypatch.setattr(provider, "wall_time", lambda: later)
+    monkeypatch.setattr(provider, "environment", lambda: "somewhere else")
+    new_target(sometimes_broken, db).run_one()
+    assert failures(db, target) == {FailureState.FIXED: [(1000,)]}

@@ -40,7 +40,13 @@ from hypothesis.extra.hypofuzz.database import (
     test_keys_key,
 )
 from hypothesis.extra.hypofuzz.detection import in_hypofuzz_run
-from hypothesis.extra.hypofuzz.utils import lerp, perf_counter, process_uuid, wall_time
+from hypothesis.extra.hypofuzz.utils import (
+    environment,
+    lerp,
+    perf_counter,
+    process_uuid,
+    wall_time,
+)
 from hypothesis.internal.branches import TOOL_ID, Branch, Tracer
 from hypothesis.internal.conjecture.choice import (
     ChoiceConstraintsT,
@@ -562,13 +568,21 @@ class HypofuzzProvider(PrimitiveProvider):
         and UNSHRUNK failures to FIXED, and delete FIXED failures if it's been
         more than 8 days.
         """
+        expired = observation.run_start + FIXED_FAILURE_EXPIRY < wall_time()
+        if (
+            observation.metadata.environment not in (None, environment())
+            and not expired
+        ):
+            # This might only fail in the environment where it was found, so leave
+            # it for a worker which is running there - unless it's been so long
+            # that there might not be any.
+            return
+
         assert self.db is not None
         assert self.database_key is not None
 
-        # this failure didn't reproduce. It's either been fixed, is flaky,
-        # or is specific to the worker's environment (e.g. only fails on
-        # python 3.11, while this worker is on python 3.12).
-        # In any case, remove it from the db.
+        # this failure didn't reproduce. It's either been fixed, or is flaky.
+        # In either case, remove it from the db.
 
         if state in [FailureState.SHRUNK, FailureState.UNSHRUNK]:
             # We know whether this failure was shrunk or not as of when we
@@ -587,10 +601,7 @@ class HypofuzzProvider(PrimitiveProvider):
                 self.database_key, choices, observation
             )
 
-        if (
-            state is FailureState.FIXED
-            and observation.run_start + FIXED_FAILURE_EXPIRY < wall_time()
-        ):
+        if state is FailureState.FIXED and expired:
             # failures are hard to find, and shrunk ones even more so. If a failure
             # does not reproduce, only delete it if it's been more than 8 days,
             # so we don't accidentally delete a useful failure.
