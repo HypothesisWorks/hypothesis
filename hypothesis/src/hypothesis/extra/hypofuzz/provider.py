@@ -107,6 +107,13 @@ class QueuePriority(IntEnum):
     COVERING = 5
 
 
+FAILURE_PRIORITIES = {
+    FailureState.SHRUNK: QueuePriority.FAILURE_SHRUNK,
+    FailureState.UNSHRUNK: QueuePriority.FAILURE_UNSHRUNK,
+    FailureState.FIXED: QueuePriority.FAILURE_FIXED,
+}
+
+
 @dataclass
 class State:
     choices: ChoicesHolesT
@@ -225,6 +232,9 @@ class HypofuzzProvider(PrimitiveProvider):
         # these, even if they add new coverage (which they probably will, since
         # they were saved as corpus/failures).
         self._loaded_for_replay: set[Choices] = set()
+        # whether the last test case reproduced a failure which has already been
+        # shrunk, so there's nothing more for us to do about it.
+        self.reproduced_shrunk_failure = False
 
         self._last_timed_report: Report | None = None
         self._last_saved_report_at = -math.inf
@@ -296,19 +306,14 @@ class HypofuzzProvider(PrimitiveProvider):
 
         # restore our saved minimal covering corpus, as well as any failures to
         # replay.
-        for state in [FailureState.SHRUNK, FailureState.UNSHRUNK, FailureState.FIXED]:
-            priority = {
-                FailureState.SHRUNK: QueuePriority.FAILURE_SHRUNK,
-                FailureState.UNSHRUNK: QueuePriority.FAILURE_UNSHRUNK,
-                FailureState.FIXED: QueuePriority.FAILURE_FIXED,
-            }[state]
+        for state, priority in FAILURE_PRIORITIES.items():
             for choices in self.db.failures(state=state).fetch(self.database_key):
                 observation = self.db.failure_observations(state=state).fetch(
                     self.database_key, choices
                 )
                 if observation is None:
                     continue
-                self._enqueue(priority, choices, extra_data=observation)
+                self._enqueue(priority, choices, extra_data=(state, observation))
                 self._loaded_for_replay.add(Choices(choices))
 
         for choices in self.db.corpus.fetch(self.database_key):
@@ -481,6 +486,7 @@ class HypofuzzProvider(PrimitiveProvider):
     def before_test_case(self) -> None:
         if not self._started:
             self._startup()
+        self.reproduced_shrunk_failure = False
 
         data = self._cd or current_build_context().data
         if data.prefix:
@@ -659,23 +665,18 @@ class HypofuzzProvider(PrimitiveProvider):
         queue_for_stability = set()
 
         status = observation.metadata.data_status
-        if status is not Status.INTERESTING and self._state.priority in [
-            QueuePriority.FAILURE_SHRUNK,
-            QueuePriority.FAILURE_UNSHRUNK,
-            QueuePriority.FAILURE_FIXED,
-        ]:
-            failure_observation = self._state.extra_queue_data
-            assert failure_observation is not None
-            assert isinstance(failure_observation, Observation)
-            state = {
-                QueuePriority.FAILURE_SHRUNK: FailureState.SHRUNK,
-                QueuePriority.FAILURE_UNSHRUNK: FailureState.UNSHRUNK,
-                QueuePriority.FAILURE_FIXED: FailureState.FIXED,
-            }[self._state.priority]
-            # choices from the queue never have holes in them
-            self.downgrade_failure(
-                cast(ChoicesT, self._state.choices), failure_observation, state=state
-            )
+        if self._state.priority in FAILURE_PRIORITIES.values():
+            assert self._state.extra_queue_data is not None
+            failure_state, failure = self._state.extra_queue_data
+            if status is not Status.INTERESTING:
+                # choices from the queue never have holes in them
+                self.downgrade_failure(
+                    cast(ChoicesT, self._state.choices), failure, state=failure_state
+                )
+            elif failure_state is FailureState.SHRUNK:
+                # if this fails for some other reason, then that's a new failure.
+                origin = observation.metadata.interesting_origin
+                self.reproduced_shrunk_failure = failure.status_reason == str(origin)
 
         behaviors_before = len(self.corpus.behavior_counts)
         fingerprints_before = len(self.corpus.fingerprints)
@@ -745,7 +746,9 @@ class HypofuzzProvider(PrimitiveProvider):
         # always consider executions for failures in the corpus, regardless of
         # stability status / replaying for stability. We still want to report
         # flaky / unstable failures, unlike flaky / unstable coverage.
-        self.corpus.consider_failure(observation)
+        self.corpus.consider_failure(
+            observation, save=not self.reproduced_shrunk_failure
+        )
 
         self.elapsed_time += elapsed_time
         self.status_counts[status] += 1

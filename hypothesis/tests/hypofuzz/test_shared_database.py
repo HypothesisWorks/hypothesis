@@ -27,6 +27,7 @@ from hypothesis.extra.hypofuzz.database import (
     FailureState,
     HypofuzzDatabase,
     HypofuzzEncoder,
+    Phase,
 )
 from hypothesis.extra.hypofuzz.database.database import (
     corpus_key,
@@ -200,3 +201,48 @@ def test_ignores_other_workers_inputs_until_we_start(db, listening):
     for _ in range(2):
         db._db._broadcast_change(("save", (key + corpus_key, choices_to_bytes((1,)))))
     assert len(listening.provider._inbox) == 1
+
+
+def test_does_not_shrink_a_shrunk_failure_again(db, broken, monkeypatch):
+    run_until_failure(new_target(sometimes_broken, db))
+
+    def never(self, found):
+        raise AssertionError("we have already shrunk this")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FuzzTarget, "_shrink_failures", never)
+        target = new_target(sometimes_broken, db)
+        target.run_one()
+    assert target.has_found_failure
+    assert target.provider.phase is Phase.FAILED
+    assert failures(db, target) == {FailureState.SHRUNK: [(1000,)]}
+
+
+def test_shrinks_a_failure_which_another_worker_did_not(db, broken, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(FuzzTarget, "_shrink_failures", lambda self, found: None)
+        run_until_failure(new_target(sometimes_broken, db))
+    target = new_target(sometimes_broken, db)
+    assert failures(db, target).keys() == {FailureState.UNSHRUNK}
+    target.run_one()
+    assert failures(db, target) == {FailureState.SHRUNK: [(1000,)]}
+
+
+def test_shrinks_a_different_failure_of_the_same_input(db):
+    exception = ValueError
+
+    @given(st.integers())
+    def test(n):
+        if n >= 1000:
+            raise exception
+
+    target = new_target(test, db)
+    run_until_failure(target)
+    exception = TypeError
+    run_until_failure(new_target(test, db))
+
+    (choices,) = db.failures(state=FailureState.SHRUNK).fetch(target.database_key)
+    saved = db.failure_observations(state=FailureState.SHRUNK)
+    reasons = {o.status_reason for o in saved.fetch_all(target.database_key, choices)}
+    assert any("TypeError" in reason for reason in reasons)
+    assert failures(db, target).keys() == {FailureState.SHRUNK}

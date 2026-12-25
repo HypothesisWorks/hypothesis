@@ -407,7 +407,11 @@ class FuzzTarget:
 
         if result.status is Status.INTERESTING:
             assert not isinstance(result, _Overrun)
-            self._shrink_failures(result)
+            if self.provider.reproduced_shrunk_failure:
+                self.provider._start_phase(Phase.FAILED)
+                self.save_report()
+            else:
+                self._shrink_failures(result)
 
     def _shrink_failures(self, found: ConjectureResult) -> None:
         """Shrink each distinct failure, including any we find along the way,
