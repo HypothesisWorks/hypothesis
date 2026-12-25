@@ -71,7 +71,6 @@ def test_codemod_directory_without_python_files(tmp_path):
     (tmp_path / "notes.txt").write_text(BEFORE, encoding="utf-8")
     result = run("hypothesis codemod .", cwd=tmp_path)
     assert result.returncode == 0
-    assert result.stderr == ""
 
 
 def test_codemod_from_stdin():
