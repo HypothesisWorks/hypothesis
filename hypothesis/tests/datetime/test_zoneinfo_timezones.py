@@ -12,6 +12,7 @@ import datetime as dt
 import operator
 import platform
 import zoneinfo
+from collections import Counter
 from functools import partial
 
 import pytest
@@ -415,6 +416,73 @@ def test_can_disallow_prefixes():
         st.timezone_keys(allow_prefix=False),
         lambda s: s.startswith(("posix/", "right/")),
     )
+
+
+UNUSUAL_KEYS = (
+    "Africa/Casablanca",
+    "Africa/Windhoek",
+    "Antarctica/Troll",
+    "Australia/Lord_Howe",
+    "Europe/Dublin",
+    "Europe/Lisbon",
+    "Pacific/Apia",
+)
+
+
+@pytest.mark.parametrize(
+    "strategy",
+    [
+        st.timezones().map(lambda z: z.key),
+        st.timezone_keys(allow_prefix=False).filter(lambda k: k != "UTC"),
+    ],
+    ids=["timezones", "filtered_keys"],
+)
+def test_unusual_timezones_are_generated_often(strategy):
+    seen = Counter()
+
+    # The integers stop Hypothesis from running out of distinct test cases.
+    @settings(database=None, derandomize=True, max_examples=1000)
+    @given(strategy, st.integers())
+    def collect(key, _):
+        seen[key.removeprefix("posix/").removeprefix("right/")] += 1
+
+    collect()
+    # About one in three should be unusual, and each of those zones common.
+    assert sum(seen[key] for key in UNUSUAL_KEYS) > seen.total() / 4
+    assert all(seen[key] >= 10 for key in UNUSUAL_KEYS), seen.most_common(10)
+
+
+def test_timezone_keys_can_be_filtered_to_a_single_one():
+    strategy = st.timezone_keys(allow_prefix=False)
+    assert_all_examples(
+        strategy.filter(lambda k: k == "Europe/Zurich"), lambda k: k == "Europe/Zurich"
+    )
+
+
+def test_fixed_offsets_are_simpler_than_other_zones():
+    assert minimal(st.timezone_keys(), lambda k: k != "UTC") == "Etc/GMT"
+
+
+def test_unusual_timezones_are_ordered_last():
+    # Africa/Casablanca is unusual, so the next name in the alphabet is simpler.
+    def predicate(k):
+        return k >= "Africa/Casablanca" and k != "UTC" and not k.startswith("Etc/")
+
+    assert minimal(st.timezone_keys(allow_prefix=False), predicate) == "Africa/Ceuta"
+
+
+def test_prefixed_keys_have_the_same_index_as_unprefixed_keys(monkeypatch):
+    # There is no posix/localtime, which must not move any other key, because
+    # shrinking away a prefix keeps the index.
+    monkeypatch.setattr(
+        zoneinfo, "available_timezones", lambda: {"Europe/Dublin", "localtime"}
+    )
+    monkeypatch.setattr(
+        "hypothesis.strategies._internal.datetime._valid_key_cacheable",
+        lambda tzpath, key: not key.endswith("/localtime"),
+    )
+    plain, posix, _ = _timezone_key_strategies(allow_prefix=True)
+    assert posix._invert("posix/Europe/Dublin") == plain._invert("Europe/Dublin")
 
 
 def test_probed_transitions_include_known_dst_change():
