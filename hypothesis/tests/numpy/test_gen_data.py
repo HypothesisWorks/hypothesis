@@ -1104,7 +1104,10 @@ def test_advanced_integer_index_minimizes_as_documented(
     deadline=None, max_examples=10, suppress_health_check=[HealthCheck.nested_given]
 )
 @given(
-    shape=nps.array_shapes(min_dims=1, max_dims=2, min_side=1, max_side=3),
+    # finding an exact pattern of more distinct elements could take minutes
+    shape=nps.array_shapes(min_dims=1, max_dims=2, min_side=1, max_side=3).filter(
+        lambda shape: np.prod(shape) <= 4
+    ),
     data=st.data(),
 )
 def test_advanced_integer_index_can_generate_any_pattern(shape, data):
