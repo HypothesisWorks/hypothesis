@@ -144,6 +144,15 @@ export class Test extends Dataclass<Test> {
     if (this.reports_by_worker.has(worker_uuid)) {
       const reports = this.reports_by_worker.get(worker_uuid)!
       reports_index = bisectRight(reports, report.elapsed_time, r => r.elapsed_time)
+      // break ties by timestamp, since switching phase saves a report without
+      // having run anything since the last one.
+      while (
+        reports_index > 0 &&
+        reports[reports_index - 1].elapsed_time === report.elapsed_time &&
+        reports[reports_index - 1].timestamp > report.timestamp
+      ) {
+        reports_index--
+      }
       last_report_worker = reports_index != 0 ? reports[reports_index - 1] : null
     }
 

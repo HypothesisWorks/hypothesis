@@ -10,7 +10,7 @@
 
 import dataclasses
 from collections import defaultdict
-from itertools import accumulate, groupby, pairwise
+from itertools import accumulate, groupby, pairwise, permutations
 
 import pytest
 
@@ -94,8 +94,13 @@ def worker_reports(draw, *, database_key, nodeid, worker_uuid) -> list[Report]:
             else:
                 since_new_behavior += draw(st.integers(0, sum(new_counts.values())))
 
-        if draw(st.integers(0, 9)) == 9:
-            clock_offset += draw(st.floats(-10_000, 10_000))
+            if draw(st.integers(0, 9)) == 9:
+                clock_offset += draw(st.floats(-10_000, 10_000))
+        else:
+            # e.g. shrinking takes time, but doesn't count towards elapsed_time.
+            # We ignore the unlikely case of the clock going backwards here, since
+            # the timestamp is then our only evidence of which report was first.
+            clock_offset += draw(st.floats(0, 100))
 
         reports.append(
             Report(
@@ -564,6 +569,25 @@ def test_deterministic_tiebreaker_for_equal_timestamp_monotonic():
     test_b._check_invariants()
 
 
+@pytest.mark.parametrize(
+    "phases",
+    list(permutations([Phase.GENERATE, Phase.SHRINK, Phase.FAILED])),
+    ids=lambda phases: "-".join(phase.value for phase in phases),
+)
+def test_orders_tied_elapsed_time_by_timestamp(phases):
+    # Finding a failure saves several reports without advancing elapsed_time. The
+    # database might return them in any order, but we show the latest phase.
+    timestamps = {Phase.GENERATE: 1.0, Phase.SHRINK: 2.0, Phase.FAILED: 3.0}
+    test = _test_for_reports(
+        [
+            report_inline(elapsed_time=1.0, timestamp=timestamps[phase], phase=phase)
+            for phase in phases
+        ]
+    )
+    assert [r.phase for r in test.linear_reports] == list(timestamps)
+    assert test.linear_elapsed_time() == [1.0, 1.0, 1.0]
+
+
 @given(st.data())
 @settings(suppress_health_check=[HealthCheck.too_slow], report_multiple_bugs=False)
 def test_add_report_is_permutation_invariant(data):
@@ -572,11 +596,11 @@ def test_add_report_is_permutation_invariant(data):
     # deliberate - its inclusion in linear_reports depends on the running
     # max behaviors/fingerprints and so is intentionally order-dependent.
     #
-    # We also keep only one of any reports which are tied on elapsed_time for the
-    # same worker, because add_report leaves those in the order they arrived.
+    # We also keep only one of any reports from the same worker which are tied on
+    # both elapsed_time and timestamp, because nothing says which came first.
     reports_ = list(
         {
-            (r.worker_uuid, r.elapsed_time): r
+            (r.worker_uuid, r.elapsed_time, r.timestamp): r
             for r in data.draw(reports())
             if r.phase is not Phase.REPLAY
         }.values()
