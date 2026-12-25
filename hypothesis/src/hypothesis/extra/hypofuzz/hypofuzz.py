@@ -68,7 +68,7 @@ from hypothesis.extra.hypofuzz.database import (
     convert_db_key,
 )
 from hypothesis.extra.hypofuzz.provider import HypofuzzProvider
-from hypothesis.extra.hypofuzz.utils import process_uuid
+from hypothesis.extra.hypofuzz.utils import perf_counter, process_uuid
 from hypothesis.internal.branches import Tracer
 from hypothesis.internal.conjecture.data import (
     ConjectureData,
@@ -424,7 +424,7 @@ class FuzzTarget:
         )
         shrinkers: dict[InterestingOrigin, Shrinker] = {}
         # The provider's elapsed_time does not advance for unobserved executions.
-        self.stop_shrinking_at = time.perf_counter() + SHRINK_TIMEOUT
+        self.stop_shrinking_at = perf_counter() + SHRINK_TIMEOUT
         with contextlib.suppress(HitShrinkTimeoutError, RunIsComplete):
             # so that the runner knows about this failure, if it isn't flaky
             runner.cached_test_function(found.choices)
@@ -512,7 +512,7 @@ class FuzzTarget:
                 # a bug in the args/kwargs we pass to self.state
                 self._fail_fatally(e)
 
-        if time.perf_counter() > self.stop_shrinking_at:
+        if perf_counter() > self.stop_shrinking_at:
             raise HitShrinkTimeoutError
 
     @property
@@ -673,7 +673,7 @@ class FuzzWorker:
         if target == self._current_target:
             return
 
-        start = time.perf_counter()
+        start = perf_counter()
         if self._current_target is not None:
             # first, clean up any fixtures from the old target.
             previous, self._current_target = self._current_target, None
@@ -694,14 +694,14 @@ class FuzzWorker:
                 target._exit_fixtures()
             raise
         self._current_target = target
-        self._switch_cost.update(time.perf_counter() - start)
+        self._switch_cost.update(perf_counter() - start)
 
     def _choose_target(self) -> FuzzTarget:
         """Choose the target which we expect to discover the most behaviors, if
         we fuzz it for long enough to make switching to it worthwhile."""
         targets = self.valid_targets
         current = self._current_target
-        now = time.perf_counter()
+        now = perf_counter()
         if current in targets and now < self._choose_target_at:
             assert current is not None
             return current
@@ -738,7 +738,7 @@ class FuzzWorker:
             self.step()
 
     def setup(self) -> None:
-        self.worker_start = time.perf_counter()
+        self.worker_start = perf_counter()
 
         collected = collect_tests(self.pytest_args)
         self.collected_targets = {
@@ -768,7 +768,7 @@ class FuzzWorker:
     def step(self, *, budget: float = math.inf) -> None:
         """Fuzz one of our targets for a while, stopping early after ``budget``
         seconds."""
-        deadline = time.perf_counter() + budget
+        deadline = perf_counter() + budget
         self._update_targets(self.shared_state["hub_state"]["nodeids"])
 
         # it's possible to go through an interim period where we have no nodeids,
@@ -790,7 +790,7 @@ class FuzzWorker:
                         # try/except.
                         break
                     target.run_one()
-                    if time.perf_counter() > deadline:
+                    if perf_counter() > deadline:
                         break
             except FailedFatally:
                 assert target.failed_fatally
@@ -836,7 +836,7 @@ class FuzzWorker:
             time.sleep(0.1)
 
         # give the hub up-to-date estimator states
-        current_lifetime = time.perf_counter() - self.worker_start
+        current_lifetime = perf_counter() - self.worker_start
         worker_state = self.shared_state["worker_state"]
         worker_state["current_lifetime"] = current_lifetime
         worker_state["expected_lifetime"] = None

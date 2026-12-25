@@ -41,7 +41,7 @@ from hypothesis.extra.hypofuzz.database import (
     test_keys_key,
 )
 from hypothesis.extra.hypofuzz.detection import in_hypofuzz_run
-from hypothesis.extra.hypofuzz.utils import lerp, process_uuid
+from hypothesis.extra.hypofuzz.utils import lerp, perf_counter, process_uuid
 from hypothesis.internal.branches import TOOL_ID, Branch, Tracer
 from hypothesis.internal.conjecture.choice import (
     ChoiceConstraintsT,
@@ -500,7 +500,7 @@ class HypofuzzProvider(PrimitiveProvider):
             # runtime decisions until we have a reasonable sample size.
             or self.elapsed_time < 1
         )
-        start = time.perf_counter()
+        start = perf_counter()
         self._state = State(
             choices=choices,
             fresh_provider=ConjectureData(random=self.random).provider,
@@ -624,7 +624,7 @@ class HypofuzzProvider(PrimitiveProvider):
         # because self.observability asks for choices
         assert observation.metadata.choice_nodes is not None
 
-        elapsed_time = time.perf_counter() - self._state.start_time
+        elapsed_time = perf_counter() - self._state.start_time
         observation = dataclasses.replace(
             observation,
             # run_start is normally relative to StateForActualGivenExecution, which we

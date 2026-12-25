@@ -11,6 +11,7 @@
 import heapq
 import math
 import os
+import time
 from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from enum import Enum
@@ -114,3 +115,12 @@ def fast_bisect_right(
     if x < (a[0] if key is None else key(a[0])):
         return 0
     return bisect_right(a, x, key=key)
+
+
+def perf_counter(*, _perf_counter: Callable[[], float] = time.perf_counter) -> float:
+    """``time.perf_counter()``, even while a test or fixture has patched it.
+
+    freezegun also patches any module which imported the function by name, but it
+    can't find the default value of an argument.
+    """
+    return _perf_counter()

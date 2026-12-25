@@ -42,6 +42,7 @@ from hypothesis.extra.hypofuzz.provider import QueuePriority, _should_save_timed
 from hypothesis.stateful import RuleBasedStateMachine, get_state_machine_test, rule
 
 from tests.hypofuzz.common import (
+    WAIT,
     collect,
     fuzz,
     setup_test_code,
@@ -414,3 +415,27 @@ def test_explains_that_it_needs_a_database(tmp_path):
     assert result.returncode != 0
     assert "`settings().database` is None" in result.stderr
     assert "INTERNALERROR" not in result.stdout + result.stderr
+
+
+def test_patching_the_clock_does_not_change_how_long_switching_takes():
+    collected = collect("""
+        import sys
+        import time
+
+        real = time.perf_counter
+
+        @pytest.fixture
+        def frozen(monkeypatch):
+            # like freezegun, patch it wherever it was imported by name too
+            for module in list(sys.modules.values()):
+                for name, value in list(getattr(module, "__dict__", {}).items()):
+                    if value is real and module.__name__ != __name__:
+                        monkeypatch.setattr(module, name, lambda: 1e9)
+
+        @given(st.none())
+        def test_a(frozen, _): ...
+        """)
+    worker = FuzzWorker(pytest_args=[], shared_state={})
+    worker._switch_to_target(*collected.fuzz_targets)
+    assert worker._switch_cost.seconds < WAIT
+    collected.fuzz_targets[0]._exit_fixtures()
