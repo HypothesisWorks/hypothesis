@@ -480,7 +480,7 @@ _gc_cumulative_time: float = 0
 _perf_counter = time.perf_counter
 
 
-def _remove_gc_callback(
+def remove_gc_callback(
     callback: Callable[[Literal["start", "stop"], dict[str, int]], None],
 ) -> None:
     if callback in gc.callbacks:
@@ -522,7 +522,7 @@ def gc_cumulative_time() -> float:
             # Remove our callback at interpreter exit so gc.callbacks does not
             # keep junkdrawer's globals (including pytest's AssertionRewritingHook
             # __loader__ and its reference to Config/Session) alive past shutdown.
-            atexit.register(_remove_gc_callback, gc_callback)
+            atexit.register(remove_gc_callback, gc_callback)
         elif hasattr(gc, "hooks"):  # pragma: no cover  # pypy only
             # PyPy
             def hook(stats: Any) -> None:

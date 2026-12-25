@@ -166,7 +166,6 @@ def test_corpus_covering_nodes(args):
 @pytest.mark.skipif(
     sys.version_info < (3, 12), reason="different branches without sys.monitoring"
 )
-@pytest.mark.usefixtures("no_gc")
 def test_corpus_resets_branch_counts_on_new_coverage():
     @given(st.integers())
     def test_a(x):

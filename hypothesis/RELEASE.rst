@@ -20,3 +20,9 @@ It also fixes several bugs in HypoFuzz:
 - The dashboard never showed changes which were saved while it was loading.
 - When several workers shared a database, they kept too many observations of each
   test, and the dashboard could show some inputs twice.
+- HypoFuzz sometimes ignored an input which reached new code, if Python's garbage
+  collector ran at the same time.
+
+Hypothesis' explanations of failures, and the coverage reported by
+:ref:`observability <observability>`, also no longer include code which was only run
+by the garbage collector.

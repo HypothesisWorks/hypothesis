@@ -76,7 +76,6 @@ def test_database_stores_reports_and_metadata_correctly(tmp_path):
             previous_size = len(list(db.reports.fetch(key)))
 
 
-@pytest.mark.usefixtures("no_gc")
 def test_database_state():
     db = HypofuzzDatabase(InMemoryExampleDatabase())
 

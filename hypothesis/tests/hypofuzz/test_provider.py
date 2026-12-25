@@ -286,7 +286,6 @@ def test_stability_replays_exact_choices():
 @pytest.mark.skipif(
     sys.version_info < (3, 12), reason="different branches without sys.monitoring"
 )
-@pytest.mark.usefixtures("no_gc")
 def test_stability_only_adds_behaviors_on_replay():
     @given(st.integers())
     def test_a(n):
