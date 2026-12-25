@@ -634,3 +634,23 @@ def test_dashboard_finds_what_was_saved_while_loading(dash, monkeypatch):
         ),
     )
     assert len(state.TESTS[dash.nodeid].linear_reports) == 1
+
+
+def test_only_sends_missed_events_once(dash, monkeypatch):
+    # handle_event might show an event after we find it, but before we send it
+    recorder = Recorder()
+    websockets.add(websocket.OverviewWebsocket(recorder))
+    report = dataclasses.replace(REPORT, nodeid=dash.nodeid, database_key=dash.key_str)
+    missed_events = state.missed_events
+
+    def find_then_handle(database_key):
+        dash.db.reports.save(database_key, report)
+        (event,) = missed_events(database_key)
+        assert state.dashboard_event(event) is not None
+        return [event]
+
+    monkeypatch.setattr(state, "missed_events", find_then_handle)
+    (target,) = state.COLLECTION_RESULT.fuzz_targets
+    trio.run(dashboard.load_initial_state, target)
+    assert DashboardEventType.ADD_REPORTS not in recorder.types
+    assert len(state.TESTS[dash.nodeid].linear_reports) == 1
