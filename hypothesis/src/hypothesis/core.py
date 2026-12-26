@@ -32,7 +32,7 @@ from functools import partial
 from inspect import Parameter
 from random import Random
 from threading import Lock
-from types import EllipsisType
+from types import EllipsisType, TracebackType
 from typing import (
     Any,
     BinaryIO,
@@ -1772,6 +1772,21 @@ def _simplify_explicit_errors(errors: list[ReportableError]) -> list[ReportableE
     return result
 
 
+def _pytest_usepdb_enabled() -> bool:
+    item = current_pytest_item.value
+    config = getattr(item, "config", None)
+    return bool(config is not None and config.getoption("usepdb", default=False))
+
+
+def _traceback_for_exception_group(
+    exc: BaseExceptionGroup[BaseException],
+) -> TracebackType | None:
+    leaf: BaseException = exc
+    while isinstance(leaf, BaseExceptionGroup):
+        leaf = leaf.exceptions[0]
+    return get_trimmed_traceback(leaf) or get_trimmed_traceback(exc)
+
+
 def _raise_to_user(
     errors_to_report, settings, target_lines, trailer="", *, unsound_backend=None
 ):
@@ -2409,7 +2424,11 @@ def given(
                         # which will actually appear in tracebacks is as clear as
                         # possible - "raise the_error_hypothesis_found".
                         the_error_hypothesis_found = e.with_traceback(
-                            None
+                            (
+                                _traceback_for_exception_group(e)
+                                if _pytest_usepdb_enabled()
+                                else None
+                            )
                             if isinstance(e, BaseExceptionGroup)
                             else get_trimmed_traceback()
                         )
