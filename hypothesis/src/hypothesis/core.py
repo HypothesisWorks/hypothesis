@@ -1154,21 +1154,25 @@ class StateForActualGivenExecution:
 
             if data.observability:
                 printer = RepresentationPrinter(context=context)
-                printer.repr_call(
-                    test.__name__,
-                    args,
-                    kwargs,
-                    force_split=True,
-                    arg_labels=arglabels,
-                    leading_comment=(
-                        "# " + context.data.span_comments[None]
-                        if None in context.data.span_comments
-                        else None
-                    ),
-                    avoid_realization=data.provider.avoid_realization,
-                    known_safe_to_repr=self.known_safe_to_repr,
-                )
-                self._string_repr = printer.getvalue()
+                # An invalid repr should only fail the test if we need it to report
+                # a failure, not merely to observe a passing one.
+                self._string_repr = f"{test.__name__}(...)"
+                with contextlib.suppress(Exception):
+                    printer.repr_call(
+                        test.__name__,
+                        args,
+                        kwargs,
+                        force_split=True,
+                        arg_labels=arglabels,
+                        leading_comment=(
+                            "# " + context.data.span_comments[None]
+                            if None in context.data.span_comments
+                            else None
+                        ),
+                        avoid_realization=data.provider.avoid_realization,
+                        known_safe_to_repr=self.known_safe_to_repr,
+                    )
+                    self._string_repr = printer.getvalue()
 
             try:
                 return test(*args, **kwargs)
