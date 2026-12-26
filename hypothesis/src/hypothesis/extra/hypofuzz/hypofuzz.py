@@ -25,6 +25,7 @@ import subprocess
 import sys
 import time
 import traceback
+import unittest
 from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext, redirect_stdout
@@ -265,12 +266,8 @@ class FuzzTarget:
         self.stop_shrinking_at = math.inf
         self.failed_fatally = False
         self.skipped_dynamically = False
-        # if pytest_item is part of a class, either by subclassing unittest.TestCase
-        # or just by using pytest's class-based testing, this stores the class
-        # instance so it can be properly set up and torn down.
-        self._pytest_item_instance = None
-        # whether we have called unittest's setUp
-        self._ran_set_up = False
+        # the unittest.TestCase instance on which we have called setUp, if any.
+        self._test_case: unittest.TestCase | None = None
 
         # Our posterior over how quickly new inputs are discovering behaviors for
         # this target, from what this worker has seen of it...
@@ -339,18 +336,17 @@ class FuzzTarget:
     ) -> StateForActualGivenExecution:
         arguments: list[Any] = []
 
+        test = getattr(self.pytest_item, "obj", None)
+        instance = getattr(test, "__self__", None)
         if (
-            self.pytest_item is not None
-            and isinstance(self.pytest_item.parent, Class)
+            instance is not None
             # don't get tricked by the .TestCase class in stateful tests;
             # that's already a standard @given test
-            and not hasattr(self.pytest_item.obj, "_hypothesis_state_machine_class")
+            and not hasattr(test, "_hypothesis_state_machine_class")
         ):
-            assert self._pytest_item_instance is not None
-            # if we're a class-based test, we need to provide the `self` instance
-            # as the first argument.
-            # per pytest, every test execution gets its own class instance.
-            arguments.append(self._pytest_item_instance)
+            # if we're a class-based test, we need to provide `self` as the first
+            # argument. This is the instance which pytest has set up fixtures on.
+            arguments.append(instance)
 
         try:
             _, _, stuff = process_arguments_to_given(
@@ -398,6 +394,10 @@ class FuzzTarget:
         # The item's request remembers the fixtures it set up, even after they
         # were torn down, so we need a fresh one each time we come back.
         self.pytest_item._initrequest()
+        if isinstance(self.pytest_item.parent, Class):
+            # Per pytest, every test execution gets its own class instance.
+            self.pytest_item._obj = None
+            vars(self.pytest_item).pop("_instance", None)
         # iter_parents is from function -> session, and listchain is from
         # session -> function. We want the latter here, as expected by
         # pytest.Session. (also, iter_parents only exists from pytest 8.1.1.)
@@ -436,11 +436,7 @@ class FuzzTarget:
                 # It does not compute it twice.
                 extra_kwargs[name] = request.getfixturevalue(name)
 
-        if isinstance(self.pytest_item.parent, Class):
-            self._pytest_item_instance = self.pytest_item.parent.newinstance()
-
         if isinstance(self.pytest_item, TestCaseFunction):
-            assert self._pytest_item_instance is not None
             # we're a unittest TestCase instance. Mimic the unittest lifecycle;
             # setUpClass / tearDownClass called around the entire class, and
             # setUp / tearDown called around each test function.
@@ -448,8 +444,9 @@ class FuzzTarget:
             # pytest calls setUpClass and tearDownClass from a class-scoped
             # fixture, which we have just set up along with the others, but
             # leaves setUp and tearDown to unittest.
-            self._pytest_item_instance.setUp()
-            self._ran_set_up = True
+            test_case = self.pytest_item.instance
+            test_case.setUp()
+            self._test_case = test_case
 
         self.state = self._new_state(extra_kwargs=extra_kwargs)
 
@@ -458,12 +455,10 @@ class FuzzTarget:
             return
 
         # Like unittest, only tear down what was set up.
-        instance, self._pytest_item_instance = self._pytest_item_instance, None
-        ran_set_up, self._ran_set_up = self._ran_set_up, False
+        test_case, self._test_case = self._test_case, None
         try:
-            if ran_set_up:
-                assert instance is not None
-                instance.tearDown()
+            if test_case is not None:
+                test_case.tearDown()
         finally:
             # we're only working with a single item, so we can just teardown
             # everything in order by passing None.

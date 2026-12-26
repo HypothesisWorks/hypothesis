@@ -399,6 +399,19 @@ def test_register_random_protocol(tmp_path: Path):
     assert _get_pyright_errors(file) == []
 
 
+def test_iterating_over_health_checks_revealed_type(tmp_path: Path):
+    file = tmp_path / "test.py"
+    file.write_text(
+        textwrap.dedent("""
+            from hypothesis import HealthCheck
+            reveal_type(list(HealthCheck))
+            """),
+        encoding="utf-8",
+    )
+    _write_config(tmp_path)
+    assert get_pyright_analysed_type(file) == "list[HealthCheck]"
+
+
 # ---------- Helpers for running pyright ---------- #
 
 

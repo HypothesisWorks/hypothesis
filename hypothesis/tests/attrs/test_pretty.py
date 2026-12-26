@@ -105,3 +105,14 @@ class Namespace:
 def test_includes_namespace_classes_in_pretty():
     obj = Namespace.A(x=1)
     assert pretty.pretty(obj) == "Namespace.A(x=1)"
+
+
+@attrs.define
+class PrivateAndAliasedAttributes:
+    _x: int
+    y: int = attrs.field(alias="z")
+
+
+def test_pretty_uses_init_argument_names():
+    obj = PrivateAndAliasedAttributes(x=1, z=2)
+    assert pretty.pretty(obj) == "PrivateAndAliasedAttributes(x=1, z=2)"

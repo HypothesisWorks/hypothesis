@@ -11,11 +11,15 @@
 import inspect
 import subprocess
 
+import pytest
+
 from hypothesis.database import DirectoryBasedExampleDatabase
 from hypothesis.extra.hypofuzz.database import HypofuzzDatabase, test_keys_key
+from hypothesis.internal.conjecture.data import Status
 
 from tests.hypofuzz.common import (
     assert_no_failures,
+    collect,
     collect_names,
     fuzz,
     setup_test_code,
@@ -226,3 +230,51 @@ def test_fixture_override(tmp_path):
     )
 
     _assert_fixtures(test_dir, db_dir)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        """
+        class TestA:
+            @pytest.fixture(autouse=True)
+            def setup(self):
+                self.calls = getattr(self, "calls", 0) + 1
+
+            @given(st.none())
+            def test_a(self, _):
+                assert self.calls == 1
+        """,
+        """
+        import unittest
+
+        class TestA(unittest.TestCase):
+            @pytest.fixture(autouse=True)
+            def setup(self):
+                self.calls = getattr(self, "calls", 0) + 1
+
+            def setUp(self):
+                assert self.calls == 1
+
+            @given(st.none())
+            def test_a(self, _):
+                assert self.calls == 1
+        """,
+        """
+        class TestA:
+            @staticmethod
+            @given(st.none())
+            def test_a(x):
+                assert x is None
+        """,
+    ],
+    ids=["autouse", "unittest", "staticmethod"],
+)
+def test_fixtures_and_test_share_a_fresh_instance(code):
+    (target,) = collect(code).fuzz_targets
+    # as if we had switched to another target and back again
+    for _ in range(2):
+        target._enter_fixtures()
+        target.run_one()
+        target._exit_fixtures()
+    assert target.provider.status_counts[Status.VALID] == 2

@@ -47,7 +47,7 @@ If you would like to skip a test under HypoFuzz while keeping it part of your no
     from hypothesis import given, strategies as st
     from hypothesis.extra.hypofuzz import in_hypofuzz_run
 
-    @pytest.mark.skipif(in_hypofuzz_run())
+    @pytest.mark.skipif(in_hypofuzz_run(), reason="not useful to fuzz")
     @given(st.integers())
     def test_will_not_be_fuzzed(n):
         pass

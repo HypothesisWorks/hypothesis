@@ -10,6 +10,7 @@
 
 import hashlib
 import re
+from dataclasses import dataclass
 
 import pytest
 
@@ -209,3 +210,43 @@ def test_invalid_call_syntax_falls_back_to_repr(snapshot):
         raise AssertionError
 
     assert _get_output(inner) == snapshot
+
+
+@dataclass
+class TransformsArgument:
+    x: int
+
+    def __post_init__(self):
+        self.x -= 1
+
+
+def test_reports_original_arguments_of_dataclass():
+    @settings(database=None)
+    @given(st.builds(TransformsArgument, st.integers(0, 1000)))
+    def inner(obj):
+        assert obj.x < 100
+
+    with pytest.raises(AssertionError) as err:
+        inner()
+    assert "TransformsArgument(101)" in "\n".join(err.value.__notes__)
+
+
+@dataclass
+class Nested:
+    x: int
+    y: object
+
+
+def test_printing_nested_builds_is_not_exponential():
+    # this would take several hours if we rendered each level twice
+    strategy = st.none()
+    for _ in range(40):
+        strategy = st.builds(Nested, st.just(0), y=strategy)
+
+    @settings(database=None, phases=[Phase.generate], max_examples=1)
+    @given(strategy)
+    def inner(obj):
+        raise ValueError
+
+    with pytest.raises(ValueError):
+        inner()

@@ -18,6 +18,10 @@ class UniqueIdentifier:
     def __repr__(self) -> str:
         return self.identifier
 
+    def __reduce__(self) -> str:
+        # copy and pickle by reference, because we check for `x is not_set`
+        return self.identifier
+
 
 infer = ...
 not_set = UniqueIdentifier("not_set")
