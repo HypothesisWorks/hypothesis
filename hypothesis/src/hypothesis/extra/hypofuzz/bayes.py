@@ -17,9 +17,9 @@ Thompson sampling: draw a rate from each posterior and use the source with the
 highest draw, which chooses each source exactly as often as it is likely to be
 the best.
 
-Switching is not free, for example because fixtures are torn down and set up,
-so we commit to each choice for a while, see commitment(), and then only switch
-if the gain would pay for it.
+Switching between tests is not free, for example because fixtures are torn down
+and set up, so we commit to each choice for a while, see commitment(), and then
+only switch if the gain would pay for it.
 """
 
 import math

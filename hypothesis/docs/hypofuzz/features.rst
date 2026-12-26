@@ -103,6 +103,10 @@ and more to come.
 Mutation logic
 ~~~~~~~~~~~~~~
 
+For each input, HypoFuzz chooses between mutating an input from the corpus and
+generating a new one from scratch, according to how quickly each has recently been
+discovering new behaviors of that test.
+
 The mutation logic is minimum-viable at the moment.  It works shockingly well,
 thanks to Hypothesis' input structure, but substantial improvements are on the
 roadmap.

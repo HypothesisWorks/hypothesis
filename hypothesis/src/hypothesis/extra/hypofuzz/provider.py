@@ -16,7 +16,7 @@ from collections import Counter, deque
 from collections.abc import Callable, Generator, Set
 from contextlib import contextmanager
 from dataclasses import dataclass
-from enum import IntEnum
+from enum import Enum, IntEnum
 from random import Random
 from typing import Any, TypeVar, cast
 
@@ -25,6 +25,7 @@ from sortedcontainers import SortedList
 from hypothesis import settings
 from hypothesis.control import current_build_context
 from hypothesis.database import BackgroundWriteDatabase
+from hypothesis.extra.hypofuzz.bayes import BehaviorRate
 from hypothesis.extra.hypofuzz.corpus import Behavior, Choices, Corpus
 from hypothesis.extra.hypofuzz.database import (
     ChoicesT,
@@ -114,6 +115,15 @@ class QueuePriority(IntEnum):
     COVERING = 5
 
 
+class InputSource(Enum):
+    """How we made an input which didn't come from the queue."""
+
+    # every choice drawn afresh
+    BLACKBOX = "blackbox"
+    # an edit to an input from the corpus
+    MUTATION = "mutation"
+
+
 FAILURE_PRIORITIES = {
     FailureState.SHRUNK: QueuePriority.FAILURE_SHRUNK,
     FailureState.UNSHRUNK: QueuePriority.FAILURE_UNSHRUNK,
@@ -125,6 +135,9 @@ FAILURE_PRIORITIES = {
 class State:
     choices: ChoicesHolesT
     priority: QueuePriority | None
+    # None if this input is from the queue, was chosen by Hypothesis, or was made
+    # before we had a corpus to mutate
+    source: InputSource | None
     # for measuring how long this takes, and for when it happened
     start_time: float
     timestamp: float
@@ -197,8 +210,8 @@ class HypofuzzProvider(PrimitiveProvider):
         # display. They are NOT used for estimator state.
         self.status_counts = StatusCounts()
         self.elapsed_time: float = 0.0
-        # These four attributes are incremented only for inputs generated from a
-        # mutator. This tracks the *useful* effort expended by this worker on this
+        # These four attributes are incremented only for inputs which weren't from
+        # the queue. This tracks the *useful* effort expended by this worker on this
         # test.
         #
         # These four attributes are not written to reports. They are used for
@@ -210,8 +223,10 @@ class HypofuzzProvider(PrimitiveProvider):
         self.elapsed_time_mutated: float = 0.0
         self.since_new_behavior: int = 0
         # how many behaviors were first discovered by inputs from each source,
-        # where None is our mutators.
+        # where None is anything which wasn't from the queue.
         self.behaviors_by_origin: Counter[QueuePriority | None] = Counter()
+        # how quickly each way of making new inputs is discovering behaviors
+        self.source_rates = {source: BehaviorRate() for source in InputSource}
 
         self.random = Random()
         self.phase: Phase | None = None
@@ -514,19 +529,40 @@ class HypofuzzProvider(PrimitiveProvider):
             )
             return (choices, priority, extra_queue_data)
 
-        # If the queue was empty, we make a new choice sequence. As the corpus
-        # stops growing, more of them are edits to an input from the corpus, and
-        # the rest are empty, which is to draw everything afresh.
-        p_mutate = (
-            0
-            if self.ninputs == 0
-            else (self.ninputs - len(self.corpus.corpus)) / self.ninputs
-        )
+        # If the queue was empty, we make a new choice sequence: either an edit to
+        # an input from the corpus, or empty, which is to draw everything afresh.
         mutant: ChoicesHolesT = ()
-        if self.random.random() < p_mutate:
+        if self._choose_source() is InputSource.MUTATION:
+            start = perf_counter()
             mutant = self.corpus.mutant(self.random)
+            # for a test with many behaviors, this can take longer than running it
+            self.source_rates[InputSource.MUTATION].update(
+                behaviors=0, seconds=perf_counter() - start
+            )
         self._start_phase(Phase.GENERATE)
         return (mutant, None, None)
+
+    def _choose_source(self) -> InputSource:
+        assert self.corpus is not None
+        if not self.corpus.fingerprints:
+            # there's nothing to mutate yet
+            return InputSource.BLACKBOX
+
+        # We expect each source to do as well as they have between them, which is
+        # worth one behavior of evidence. The constants only matter until we've
+        # spent some time on this test.
+        rates = self.source_rates.values()
+        prior_seconds = (0.01 + sum(rate.seconds for rate in rates)) / (
+            1 + sum(rate.behaviors for rate in rates)
+        )
+        for rate in rates:
+            rate.prior_seconds = prior_seconds
+        # Switching between sources is free, unlike switching between tests, so we
+        # choose again for every input.
+        return max(
+            self.source_rates,
+            key=lambda source: self.source_rates[source].sample(self.random),
+        )
 
     def _should_save_rolling_observation(
         self, *, priority: QueuePriority | None
@@ -546,6 +582,7 @@ class HypofuzzProvider(PrimitiveProvider):
             self._startup()
         self.reproduced_shrunk_failure = False
 
+        source = None
         data = self._cd or current_build_context().data
         if data.prefix:
             # Hypothesis is replaying choices of its own, as when it runs a known
@@ -556,6 +593,13 @@ class HypofuzzProvider(PrimitiveProvider):
         else:
             choices, priority, extra_queue_data = self._test_case_choices()
             data.set_prefix(choices, on_misalignment="fresh")
+            assert self.corpus is not None
+            # Until we have a corpus there's only one way to make an input, and the
+            # first one is both slow and finds many behaviors, so it would tell us
+            # nothing useful about which source is better.
+            if priority is None and self.corpus.fingerprints:
+                # an empty mutant draws everything afresh, so it's not really one
+                source = InputSource.MUTATION if choices else InputSource.BLACKBOX
         # We're aiming for a rolling buffer of the last n observations, downsampling
         # to one per second if we're executing more than one test case per second.
         # Decide whether to save the observation before running, so that runtime
@@ -579,6 +623,7 @@ class HypofuzzProvider(PrimitiveProvider):
             choices=choices,
             fresh_provider=ConjectureData(random=self.random).provider,
             priority=priority,
+            source=source,
             start_time=start,
             timestamp=wall_time(),
             extra_queue_data=extra_queue_data,
@@ -809,10 +854,15 @@ class HypofuzzProvider(PrimitiveProvider):
                 # duplicating observations here.
                 save_observation=Choices(choices) not in self._loaded_for_replay,
             )
-            new_behavior = behaviors_before != len(self.corpus.behavior_counts)
-            self.behaviors_by_origin[self._state.extra_queue_data["origin"]] += (
-                len(self.corpus.behavior_counts) - behaviors_before
-            )
+            discovered = len(self.corpus.behavior_counts) - behaviors_before
+            new_behavior = discovered > 0
+            self.behaviors_by_origin[
+                self._state.extra_queue_data["origin"]
+            ] += discovered
+            source = self._state.extra_queue_data["source"]
+            if source is not None:
+                # we counted the time this took when we first ran it
+                self.source_rates[source].update(behaviors=discovered, seconds=0)
             new_fingerprint = fingerprints_before != len(self.corpus.fingerprints)
             if new_behavior:
                 self.since_new_behavior = 0
@@ -826,6 +876,10 @@ class HypofuzzProvider(PrimitiveProvider):
 
         self.elapsed_time += elapsed_time
         self.status_counts[status] += 1
+        if self._state.source is not None:
+            self.source_rates[self._state.source].update(
+                behaviors=0, seconds=elapsed_time
+            )
         if self._state.priority is None:
             # this was a "useful" / mutated / not-replayed-from-a-queue input.
             self.elapsed_time_mutated += elapsed_time
@@ -887,6 +941,7 @@ class HypofuzzProvider(PrimitiveProvider):
                     "behaviors": behaviors,
                     "reasons": queue_for_stability,
                     "origin": self._state.priority,
+                    "source": self._state.source,
                 },
             )
 

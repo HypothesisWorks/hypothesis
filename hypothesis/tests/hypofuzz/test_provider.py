@@ -13,6 +13,7 @@ import sys
 import time
 from collections.abc import Iterable, Sequence
 from random import Random
+from unittest.mock import Mock
 
 import pytest
 
@@ -21,6 +22,7 @@ from hypothesis._settings import local_settings
 from hypothesis.control import BuildContext
 from hypothesis.database import InMemoryExampleDatabase
 from hypothesis.extra.hypofuzz import provider
+from hypothesis.extra.hypofuzz.bayes import BehaviorRate
 from hypothesis.extra.hypofuzz.database import (
     ChoicesT,
     DatabaseEvent,
@@ -33,6 +35,7 @@ from hypothesis.extra.hypofuzz.database import (
 from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
 from hypothesis.extra.hypofuzz.provider import (
     HypofuzzProvider,
+    InputSource,
     QueuePriority,
     bucket_features,
 )
@@ -51,6 +54,7 @@ from hypothesis.internal.conjecture.provider_conformance import (
 from hypothesis.internal.reflection import function_digest
 
 from tests.common.debug import minimal
+from tests.hypofuzz.common import fuzz_target
 from tests.hypofuzz.strategies import nodes
 from tests.hypofuzz.test_database import observations
 
@@ -701,3 +705,121 @@ def test_treats_an_unclaimed_hole_as_a_misalignment(monkeypatch):
     ls, s = run((Hole(label=12345), *choices[1:]))
     assert isinstance(ls, list)
     assert isinstance(s, str)
+
+
+def _count_mutation(provider, n=1000):
+    return [provider._choose_source() for _ in range(n)].count(InputSource.MUTATION)
+
+
+def test_no_mutation_without_a_corpus():
+    provider = _data(random=Random(0)).provider
+    provider.source_rates[InputSource.MUTATION].update(behaviors=100, seconds=1)
+    assert _count_mutation(provider) == 0
+
+
+@pytest.mark.parametrize("scale", [0.001, 1, 1000])
+def test_favors_the_source_which_is_discovering_more(scale):
+    @given(st.integers())
+    def f(n):
+        pass
+
+    target = fuzz_target(f)
+    provider = target.provider
+    # the second run is to check that the first was stable
+    for _ in range(2):
+        target.run_one()
+    assert provider.corpus.fingerprints
+    provider.random = Random(0)
+
+    def observe(*, blackbox=None, mutation=None):
+        provider.source_rates = {source: BehaviorRate() for source in InputSource}
+        for source, behaviors in [
+            (InputSource.BLACKBOX, blackbox),
+            (InputSource.MUTATION, mutation),
+        ]:
+            if behaviors is not None:
+                provider.source_rates[source].update(
+                    behaviors=behaviors, seconds=100 * scale
+                )
+
+    # we still explore the source which looks worse
+    observe(blackbox=10, mutation=25)
+    assert 900 < _count_mutation(provider) < 1000
+    observe(blackbox=25, mutation=10)
+    assert 0 < _count_mutation(provider) < 100
+    observe(blackbox=0, mutation=0)
+    assert 400 < _count_mutation(provider) < 600
+    # and one which we haven't tried, however fast the test is
+    observe(mutation=40)
+    assert 500 < _count_mutation(provider) < 750
+
+
+@pytest.mark.parametrize("source", InputSource)
+def test_credits_the_source_of_each_input(source, monkeypatch):
+    # large enough that we won't draw the same value twice
+    @given(st.binary(min_size=16, max_size=16))
+    def f(b):
+        event(b.hex())
+        event(f"again {b.hex()}")
+
+    target = fuzz_target(f)
+    provider = target.provider
+    target.run_one()  # discovers something
+    target.run_one()  # and re-executes it for stability
+    _assert_priority(target, [])
+    # but we had no choice of source, because there was nothing to mutate
+    for rate in provider.source_rates.values():
+        assert rate.total_behaviors == rate.total_seconds == 0
+
+    # Before Python 3.12 we would trace functions defined here, but not a Mock, and
+    # they only run the first time, so each input would look unstable.
+    monkeypatch.setattr(provider, "_choose_source", Mock(return_value=source))
+    monkeypatch.setattr(
+        provider.corpus, "mutant", Mock(return_value=(b"0123456789abcdef",))
+    )
+    provider.source_rates = {source: BehaviorRate() for source in InputSource}
+    rate = provider.source_rates[source]
+    (other,) = (r for s, r in provider.source_rates.items() if s is not source)
+
+    target.run_one()
+    seconds = rate.total_seconds
+    assert seconds > 0
+    assert rate.total_behaviors == 0
+    _assert_priority(target, [QueuePriority.STABILITY])
+    target.run_one()
+    assert rate.total_behaviors == 2
+    # re-executing for stability isn't time spent on this source
+    assert rate.total_seconds == seconds
+    assert other.total_behaviors == other.total_seconds == 0
+
+
+def test_an_empty_mutant_is_a_fresh_input(monkeypatch):
+    @given(st.integers())
+    def f(n):
+        pass
+
+    target = fuzz_target(f)
+    provider = target.provider
+    for _ in range(2):
+        target.run_one()
+    choose = Mock(return_value=InputSource.MUTATION)
+    monkeypatch.setattr(provider, "_choose_source", choose)
+    monkeypatch.setattr(provider.corpus, "mutant", Mock(return_value=()))
+    before = provider.source_rates[InputSource.BLACKBOX].total_seconds
+    elapsed = provider.elapsed_time_mutated
+    target.run_one()
+    after = provider.source_rates[InputSource.BLACKBOX].total_seconds
+    assert after - before == pytest.approx(provider.elapsed_time_mutated - elapsed)
+
+
+def test_replayed_inputs_have_no_source():
+    @given(st.integers())
+    def f(n):
+        event(str(n))
+
+    target = fuzz_target(f)
+    target._execute_once(target.new_conjecture_data(choices=[10]))
+    target.run_one()
+    assert "event:10" in target.provider.corpus.behavior_counts
+    for rate in target.provider.source_rates.values():
+        assert rate.total_behaviors == rate.total_seconds == 0
