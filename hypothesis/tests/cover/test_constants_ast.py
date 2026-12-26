@@ -415,7 +415,7 @@ def test_cache_file_is_written_via_a_temporary_file(tmp_path, monkeypatch):
     try:
         assert constants_from_module(module) == Constants(integers={constant})
         source_hash = hashlib.sha1(p.read_bytes()).hexdigest()[:16]
-        cache_p = storage_directory("constants").path / f"{source_hash}_v2"
+        cache_p = storage_directory("constants").path / source_hash
         cached = _constants_from_source(cache_p.read_bytes(), limit=True)
     finally:
         set_hypothesis_home_dir(previous_home_dir)

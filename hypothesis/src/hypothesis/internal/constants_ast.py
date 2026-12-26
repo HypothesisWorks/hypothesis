@@ -256,8 +256,7 @@ def constants_from_module(module: ModuleType, *, limit: bool = True) -> Constant
     source_hash = hashlib.sha1(source_bytes).hexdigest()[:16]
     # separate cache files for each limit param. see discussion in pull/4398
     cache_dir = storage_directory("constants")
-    # _v2 because older files don't include patterns
-    cache_p = cache_dir.path / (source_hash + ("_v2" if limit else "_v2_nolimit"))
+    cache_p = cache_dir.path / (source_hash + ("" if limit else "_nolimit"))
     try:
         # We checked the limit before writing this file.
         return _constants_from_source(cache_p.read_bytes(), limit=False)
