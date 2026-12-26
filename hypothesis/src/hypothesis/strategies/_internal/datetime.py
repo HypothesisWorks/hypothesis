@@ -98,6 +98,8 @@ def _timezones_kind(strat):
     """Classify the values a timezones= strategy can generate: "none" if only
     None, "aware" if only tzinfo instances, or "unknown" if we can't tell."""
     strat = unwrap_strategies(strat)
+    if isinstance(strat, FilteredStrategy):
+        return _timezones_kind(strat.filtered_strategy)
     if isinstance(strat, SampledFromStrategy):
         maps = [f for name, f, _ in strat._transformations if name == "map"]
         if maps:

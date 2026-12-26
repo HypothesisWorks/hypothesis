@@ -160,6 +160,58 @@ def test_resolves_NDArray_with_non_numeric_dtype_union(union_dtype, expected_typ
         find_any(strat, lambda arr, expected=expected: arr.dtype.type == expected)
 
 
+@pytest.mark.skipif(NDArray is None, **needs_np_typing)
+@pytest.mark.parametrize(
+    "typ, kinds",
+    [
+        (np.generic, "?iufcmM"),
+        (np.number, "iufc"),
+        (np.integer, "iu"),
+        (np.signedinteger, "i"),
+        (np.unsignedinteger, "u"),
+        (np.inexact, "fc"),
+        (np.floating, "f"),
+        (np.complexfloating, "c"),
+        (typing.TypeVar("T", bound=np.floating), "f"),
+        (typing.TypeVar("T", np.float32, np.integer), "fiu"),
+        (typing.TypeVar("T"), "?iufcmM"),
+        (np.bool_ | np.floating, "?f"),
+    ],
+)
+def test_resolves_abstract_scalar_types(typ, kinds):
+    kinds = {"b" if k == "?" else k for k in kinds}
+    types = [typ]
+    if isinstance(typ, type) and typ is not np.generic:
+        types.append(
+            typ[typing.Any, typing.Any]
+            if typ is np.complexfloating
+            else typ[typing.Any]
+        )
+        assert_simple_property(st.from_type(typ), lambda x: x.dtype.kind in kinds)
+    for t in types:
+        for annotation in (NDArray[t], np.ndarray[typing.Any, np.dtype[t]]):
+            strat = st.from_type(annotation)
+            assert_simple_property(strat, lambda arr: arr.dtype.kind in kinds)
+            for kind in kinds:
+                find_any(strat, lambda arr, kind=kind: arr.dtype.kind == kind)
+
+
+@pytest.mark.parametrize("ndim", [0, 1, 2, 3])
+@pytest.mark.parametrize("args", [(), (np.dtype[np.float64],)])
+def test_resolves_ndarray_with_fixed_dimensions(ndim, args):
+    try:
+        annotation = np.ndarray[(tuple[(int,) * ndim], *args)]
+    except TypeError:
+        pytest.skip("this version of numpy requires a dtype argument")
+    assert_simple_property(st.from_type(annotation), lambda arr: arr.ndim == ndim)
+
+
+def test_resolves_ndarray_with_variable_dimensions():
+    strat = st.from_type(np.ndarray[tuple[int, ...], np.dtype[np.float64]])
+    find_any(strat, lambda arr: arr.ndim == 1)
+    find_any(strat, lambda arr: arr.ndim == 2)
+
+
 @pytest.mark.skipif(ArrayLike is None, **needs_np_typing)
 @given(arr_like=st.from_type(ArrayLike))
 def test_resolves_ArrayLike_type(arr_like):

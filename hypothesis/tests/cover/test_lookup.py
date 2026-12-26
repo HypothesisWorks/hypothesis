@@ -1136,6 +1136,11 @@ class _EmptyClass:
         pass
 
 
+class _NotResolvable:
+    def __init__(self, unannotated_required) -> None:
+        pass
+
+
 @pytest.mark.parametrize(
     "typ,repr_",
     [
@@ -1148,6 +1153,10 @@ class _EmptyClass:
         (
             st.SearchStrategy[str],
             "from_type(hypothesis.strategies.SearchStrategy[str])",
+        ),
+        (
+            _NotResolvable | None,
+            "from_type(tests.cover.test_lookup._NotResolvable | None)",
         ),
     ],
 )

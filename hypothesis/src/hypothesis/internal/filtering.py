@@ -261,6 +261,10 @@ def get_numeric_predicate_bounds(predicate: Predicate) -> ConstructivePredicate:
         if func in options:
             return ConstructivePredicate(options[func], None)
 
+    if hasattr(predicate, "__wrapped__"):
+        # inspect.getsource would show us the function this one wraps
+        return unchanged
+
     # This section is a little complicated, but stepping through with comments should
     # help to clarify it.  We start by finding the source code for our predicate and
     # parsing it to an abstract syntax tree; if this fails for any reason we bail out
