@@ -868,7 +868,7 @@ class HypothesisProvider(PrimitiveProvider):
                     if isinstance(pattern.pattern, pattern_type)
                     # Generating a match draws single characters or bytes, so we
                     # exclude those to avoid recursion.
-                    and constraints["max_size"] > 1
+                    and constraints.get("max_size") not in (0, 1)
                 ),
             )
 
