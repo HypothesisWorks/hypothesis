@@ -79,53 +79,54 @@ def test_can_draw_local_constants_string(monkeypatch, value):
 @pytest.mark.parametrize(
     "strategy, pattern",
     [
-        (st.text(), r"[a-f]{3}-\d{2}"),
-        (st.text(max_size=6), r"[a-f]{3}-\d{2}"),
-        (st.text(alphabet="abc-0123"), r"[a-f]{3}-\d{2}"),
         (st.text(), r"(['\"])\w{3}\1"),
+        (st.text("abc-0123", max_size=6), r"[a-f]{3}-\d{2}"),
         (st.binary(), rb"[a-f]{3}-\d{2}"),
     ],
 )
 def test_can_draw_matches_for_local_patterns(monkeypatch, strategy, pattern):
+    CONSTANTS_CACHE.cache.clear()
+    pattern = re.compile(pattern)
     monkeypatch.setattr(
         providers, "_get_local_constants", lambda: Constants(patterns={pattern})
     )
-    find_any(strategy, re.compile(pattern).fullmatch, settings(max_examples=5_000))
+    find_any(strategy, pattern.fullmatch, settings(max_examples=5_000))
 
 
 @pytest.mark.parametrize(
-    "strategy, pattern",
+    "pattern",
     [
-        (st.text("abc"), r"\d+"),  # incompatible with the alphabet
-        (st.text(), r"(?<=a+)b"),  # parses, but does not compile
-        (st.text(), r"a(?!b)b"),  # unsatisfiable
-        (st.text(), r"(?:(a)|b)\1"),  # sometimes refers to an unmatched group
-        (st.text(max_size=5), r"a{6,}"),  # too large for this strategy
-        (st.text(), r"[ab]{1000}"),  # too large to generate
-        (st.binary(max_size=5), rb"a{6,}"),
+        r"\d+",  # incompatible with the alphabet
+        r"(?:(a)|b)\1",  # sometimes refers to an unmatched group
+        r"a{6,}",  # too large for this strategy
+        r"[ab]{1000}",  # too large to generate
+        r"[ab]{10000}",  # an invalid strategy
+        r"(\w\w\w\w\w)?\1",  # an error from a strategy with a very long repr
+        r"(a+)+(?!b)b",  # takes exponential time to check for a match
     ],
 )
-def test_ignores_patterns_we_cannot_match(monkeypatch, strategy, pattern):
+def test_ignores_patterns_we_cannot_match(monkeypatch, pattern):
+    CONSTANTS_CACHE.cache.clear()
     monkeypatch.setattr(
-        providers, "_get_local_constants", lambda: Constants(patterns={pattern})
+        providers,
+        "_get_local_constants",
+        lambda: Constants(patterns={re.compile(pattern)}),
     )
     random = Random(0)
     for _ in range(200):
-        ConjectureData(random=random).draw(strategy)
+        ConjectureData(random=random).draw(st.text("abc", max_size=5))
+        ConjectureData(random=random).draw(st.text())
 
 
 def test_mutates_matches_for_local_patterns_into_near_misses(monkeypatch):
-    pattern = r"ORD-\d{4}-[A-F]{2}"
+    CONSTANTS_CACHE.cache.clear()
+    pattern = re.compile(r"ORD-\d{4}-[A-F]{2}")
     monkeypatch.setattr(
         providers, "_get_local_constants", lambda: Constants(patterns={pattern})
     )
     find_any(
         st.text(),
-        lambda s: (
-            s.startswith("ORD-")
-            and s.count("-") == 2
-            and re.fullmatch(pattern, s) is None
-        ),
+        re.compile(r"ORD-(\d{3}|\d{5})-[A-F]{2}").fullmatch,
         settings(max_examples=10_000),
     )
 

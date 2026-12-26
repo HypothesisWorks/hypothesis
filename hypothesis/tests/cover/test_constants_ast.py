@@ -11,6 +11,7 @@
 import ast
 import hashlib
 import inspect
+import re
 import subprocess
 import sys
 import tempfile
@@ -52,8 +53,8 @@ constants_classes = st.builds(
     strings=st.sets(constant_strings),
     patterns=st.sets(
         st.sampled_from(
-            [r"\d+", r"['\"]\\", "\n|\u2028é", rb"\w*", b"[\x00-\xff]", "a" * 50 + "?"]
-        )
+            [r"\d+", r"['\"]\\", "\n|\u2028é", b"[\x00-\xff]", "a" * 50 + "?"]
+        ).map(re.compile)
     ),
 )
 
@@ -305,11 +306,12 @@ def test_ignores_ast_parse_error(tmp_path):
 @given(constants_classes)
 def test_constant_visitor_roundtrips_string(constants):
     # our files in storage_directory("constants") rely on this roundtrip
-    roundtripped = _constants_from_source(_constants_file_str(constants), limit=True)
+    source = _constants_file_str(constants).encode()
+    roundtripped = _constants_from_source(source, limit=True)
     # short patterns are also collected as strings or bytes
     for p in constants.patterns:
-        if len(p) <= 20:
-            constants.add(p)
+        if len(p.pattern) <= 20:
+            constants.add(p.pattern)
 
     note(f"{constants=}")
     note(f"{roundtripped=}")
@@ -319,51 +321,40 @@ def test_constant_visitor_roundtrips_string(constants):
 @pytest.mark.parametrize(
     "source, expected",
     [
-        (r"a = r'\d+'", {r"\d+"}),
-        (r"a = R'\d+'", {r"\d+"}),
-        (r"a = rb'\d+'", {rb"\d+"}),
-        (r"a = Br'\d+'", {rb"\d+"}),
-        (r'a = r"""\d+"""', {r"\d+"}),
-        (r"a = f(r'\d+', r'\w')", {r"\d+", r"\w"}),
-        # column offsets are in utf-8 bytes
-        (r"a = 'é😍', r'\d+'", {r"\d+"}),
-        ("a = [\r\n    r'x+',\r\n]", {"x+"}),
+        (rb"a = r'\d+', Rb'\d+'", [r"\d+", rb"\d+"]),
+        (b'a = [\r\n    r"""x+""",\r\n]', ["x+"]),
+        # column offsets are in utf-8 bytes, whatever the encoding of the file
+        ("a = 'é😍', r'x+'".encode(), ["x+"]),
+        (b"# coding: latin-1\na = '\xe9', r'x+'", ["x+"]),
         # the first of several concatenated literals determines the prefix
-        (r"a = r'\d' '+'", {r"\d+"}),
-        (r"a = '\\d' r'+'", set()),
+        (rb"a = r'\d' '+'", [r"\d+"]),
+        (rb"a = '\\d' r'+'", []),
         # the following are ignored:
         # * non-raw strings
-        ("a = 'x+'", set()),
-        ("a = b'x+'", set()),
-        ("a = u'x+'", set()),
-        # * patterns which can only match themselves
-        ("a = r'abc'", set()),
+        (b"a = 'x+', b'x+'", []),
         # * invalid patterns, or those which emit a warning
-        ("a = r'(x+'", set()),
-        ("a = r'[[a]'", set()),
+        (b"a = r'(x+', r'[[a]', rb'[a||b]'", []),
+        # * patterns with large repeats
+        (b"a = r'x{10000}', r'(?:a{1000}){1000}'", []),
         # * long patterns
-        (f"a = r'{'x' * 100}+'", set()),
+        (b"a = r'" + b"x" * 100 + b"+'", []),
         # * docstrings and f-strings
-        ("r'x+'", set()),
-        ("a = rf'x+{y}'", set()),
+        (b"r'x+'", []),
+        (b"a = rf'x+{y}'", []),
     ],
 )
 def test_collects_patterns_from_raw_strings(source, expected):
-    assert _constants_from_source(source, limit=True).patterns == expected
-    assert _constants_from_source(source.encode(), limit=True).patterns == expected
+    patterns = _constants_from_source(source, limit=True).patterns
+    assert patterns == {re.compile(p) for p in expected}
 
 
-def test_collects_patterns_with_declared_encoding():
-    source = "# coding: latin-1\na = 'é', r'é+'".encode("latin-1")
-    assert _constants_from_source(source, limit=True).patterns == {"é+"}
-
-
-def test_patterns_count_towards_limit():
+def test_limits_patterns_separately():
     # too long to be collected as strings
     patterns = [f"r'{i:030}+'" for i in range(ConstantVisitor.CONSTANTS_LIMIT + 1)]
-    source = f"a = [{', '.join(patterns)}]"
-    assert _constants_from_source(source, limit=True) == Constants()
-    assert len(_constants_from_source(source, limit=False).patterns) == len(patterns)
+    source = f"a = [{', '.join(patterns)}, 1234]".encode()
+    constants = _constants_from_source(source, limit=True)
+    assert len(constants.patterns) == ConstantVisitor.CONSTANTS_LIMIT
+    assert constants.integers == {1234}
 
 
 def test_too_many_constants():
@@ -377,12 +368,12 @@ def test_too_many_constants():
         visitor.visit(ast.parse(s))
 
     # and also _constants_from_source should return empty on too many constants
-    assert _constants_from_source(s, limit=True) == Constants()
+    assert _constants_from_source(s.encode(), limit=True) == Constants()
 
     # but it parses fine with limit=False
     visitor = ConstantVisitor(limit=False)
     visitor.visit(ast.parse(s))
-    assert _constants_from_source(s, limit=False) == Constants(
+    assert _constants_from_source(s.encode(), limit=False) == Constants(
         integers=set(range(1000, 1000 + ConstantVisitor.CONSTANTS_LIMIT + 1))
     )
 

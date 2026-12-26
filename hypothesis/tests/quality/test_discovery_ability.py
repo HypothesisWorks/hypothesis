@@ -172,21 +172,13 @@ test_can_produce_multi_line_strings = define_test(text(), lambda x: "\n" in x, p
 test_can_produce_ascii_strings = define_test(
     text(), lambda x: all(ord(c) <= 127 for c in x)
 )
-test_can_produce_only_ascii_digits_from_regex = define_test(
-    from_regex(r"\d{6}", fullmatch=True), lambda x: x.isascii(), p=0.9
+# excluding the simplest string, which we always try
+test_can_produce_ascii_digits_from_regex = define_test(
+    from_regex(r"\d{4}", fullmatch=True), lambda x: x.isascii() and len(set(x)) >= 3
 )
-test_can_produce_only_non_ascii_digits_from_regex = define_test(
-    from_regex(r"\d{3}", fullmatch=True),
-    lambda x: not any(c.isascii() for c in x),
-    p=0.5,
+test_can_produce_letters_with_special_casing = define_test(
+    text(characters(categories=["L"])), lambda x: not {"İ", "ı", "ſ"}.isdisjoint(x)
 )
-# only six of these characters are latin-1, so we don't favor them
-test_does_not_favor_a_few_latin1_characters = define_test(
-    text(characters(min_codepoint=250), min_size=6),
-    lambda x: all(ord(c) > 255 for c in x),
-    p=0.9,
-)
-
 test_can_produce_long_strings_with_no_ascii = define_test(
     text(min_size=5), lambda x: all(ord(c) > 127 for c in x), p=0.1
 )

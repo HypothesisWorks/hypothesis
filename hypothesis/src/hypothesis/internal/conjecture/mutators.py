@@ -148,17 +148,11 @@ def edit_string(choices: ChoicesT, random: Random) -> ChoicesT | None:
     index = random.choice(indices)
     # str or bytes, but mypy can't tell that slices of it are the same type
     value: Any = choices[index]
-    at = random.randrange(len(value))
-    edit = random.choice(("delete", "repeat", "replace"))
-    if edit == "delete":
-        mutant = value[:at] + value[at + 1 :]
-    elif edit == "repeat":
-        mutant = value[: at + 1] + value[at:]
-    else:
-        # We don't know which characters are allowed here, so we only use those
-        # which are already in the string.
-        other = random.randrange(len(value))
-        mutant = value[:at] + value[other : other + 1] + value[at + 1 :]
+    # We don't know which characters are allowed here, so we only use those which
+    # are already in the string.
+    at, other = random.choices(range(len(value)), k=2)
+    new = random.choice((value[:0], value[at : at + 1] * 2, value[other : other + 1]))
+    mutant = value[:at] + new + value[at + 1 :]
     return (*choices[:index], mutant, *choices[index + 1 :])
 
 
