@@ -164,6 +164,7 @@ their individual contributions.
 * `Nick Muoh <https://github.com/OdinTech3>`_ (nickspirit3@gmail.com)
 * `Nicolas Erni <https://www.github.com/ThunderKey>`_
 * `Nikita Sobolev <https://github.com/sobolevn>`_ (mail@sobolevn.me)
+* `Nikolai Khalatiani <https://github.com/nikakhalatiani>`_
 * `Oleg Höfling <https://github.com/hoefling>`_ (oleg.hoefling@gmail.com)
 * `patrick-immometrica <https://github.com/patrick-immometrica>`_
 * `Paul Ganssle <https://ganssle.io>`_ (paul@ganssle.io)

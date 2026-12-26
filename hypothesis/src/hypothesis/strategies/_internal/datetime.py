@@ -14,7 +14,7 @@ import sys
 import time
 import warnings
 import zoneinfo
-from functools import cache, lru_cache, partial
+from functools import cache, cached_property, lru_cache, partial
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, overload
@@ -23,7 +23,6 @@ from hypothesis.errors import InvalidArgument
 from hypothesis.internal.conjecture.choice import Impossible, InvertResultT
 from hypothesis.internal.conjecture.junkdrawer import exclude_from_timing
 from hypothesis.internal.validation import check_type, check_valid_interval
-from hypothesis.strategies._internal.core import sampled_from
 from hypothesis.strategies._internal.lazy import unwrap_strategies
 from hypothesis.strategies._internal.misc import just, none, nothing
 from hypothesis.strategies._internal.strategies import (
@@ -32,6 +31,7 @@ from hypothesis.strategies._internal.strategies import (
     SampledFromStrategy,
     SearchStrategy,
     current_filter_call_site,
+    filter_not_satisfied,
     one_of,
 )
 from hypothesis.strategies._internal.utils import defines_strategy
@@ -1278,6 +1278,38 @@ def _valid_key_cacheable(tzpath, key):
             return False
 
 
+# Zones with unusual rules, which we generate much more often than their share
+# of all the names, so that tests are likely to meet them.
+_UNUSUAL_TIMEZONES = (
+    "Africa/Casablanca",  # negative DST during Ramadan, from 2019 to 2026
+    "Africa/Windhoek",  # negative DST, from 1994 to 2017
+    "Antarctica/Troll",  # two hours of DST
+    "Australia/Lord_Howe",  # half an hour of DST
+    "Europe/Dublin",  # negative DST, in winter
+    "Europe/Lisbon",  # has changed its standard offset several times
+    "Pacific/Apia",  # skipped the 30th of December 2011
+)
+
+
+class TimezoneKeyStrategy(SampledFromStrategy):
+    """sampled_from(), but picking the unusual zones much more often."""
+
+    @cached_property
+    def _weights(self):
+        # About one draw in three is one of the unusual zones.
+        unusual = [i for i, k in enumerate(self.elements) if k in _UNUSUAL_TIMEZONES]
+        return {i: 1 / 3 / len(unusual) for i in unusual}
+
+    def do_filtered_draw(self, data):
+        i = data.draw_integer(0, len(self.elements) - 1, weights=self._weights)
+        result = self.get_element(i, data)
+        if result is not filter_not_satisfied:
+            return result
+        # A .filter() rejected our weighted draw.  sampled_from() retries, and
+        # can find the allowed elements even if there are very few of them.
+        return super().do_filtered_draw(data)
+
+
 def _timezone_key_strategies(*, allow_prefix):
     """SampledFromStrategy branches for IANA keys: plain keys first, then one
     branch per allowed prefix, with the prefix applied as a sampled_from
@@ -1297,15 +1329,23 @@ def _timezone_key_strategies(*, allow_prefix):
     def valid_key(key):
         return key == "UTC" or _valid_key_cacheable(zoneinfo.TZPATH, key)
 
-    # TODO: work out how to place a higher priority on "weird" timezones
-    # For details see https://github.com/HypothesisWorks/hypothesis/issues/2414
-    plain = [key for key in available_timezones if valid_key(key)]
-    branches = [sampled_from(plain)]
+    def shrink_order(key):
+        if key == "UTC" or key.startswith("Etc/"):  # fixed offsets
+            return 0
+        if key == "localtime":
+            # There is no posix/localtime.  Keeping it last means that all other
+            # names have the same index with and without a prefix, so that we
+            # can shrink the prefix away.
+            return 3
+        return 2 if key in _UNUSUAL_TIMEZONES else 1
+
+    plain = sorted(filter(valid_key, available_timezones), key=shrink_order)
+    branches = [TimezoneKeyStrategy(plain)]
     if allow_prefix:
         for prefix in ("posix", "right"):
             keys = [key for key in plain if valid_key(f"{prefix}/{key}")]
             if keys:
-                branches.append(sampled_from(keys).map(f"{prefix}/{{}}".format))
+                branches.append(TimezoneKeyStrategy(keys).map(f"{prefix}/{{}}".format))
     return branches
 
 
