@@ -396,13 +396,46 @@ def compile_requirements(*, upgrade=False):
     else:
         extra = []
 
+    # Unlike our other lockfiles, the constraints have to work on every version of
+    # Python that we support, so we need uv to resolve them for all versions at once.
+    command = [
+        "uv",
+        "pip",
+        "compile",
+        "--universal",
+        "--python-version=3.11",  # the oldest version that we support
+        "--all-extras",
+        "--no-emit-package=hypothesis",  # we always test our local version
+        *(["--upgrade"] if upgrade else []),
+        "requirements/constraints.in",
+        "hypothesis/pyproject.toml",
+        "--output-file=requirements/constraints.txt",
+    ]
+    subprocess.run(
+        command,
+        check=True,
+        cwd=ROOT,
+        env={
+            "UV_CUSTOM_COMPILE_COMMAND": "./build.sh upgrade-requirements",
+            **os.environ,
+        },
+    )
+
     for f in Path("requirements").glob("*.in"):
+        if f.name == "constraints.in":
+            continue
         out_file = f.with_suffix(".txt")
+        # tools.in needs an older numpy than we test with, see constraints.in
+        if f.name == "tools.in":
+            constraints = []
+        else:
+            constraints = ["--constraint", "requirements/constraints.txt"]
         pip_tool(
             "pip-compile",
             "--allow-unsafe",  # future default, not actually unsafe
             "--resolver=backtracking",  # new pip resolver, default in pip-compile 7+
             *extra,
+            *constraints,
             str(f),
             "hypothesis/pyproject.toml",
             "--output-file",
