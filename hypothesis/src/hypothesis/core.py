@@ -2159,7 +2159,7 @@ def given(
 
         # only raise if the same thread uses two different executors, not if two
         # different threads use different executors.
-        thread_local = ThreadLocal(prev_self=lambda: not_set)
+        thread_local = ThreadLocal(prev_executor=lambda: not_set)
         # maps thread_id to whether that thread overlaps in execution with any
         # other thread in this @given. We use this to detect whether an @given is
         # being run from multiple different threads at once, which informs
@@ -2242,14 +2242,16 @@ def given(
 
                 nonlocal thread_local
                 # Check selfy really is self (not e.g. a mock) before we health-check
-                cur_self = (
-                    stuff.selfy
+                # Compare types, because test runners create a new instance of the
+                # class each time they run (or re-run) the same test.
+                cur_executor = (
+                    type(stuff.selfy)
                     if getattr(type(stuff.selfy), test.__name__, None) is wrapped_test
                     else None
                 )
-                if thread_local.prev_self is not_set:
-                    thread_local.prev_self = cur_self
-                elif cur_self is not thread_local.prev_self:
+                if thread_local.prev_executor is not_set:
+                    thread_local.prev_executor = cur_executor
+                elif cur_executor is not thread_local.prev_executor:
                     fail_health_check(
                         settings,
                         f"The method {test.__qualname__} was called from multiple "

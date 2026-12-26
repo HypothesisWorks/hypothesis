@@ -163,11 +163,26 @@ class sample_test_runner:
         pass
 
 
+class sample_test_runner_subclass(sample_test_runner):
+    pass
+
+
 def test_differing_executors_fails_health_check():
     sample_test_runner().test()
     msg = re.escape(str(HealthCheck.differing_executors))
     with pytest.raises(FailedHealthCheck, match=msg):
-        sample_test_runner().test()
+        sample_test_runner_subclass().test()
+
+
+def test_can_rerun_test_on_new_instance_of_same_class():
+    # as when using e.g. pytest-rerunfailures or pytest-repeat
+    class Runner:
+        @given(st.none())
+        def test(self, _):
+            pass
+
+    Runner().test()
+    Runner().test()
 
 
 def test_it_is_an_error_to_suppress_non_iterables():
