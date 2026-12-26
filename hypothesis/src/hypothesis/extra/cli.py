@@ -234,7 +234,8 @@ else:
 
     def _refactor(func, fname):
         try:
-            oldcode = Path(fname).read_text(encoding="utf-8")
+            # as bytes, to preserve the newlines
+            oldcode = Path(fname).read_bytes().decode()
         except (OSError, UnicodeError) as err:
             # Permissions or encoding issue, or file deleted, etc.
             return f"skipping {fname!r} due to {err}"
@@ -255,7 +256,7 @@ else:
             raise
 
         if newcode != oldcode:
-            Path(fname).write_text(newcode, encoding="utf-8")
+            Path(fname).write_bytes(newcode.encode())
 
     @main.command()  # type: ignore  # Click adds the .command attribute
     @click.argument("path", type=str, required=True, nargs=-1)
@@ -305,7 +306,7 @@ else:
         errors.discard(None)
         for msg in errors:
             print(msg, file=sys.stderr)
-        return 1 if errors else 0
+        sys.exit(bool(errors))
 
     @main.command()  # type: ignore  # Click adds the .command attribute
     @click.argument("func", type=obj_name, required=True, nargs=-1)
