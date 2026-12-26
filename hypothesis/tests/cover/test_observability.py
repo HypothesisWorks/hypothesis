@@ -1278,4 +1278,7 @@ def test_bad_repr_does_not_fail_the_test():
 
     test_cases = [tc for tc in observations if tc.type == "test_case"]
     assert {tc.status for tc in test_cases} == {"passed"}
-    assert {tc.representation for tc in test_cases} == {"f(...)"}
+    expected = {"f(...)"}
+    if settings.get_current_profile_name() == "crosshair":
+        expected.add("f(\n    x=<symbolic>,\n)")
+    assert {tc.representation for tc in test_cases} == expected

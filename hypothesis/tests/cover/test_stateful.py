@@ -91,12 +91,12 @@ class PreconditionMachine(RuleBasedStateMachine):
     @rule(num=integers())
     @precondition(lambda self: self.num != 0)
     def div_by_precondition_after(self, num):
-        self.num = num / self.num
+        self.num = num // self.num
 
     @precondition(lambda self: self.num != 0)
     @rule(num=integers())
     def div_by_precondition_before(self, num):
-        self.num = num / self.num
+        self.num = num // self.num
 
 
 TestPrecondition = PreconditionMachine.TestCase
