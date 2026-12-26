@@ -132,7 +132,6 @@ class OverviewWebsocket(HypofuzzWebsocket):
                         if test.fatal_failure is None
                         else dashboard_fatal_failure(test.fatal_failure)
                     ),
-                    "stability": test.stability,
                 }
                 for test in tests.copy().values()
             ],
@@ -148,6 +147,7 @@ class OverviewWebsocket(HypofuzzWebsocket):
                     nodeid=test.nodeid,
                     worker_uuid=worker_uuid,
                     reports=[dashboard_report(report) for report in reports],
+                    stability=test.stability,
                 )
                 await self.send_event(report_event)
 
@@ -181,7 +181,6 @@ class TestWebsocket(HypofuzzWebsocket):
                         if test.fatal_failure is None
                         else dashboard_fatal_failure(test.fatal_failure)
                     ),
-                    "stability": test.stability,
                 }
             ],
         )
@@ -195,6 +194,7 @@ class TestWebsocket(HypofuzzWebsocket):
                 nodeid=test.nodeid,
                 worker_uuid=worker_uuid,
                 reports=[dashboard_report(report) for report in reports],
+                stability=test.stability,
             )
             await self.send_event(report_event)
 

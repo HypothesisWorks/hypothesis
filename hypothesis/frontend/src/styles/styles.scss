@@ -80,10 +80,10 @@ $mobile-breakpoint: 768px;
             margin-bottom: 1rem;
             flex-wrap: wrap;
 
-            // allow test link to shrink more than the pill. prevents the pill
-            // overflowing to next line
+            // allow test link to shrink more than the pills, which only overflow to
+            // the next line if there would be very little space for the link
             .test__link {
-                flex: 1;
+                flex: 1 1 12rem;
             }
         }
 
@@ -278,6 +278,13 @@ $mobile-breakpoint: 768px;
     &__neutral {
         background: $color-neutral;
     }
+}
+
+.test__pills {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.4rem;
 }
 
 .test__link {

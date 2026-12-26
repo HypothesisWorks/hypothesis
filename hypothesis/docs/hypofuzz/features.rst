@@ -25,6 +25,37 @@ The HypoFuzz dashboard shows the current state of the fuzzing campaign overall, 
 to show more information.
 
 
+Coverage stability
+~~~~~~~~~~~~~~~~~~
+
+HypoFuzz works best if running the same input again gives the same
+:doc:`behaviors <behavior>`.  The dashboard shows the *stability* of each test:
+the percentage of inputs for which this is true, among a sample of recently
+generated inputs which we ran a second time.
+
+- **100%**, shown as a checkmark, is stable.  We ignore a single unstable input,
+  which might just have filled a cache.
+- **85% to 99%** is "Unstable".  HypoFuzz still works, but less efficiently.
+- **Below 85%** is "Very unstable", and HypoFuzz might struggle to make progress.
+
+We show a dash until we have checked at least 20 inputs.
+
+Stability is about *coverage*, while :doc:`flakiness </tutorial/flaky>` is about
+the *outcome*.  Stability is mostly a matter of efficiency, because HypoFuzz only
+keeps an input to mutate later if it has the same behaviors twice; but flakiness
+means that your test is broken.
+
+They often have the same causes though: anything which affects your code, but is
+not part of the input.  For stability, that includes lazy initialization and caches
+such as :func:`python:functools.lru_cache`.  Clear caches and reset other state
+inside the test function, because function-scoped fixtures are not run again for
+each input.
+
+To narrow down the cause, open the page for that test and select "Rolling"
+observations.  Click on "unstable" in the "Stability" chart to show only those
+inputs, and look for what they have in common under "Test cases".
+
+
 Fuzzer details
 --------------
 
