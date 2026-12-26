@@ -193,6 +193,10 @@ class HypofuzzProvider(PrimitiveProvider):
     # indicates that we should spend no more than 1% of elapsed time on observation
     # stability re-execution
     OBSERVATION_REEXECUTION_LIMIT: float = 0.02
+    # We re-execute inputs with a new combination of known behaviors this many times
+    # as often as a re-execution turns out to be unstable - so if that's at least one
+    # in ten, we check them all.
+    REEXECUTION_FACTOR: float = 10
 
     def __init__(
         self,
@@ -272,6 +276,10 @@ class HypofuzzProvider(PrimitiveProvider):
         # startup
         self._errored_in_startup = False
         self.most_recent_observation: TestCaseObservation | None = None
+        # how many inputs we've re-executed for stability, and how many of those had
+        # different behaviors the second time.
+        self.count_reexecuted: int = 0
+        self.count_unstable: int = 0
         # used to limit the time spent in re-executing observations for stability.
         self._time_in_observation_stability: float = 0.0
 
@@ -711,6 +719,18 @@ class HypofuzzProvider(PrimitiveProvider):
                 choices,
             )
 
+    def _should_check_stability(self, behaviors: Set[Behavior]) -> bool:
+        """Whether to re-execute an input which would change our coverage, before
+        we add it to the corpus."""
+        assert self.corpus is not None
+        if not behaviors <= self.corpus.behavior_counts.keys():
+            return True
+        # This is only a new combination of behaviors, or a smaller input for one.
+        # Some tests have very many of those, and adding an unstable one does little
+        # harm, so check just enough of them to know whether this test is unstable.
+        p_unstable = (self.count_unstable + 1) / (self.count_reexecuted + 1)
+        return self.random.random() < p_unstable * self.REEXECUTION_FACTOR
+
     def _save_observation(
         self, observation: TestCaseObservation, *, stability: Stability | None
     ) -> None:
@@ -802,13 +822,16 @@ class HypofuzzProvider(PrimitiveProvider):
         new_behavior = False
         new_fingerprint = False
         coverage_observation = observation
-        # only add coverage from stable re-executions.
+        # only add new behaviors from stable re-executions.
         # TODO if only *some* of the behaviors/fingerprints are stable,
         # we want to add just those, rather than discarding the entire
         # coverage set if anything doesn't match.
         consider_corpus_coverage = False
         if self._state.priority is QueuePriority.STABILITY:
             assert self._state.extra_queue_data is not None
+            self.count_reexecuted += 1
+            if behaviors != self._state.extra_queue_data["behaviors"]:
+                self.count_unstable += 1
             if "covering" in self._state.extra_queue_data["reasons"]:
                 if (
                     behaviors == self._state.extra_queue_data["behaviors"]
@@ -834,16 +857,26 @@ class HypofuzzProvider(PrimitiveProvider):
                 self._time_in_observation_stability += elapsed_time
 
         elif self.corpus.would_change_coverage(behaviors, observation=observation):
-            # if the replay has the same behaviors and fingerprint,
-            # add to corpus on that iteration. if unstable, enqueue again to determine
-            # stable vs pseudostable vs unstable (due to caching behavior etc).
-            # don't add coverage to the corpus this time around. We'll do that when
-            # re-executing for stability.
-            queue_for_stability.add("covering")
+            if (
+                status is Status.VALID
+                # in which case we'll re-execute it regardless
+                and not (
+                    self._state.save_rolling_observation
+                    and self._state.rolling_observation_stability
+                )
+                and not self._should_check_stability(behaviors)
+            ):
+                consider_corpus_coverage = True
+            else:
+                # if the replay has the same behaviors and fingerprint,
+                # add to corpus on that iteration. if unstable, enqueue again to
+                # determine stable vs pseudostable vs unstable (due to caching
+                # behavior etc). don't add coverage to the corpus this time around.
+                # We'll do that when re-executing for stability.
+                queue_for_stability.add("covering")
 
         if consider_corpus_coverage:
             assert coverage_observation.metadata.choice_nodes is not None
-            assert self._state.extra_queue_data is not None
             choices = tuple(n.value for n in coverage_observation.metadata.choice_nodes)
             self.corpus.consider_coverage(
                 behaviors,
@@ -856,15 +889,17 @@ class HypofuzzProvider(PrimitiveProvider):
             )
             discovered = len(self.corpus.behavior_counts) - behaviors_before
             new_behavior = discovered > 0
-            self.behaviors_by_origin[
-                self._state.extra_queue_data["origin"]
-            ] += discovered
-            source = self._state.extra_queue_data["source"]
-            if source is not None:
-                # we counted the time this took when we first ran it
-                self.source_rates[source].update(behaviors=discovered, seconds=0)
             new_fingerprint = fingerprints_before != len(self.corpus.fingerprints)
             if new_behavior:
+                # we always re-execute for these, so the queue knows where they're from
+                assert self._state.extra_queue_data is not None
+                self.behaviors_by_origin[
+                    self._state.extra_queue_data["origin"]
+                ] += discovered
+                source = self._state.extra_queue_data["source"]
+                if source is not None:
+                    # we counted the time this took when we first ran it
+                    self.source_rates[source].update(behaviors=discovered, seconds=0)
                 self.since_new_behavior = 0
 
         # always consider executions for failures in the corpus, regardless of
@@ -884,25 +919,22 @@ class HypofuzzProvider(PrimitiveProvider):
             # this was a "useful" / mutated / not-replayed-from-a-queue input.
             self.elapsed_time_mutated += elapsed_time
             self.status_counts_mutated[status] += 1
-            # we only count new coverage when executing for stability, in which
+            # we only count new behaviors when executing for stability, in which
             # case priority would be QueuePriority.STABILITY. This means that
             # our metrics are one input behind in the stable case, but also that
             # we don't reset to 0 in the unstable case.
             assert not new_behavior
-            assert not new_fingerprint
             self.since_new_behavior += 1
-            # we only consider corpus coverage in ReplayPriority.STABILITY
-            assert not consider_corpus_coverage
             if (
-                not self.corpus.would_change_coverage(
+                not consider_corpus_coverage
+                and not self.corpus.would_change_coverage(
                     behaviors, observation=observation
                 )
                 and observation.metadata.data_status >= Status.VALID
             ):
                 # * If an input had new or improved coverage, then it was already
-                #   considered for coverage, which already update behavior counts.
-                #   (we have to update behavior counts when adding coverage, so
-                #   that clearing behavior_counts maintains the correct keys).
+                #   considered for coverage, which already updated behavior counts,
+                #   or will be once we have re-executed it.
                 # * If an input does not have new or improved coverage, then we
                 #   still want to update the behavior counts for the observed
                 #   behaviors. We do so here.

@@ -605,6 +605,43 @@ def test_ignores_coverage_which_does_not_reproduce():
     assert "event:first call" not in target.provider.corpus.behavior_counts
 
 
+@pytest.mark.parametrize("p_unstable", [0, 0.3])
+def test_rarely_checks_combinations_of_behaviors_if_a_test_is_stable(p_unstable):
+    random = Random(0)
+
+    @given(st.integers(0, 1023))
+    def test_a(flags):
+        for i in range(10):
+            if flags & (1 << i):
+                event(f"flag {i}")
+        event(f"unstable {random.random() < p_unstable}")
+
+    target = FuzzTarget.from_hypothesis_test(
+        test_a, database=HypofuzzDatabase(InMemoryExampleDatabase())
+    )
+    target._enter_fixtures()
+    provider = target.provider
+    was_checking = False
+    for _ in range(1000):
+        known = set(provider.corpus.behavior_counts) if provider.corpus else set()
+        target.run_one()
+        # we never believe in a new behavior until we've seen it twice
+        if provider.corpus.behavior_counts.keys() - known:
+            assert was_checking
+        was_checking = bool(provider._choices_queue)
+    provider.corpus._check_invariants()
+
+    n_fingerprints = len(provider.corpus.fingerprints)
+    assert n_fingerprints > 100
+    if p_unstable:
+        # we checked everything that we kept, as well as those which we didn't
+        assert provider.count_reexecuted >= n_fingerprints + provider.count_unstable
+        assert provider.count_unstable > 0
+    else:
+        assert provider.count_reexecuted < n_fingerprints / 2
+        assert provider.count_unstable == 0
+
+
 def test_replays_what_other_workers_add_to_the_corpus():
     @given(st.integers())
     def test_a(n):
