@@ -8,12 +8,16 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import importlib
 import re
+import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 
+from hypothesis import given, strategies as st
 from hypothesis.extra._patching import (
     FAIL_MSG,
     HEADER,
@@ -22,6 +26,7 @@ from hypothesis.extra._patching import (
     make_patch,
 )
 from hypothesis.internal.compat import WINDOWS
+from hypothesis.stateful import RuleBasedStateMachine, get_state_machine_test, rule
 
 from .callables import WHERE, BlankLines, Cases, covered, fn, undef_name
 from .toplevel import WHERE_TOP, fn_top
@@ -190,22 +195,22 @@ def test_invalid_syntax_cases_dropped(n):
 
 
 def test_no_example_for_data_strategy():
-    assert get_patch_for(fn, [("fn(data=data(...))", "msg")]) is None
+    assert get_patch_for(fn, [("fn(x=data(...))", "msg")]) is None
     assert get_patch_for(fn, [("fn(123, data(...))", "msg")]) is None
 
-    assert get_patch_for(fn, [("fn(data='data(...)')", "msg")]) is not None
+    assert get_patch_for(fn, [("fn(x='data(...)')", "msg")]) is not None
     assert get_patch_for(fn, [("fn(Foo(data=data(...)))", "msg")]) is not None
 
 
 def test_patch_order_preserved():
-    _fname, _before, after = get_patch_for(fn, [("fn(a=1)", "msg"), ("fn(b=2)", "msg")])
+    _fname, _before, after = get_patch_for(fn, [("fn(x=1)", "msg"), ("fn(x=2)", "msg")])
     assert after.startswith(
-        '@given(st.integers())\n@example(a=1).via("msg")\n@example(b=2).via("msg")'
+        '@given(st.integers())\n@example(x=1).via("msg")\n@example(x=2).via("msg")'
     )
 
-    _fname, _before, after = get_patch_for(fn, [("fn(b=2)", "msg"), ("fn(a=1)", "msg")])
+    _fname, _before, after = get_patch_for(fn, [("fn(x=2)", "msg"), ("fn(x=1)", "msg")])
     assert after.startswith(
-        '@given(st.integers())\n@example(b=2).via("msg")\n@example(a=1).via("msg")'
+        '@given(st.integers())\n@example(x=2).via("msg")\n@example(x=1).via("msg")'
     )
 
 
@@ -214,6 +219,56 @@ def test_deduplicates_examples():
     where, _, after = get_patch_for(tst, [example, example])
     assert Path(where) == WHERE
     assert after.count(expected.lstrip("+")) == 1
+
+
+def test_only_includes_arguments_from_given():
+    # including if we can't parse the others, and then without any duplicates
+    examples = [
+        "fn(\n    self=<Test(\n        x=1)>,\n    x=[2],\n)",
+        "fn(\n    x=[2],\n    p=<object object at 0x7f>,  # comment\n)",
+    ]
+    _fname, before, after = get_patch_for(fn, [(ex, "msg") for ex in examples])
+    assert set(after.splitlines()) - set(before.splitlines()) == {
+        '@example(x=[2]).via("msg")'
+    }
+    assert after.count("@example(x=[2])") == 1
+
+
+IDENTICAL_METHODS = """\
+from hypothesis import example, given, strategies as st
+
+class TestA:
+    @given(st.integers())
+    def test(self, n):
+        pass
+
+class TestB:
+    @given(st.integers())
+    def test(self, n):
+        pass
+"""
+
+
+def test_patches_the_right_one_of_identical_methods(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "identical_methods.py"
+    path.write_text(IDENTICAL_METHODS, encoding="utf-8")
+    monkeypatch.syspath_prepend(tmp_path)
+    module = importlib.import_module("identical_methods")
+    monkeypatch.setitem(sys.modules, "identical_methods", module)
+
+    triples = [
+        get_patch_for(cls.test, [(f"test(\n    self=<x>,\n    n={n},\n)", FAIL_MSG)])
+        for n, cls in enumerate([module.TestA, module.TestB])
+    ]
+    for chosen in ([1], [0, 1], [1, 0]):
+        patch = make_patch([triples[i] for i in chosen])
+        subprocess.run(["git", "apply"], input=patch.encode(), check=True)
+        a, b = path.read_text(encoding="utf-8").split("class TestB:")
+        assert ("@example(n=0)" in a) == (0 in chosen)
+        assert "@example(n=1)" in b
+        assert "@example(n=1)" not in a
+        path.write_text(IDENTICAL_METHODS, encoding="utf-8")
 
 
 def test_irretrievable_callable():
@@ -225,6 +280,65 @@ def test_irretrievable_callable():
     finally:
         fn.__module__ = old_module
     assert triple is None
+
+
+def test_no_patch_for_stateful_tests():
+    class Machine(RuleBasedStateMachine):
+        @rule()
+        def step(self):
+            pass
+
+    test = get_state_machine_test(Machine)
+    example = "state = Machine()\nstate.step()\nstate.teardown()"
+    assert get_patch_for(test, [(example, FAIL_MSG)]) is None
+
+
+def test_no_patch_if_source_is_missing():
+    namespace = {"given": given, "st": st, "__name__": __name__}
+    exec("@given(st.integers())\ndef not_in_a_file(x): pass", namespace)
+    example = ("not_in_a_file(x=1)", FAIL_MSG)
+    assert get_patch_for(namespace["not_in_a_file"], [example]) is None
+
+
+def test_does_not_repeat_existing_examples():
+    example = ("covered(x=1)", "covering example")
+    _fname, before, after = get_patch_for(covered, [example])
+    assert before == after
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("from hypothesis import given\n", "from hypothesis import example, given\n"),
+        (
+            "from hypothesis import (\n    given,\n)\n",
+            "from hypothesis import (\n    example, given,\n)\n",
+        ),
+        ("from hypothesis import example, given\n", None),
+        ("from hypothesis import *\n", None),
+    ],
+)
+def test_make_patch_imports_example(tmp_path, monkeypatch, before, after):
+    monkeypatch.chdir(tmp_path)
+    path = Path("example.py")
+    code = "@given()\ndef f(): pass\n"
+    path.write_text(before + code, encoding="utf-8")
+    new = f"@example()\n{code}"
+    patch = make_patch([("example.py", code, new)])
+    subprocess.run(["git", "apply"], input=patch.encode(), check=True)
+    assert path.read_text(encoding="utf-8") == (after or before) + new
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_make_patch_keeps_unusual_newlines(tmp_path, monkeypatch, newline):
+    monkeypatch.chdir(tmp_path)
+    path = Path("example.py")
+    code = "a = 1\n\f\nb = '\u2028'\nc = 2\n".replace("\n", newline)
+    path.write_bytes(code.encode())
+    patch = make_patch([("example.py", "c = 2\n", "x = 0\nc = 3\n")])
+    subprocess.run(["git", "apply"], input=patch.encode(), check=True)
+    expected = code.replace("c = 2", f"x = 0{newline}c = 3")
+    assert path.read_bytes().decode() == expected
 
 
 TESTSCRIPT_DUMPS_PATCH = """

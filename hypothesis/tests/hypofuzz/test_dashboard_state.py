@@ -498,7 +498,7 @@ def test_patching_worker(monkeypatch, tmp_path):
     monkeypatch.setattr(patching, "_queue", SimpleNamespace(put=items.append))
     for n in ["not valid syntax", 12345, 678]:
         patching.add_patch(
-            test_function=target.test_fn,
+            test_function=target.wrapped_test,
             nodeid=target.nodeid,
             observation=dataclasses.replace(
                 OBSERVATION, representation=f"test_a(n={n})"

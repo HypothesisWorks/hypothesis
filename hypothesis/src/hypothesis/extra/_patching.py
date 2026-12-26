@@ -22,13 +22,15 @@ import ast
 import difflib
 import hashlib
 import inspect
+import io
 import re
 import sys
 import types
 from ast import literal_eval
-from collections.abc import Sequence
+from collections.abc import Container, Iterator, Sequence
 from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from textwrap import indent
 from typing import Any
@@ -145,22 +147,94 @@ class AddExamplesCodemod(VisitorBasedCodemodCommand):
     def leave_FunctionDef(
         self, original_node: cst.FunctionDef, updated_node: cst.FunctionDef
     ) -> cst.FunctionDef:
-        return updated_node.with_changes(
-            # TODO: improve logic for where in the list to insert this decorator
-            decorators=tuple(
-                d
-                for d in updated_node.decorators
-                # `findall()` to see through the identity function workaround on py38
-                if not m.findall(d, self.strip_matching)
-            )
-            + self.fn_examples.get(updated_node.name.value, ())
-        )
+        kept = [
+            d
+            for d in updated_node.decorators
+            # `findall()` to see through the identity function workaround on py38
+            if not m.findall(d, self.strip_matching)
+        ]
+        code_for_node = cst.Module([]).code_for_node
+        existing = {code_for_node(d.decorator) for d in kept}
+        # TODO: improve logic for where in the list to insert this decorator
+        added = [
+            d
+            for d in self.fn_examples.get(updated_node.name.value, ())
+            if code_for_node(d.decorator) not in existing
+        ]
+        return updated_node.with_changes(decorators=(*kept, *added))
 
 
 def _only_call(module: Any) -> cst.Call:
     call = module.body[0].body[0].value
     assert isinstance(call, cst.Call), call
     return call
+
+
+def _definitions(node: ast.AST, prefix: str = "") -> Iterator[tuple[str, Any]]:
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            name = prefix + child.name
+            yield name, child
+            is_class = isinstance(child, ast.ClassDef)
+            yield from _definitions(child, name + ("." if is_class else ".<locals>."))
+        elif not isinstance(child, ast.expr):
+            yield from _definitions(child, prefix)
+
+
+@lru_cache(maxsize=32)
+def _source_by_qualname(source: str) -> dict[str, list[tuple[int, str, str]]]:
+    # not splitlines(), which also splits on characters which Python doesn't
+    lines = source.split("\n")
+    result: dict[str, list[tuple[int, str, str]]] = {}
+    for name, node in _definitions(ast.parse(source)):
+        start = min(n.lineno for n in [node, *node.decorator_list])
+        code = "\n".join(lines[start - 1 : node.end_lineno]) + "\n"
+        # other classes might have an identical method
+        context = ""
+        first = start - 1
+        while first > 0 and source.count((context + code).rstrip()) > 1:
+            first -= 1
+            context = f"{lines[first]}\n{context}"
+        result.setdefault(name, []).append((start, context, code))
+    return result
+
+
+def get_source(func: Any) -> tuple[str, str] | None:
+    """The current source code of ``func``, or None if we can't find it. This is
+    after any preceding lines which we need to tell it apart from identical code.
+
+    Unlike inspect.getsource(), this is right even if the file has changed since we
+    imported it, for example because someone applied a patch.
+    """
+    try:
+        # @given wraps the test, without keeping its __qualname__
+        func = inspect.unwrap(func.hypothesis.inner_test)
+        source = Path(inspect.getsourcefile(func)).read_text(encoding="utf-8")  # type: ignore
+        found = _source_by_qualname(source)[func.__qualname__]
+    except Exception:
+        return None
+    lineno = func.__code__.co_firstlineno
+    _, context, code = min(found, key=lambda item: abs(item[0] - lineno))
+    return context, code
+
+
+def _only_given_args(example: str, given_kwargs: Container[str]) -> str:
+    """Remove arguments which aren't from @given, because @example() doesn't accept
+    them. This includes ``self``, fixtures, and @pytest.mark.parametrize().
+
+    We do this before parsing, because their reprs often aren't valid syntax. Test
+    cases always have one argument per line.
+    """
+    match = re.fullmatch(r"(.*?\()\n(    .*\n)\)", example, flags=re.DOTALL)
+    if match is None:
+        return example
+    start, arguments = match.groups()
+    kept = [
+        arg
+        for arg in re.split(r"(?m)^(?=    \w+=)", arguments)
+        if not (name := re.match(r"    (\w+)=", arg)) or name[1] in given_kwargs
+    ]
+    return f"{start}\n{''.join(kept)})"
 
 
 def get_patch_for(
@@ -200,10 +274,10 @@ def _get_patch_for(
     strip_via: tuple[str, ...] = (),
     namespace: dict[str, Any],
 ) -> tuple[str, str] | None:
-    try:
-        before = inspect.getsource(func)
-    except Exception:  # pragma: no cover
+    source = get_source(func)
+    if source is None:
         return None
+    context, before = source
 
     modules_in_test_scope = sorted(
         ((k, v) for (k, v) in namespace.items() if isinstance(v, types.ModuleType)),
@@ -217,13 +291,17 @@ def _get_patch_for(
     # we want to preserve order, but remove duplicates.
     seen_examples = set()
     for ex, via in examples:
-        if (ex, via) in seen_examples:
-            continue
-        seen_examples.add((ex, via))
-
-        with suppress(Exception):
+        ex = _only_given_args(ex, func.hypothesis._given_kwargs)
+        try:
             module = cst.parse_module(ex)
             the_call = _only_call(module)
+            if not the_call.args:
+                # e.g. for stateful tests, which don't support explicit examples
+                continue
+            if (ex, via) in seen_examples:
+                continue
+            seen_examples.add((ex, via))
+
             # Check for st.data(), which doesn't support explicit examples
             data = m.Arg(m.Call(m.Name("data"), args=[m.Arg(m.Ellipsis())]))
             if m.matches(the_call, m.Call(args=[m.ZeroOrMore(), data, m.ZeroOrMore()])):
@@ -267,6 +345,9 @@ def _get_patch_for(
                     )
                 )
             call_nodes.append((the_call, via))
+        except Exception:
+            # we can't replace the existing examples if we're missing some new ones
+            strip_via = tuple(v for v in strip_via if v != via)
 
     if not call_nodes:
         return None
@@ -293,7 +374,22 @@ def _get_patch_for(
         decorator=decorator_func,
         width=88 - len(prefix),  # to match Black's default formatting
     ).transform_module(node)
-    return (before, indent(after.code, prefix=prefix))
+    return (context + before, context + indent(after.code, prefix=prefix))
+
+
+def _import_example(source: str) -> str:
+    """Import ``example`` alongside ``given``, if we've used it without an import."""
+    imported = {
+        alias.asname or alias.name
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+    }
+    if imported & {"example", "*"} or not re.search(r"(?m)^\s*@example\(", source):
+        return source
+    return re.sub(
+        r"(?m)^from hypothesis import (\(\s*)?", r"\g<0>example, ", source, count=1
+    )
 
 
 def make_patch(
@@ -313,12 +409,21 @@ def make_patch(
 
     diffs = [HEADER.format(msg=msg, when=when, author=author)]
     for fname, changes in sorted(by_fname.items()):
-        source_before = source_after = fname.read_text(encoding="utf-8")
+        # read as bytes to keep the original newlines, which git requires
+        source_before = source_after = fname.read_bytes().decode("utf-8")
+        newline = "\r\n" if "\r\n" in source_before else "\n"
         for before, after in changes:
-            source_after = source_after.replace(before.rstrip(), after.rstrip(), 1)
+            source_after = source_after.replace(
+                before.rstrip().replace("\n", newline),
+                after.rstrip().replace("\n", newline),
+                1,
+            )
+        if source_after != source_before:
+            source_after = _import_example(source_after)
         ud = difflib.unified_diff(
-            source_before.splitlines(keepends=True),
-            source_after.splitlines(keepends=True),
+            # not splitlines(), which also splits on characters which git doesn't
+            list(io.StringIO(source_before, newline="\n")),
+            list(io.StringIO(source_after, newline="\n")),
             fromfile=f"./{fname}",  # git strips the first part of the path by default
             tofile=f"./{fname}",
         )
@@ -345,7 +450,7 @@ def save_patch(patch: str, *, slug: str = "") -> Path:
     patches_dir = storage_directory("patches")
     patches_dir.create_if_missing()
     p = patches_dir.path / f"{now}--{slug}{hash8}.patch"
-    p.write_text(patch, encoding="utf-8")
+    p.write_text(patch, encoding="utf-8", newline="\n")
     return p.relative_to(Path.cwd())
 
 
