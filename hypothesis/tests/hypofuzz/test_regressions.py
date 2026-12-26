@@ -20,7 +20,6 @@ import hypothesis
 from hypothesis import given, settings, strategies as st
 from hypothesis.database import (
     DirectoryBasedExampleDatabase,
-    InMemoryExampleDatabase,
 )
 from hypothesis.extra.hypofuzz.database import (
     DatabaseEvent,
@@ -30,7 +29,6 @@ from hypothesis.extra.hypofuzz.database import (
 )
 from hypothesis.extra.hypofuzz.hypofuzz import (
     FailedFatally,
-    FuzzTarget,
     FuzzWorker,
     SkippedDuringSetup,
     run_workers,
@@ -42,17 +40,11 @@ from tests.hypofuzz.common import (
     WAIT,
     collect,
     fuzz,
+    fuzz_target,
     setup_test_code,
     wait_for,
     wait_for_test_key,
 )
-
-
-def fuzz_target(test):
-    db = HypofuzzDatabase(InMemoryExampleDatabase())
-    target = FuzzTarget.from_hypothesis_test(test, database=db)
-    target._enter_fixtures()
-    return target
 
 
 def run(target, choices=None):

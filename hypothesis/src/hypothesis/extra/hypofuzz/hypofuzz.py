@@ -272,7 +272,7 @@ class FuzzTarget:
         # whether we have called unittest's setUp
         self._ran_set_up = False
 
-        # Our posterior over how quickly mutation is discovering behaviors for
+        # Our posterior over how quickly new inputs are discovering behaviors for
         # this target, from what this worker has seen of it...
         self.rate = BehaviorRate()
         # ...and what others have, for the version of the code we're testing.

@@ -32,7 +32,7 @@ import requests
 from wsproto import ConnectionType, WSConnection
 from wsproto.events import CloseConnection, RejectConnection, Request, TextMessage
 
-from hypothesis.database import DirectoryBasedExampleDatabase
+from hypothesis.database import DirectoryBasedExampleDatabase, InMemoryExampleDatabase
 from hypothesis.extra.hypofuzz import collection
 from hypothesis.extra.hypofuzz.collection import CollectionResult, collect_tests
 from hypothesis.extra.hypofuzz.database import (
@@ -40,6 +40,7 @@ from hypothesis.extra.hypofuzz.database import (
     HypofuzzDatabase,
     test_keys_key,
 )
+from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
 from hypothesis.internal.escalation import InterestingOrigin
 from hypothesis.internal.reflection import get_pretty_function_description
 
@@ -49,6 +50,13 @@ FRONTEND_DIST = Path(collection.__file__).parent / "frontend" / "dist"
 # How long to wait for something which should happen promptly. This is generous
 # because the tests may be sharing the machine, or running under coverage.
 WAIT = 60
+
+
+def fuzz_target(test):
+    db = HypofuzzDatabase(InMemoryExampleDatabase())
+    target = FuzzTarget.from_hypothesis_test(test, database=db)
+    target._enter_fixtures()
+    return target
 
 
 def check_serves_frontend(port: int) -> None:
