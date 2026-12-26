@@ -447,6 +447,19 @@ def floats(
     if max_value == math.inf:
         max_value = None
 
+    smallest_normal = width_smallest_normals(width)
+    if not assumed_allow_subnormal:
+        if min_value is not None:
+            if -smallest_normal < min_value < 0:
+                min_value = -0.0
+            elif 0 < min_value < smallest_normal:
+                min_value = smallest_normal
+        if max_value is not None:
+            if -smallest_normal < max_value < 0:
+                max_value = -smallest_normal
+            elif 0 < max_value < smallest_normal:
+                max_value = 0.0
+
     bad_zero_bounds = (
         min_value == max_value == 0
         and is_negative(max_value)
@@ -465,6 +478,8 @@ def floats(
         )
         if exclude_min or exclude_max:
             msg += f", {exclude_min=} and {exclude_max=}"
+        if allow_subnormal is False:
+            msg += " with allow_subnormal=False"
         raise InvalidArgument(msg)
 
     if allow_infinity is None:
@@ -489,7 +504,6 @@ def floats(
             "but allow_infinity=False"
         )
 
-    smallest_normal = width_smallest_normals(width)
     if allow_subnormal is None:
         if min_value is not None and max_value is not None:
             if min_value == max_value:

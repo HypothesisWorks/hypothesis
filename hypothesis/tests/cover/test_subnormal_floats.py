@@ -8,16 +8,27 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import math
 from sys import float_info
 
 import pytest
 
 from hypothesis.errors import InvalidArgument
-from hypothesis.internal.floats import next_down, next_up
+from hypothesis.internal.floats import (
+    float_of,
+    next_down,
+    next_up,
+    width_smallest_normals,
+)
 from hypothesis.strategies import floats
 from hypothesis.strategies._internal.numbers import next_down_normal, next_up_normal
 
-from tests.common.debug import assert_no_examples, check_can_generate_examples, find_any
+from tests.common.debug import (
+    assert_all_examples,
+    assert_no_examples,
+    check_can_generate_examples,
+    find_any,
+)
 from tests.common.utils import PYTHON_FTZ
 
 pytestmark = [pytest.mark.skipif(PYTHON_FTZ, reason="broken by unsafe compiler flags")]
@@ -96,3 +107,54 @@ def test_allow_subnormal_defaults_correctly(kwargs):
 )
 def test_next_float_normal(func, val, expected):
     assert func(value=val, width=64, allow_subnormal=False) == expected
+
+
+@pytest.mark.parametrize("width", [16, 32, 64])
+@pytest.mark.parametrize("sign", [1, -1])
+def test_subnormal_only_range_disallowed_raises(width, sign):
+    smallest_normal = width_smallest_normals(width)
+    lo = sign * next_up(0.0, width)
+    hi = sign * next_down(smallest_normal, width)
+    if lo > hi:
+        lo, hi = hi, lo
+    with pytest.raises(InvalidArgument, match="allow_subnormal=False"):
+        check_can_generate_examples(
+            floats(min_value=lo, max_value=hi, allow_subnormal=False, width=width)
+        )
+
+
+@pytest.mark.parametrize("width", [16, 32, 64])
+def test_subnormal_bounds_snapped_when_disallowed(width):
+    smallest_normal = width_smallest_normals(width)
+    sub = float_of(smallest_normal / 2, width)
+
+    assert_all_examples(
+        floats(min_value=sub, max_value=1.0, allow_subnormal=False, width=width),
+        lambda x: smallest_normal <= x <= 1.0,
+    )
+    assert_all_examples(
+        floats(min_value=-1.0, max_value=-sub, allow_subnormal=False, width=width),
+        lambda x: -1.0 <= x <= -smallest_normal,
+    )
+    assert_all_examples(
+        floats(min_value=sub, allow_subnormal=False, width=width),
+        lambda x: x >= smallest_normal,
+    )
+    assert_all_examples(
+        floats(max_value=-sub, allow_subnormal=False, width=width),
+        lambda x: x <= -smallest_normal,
+    )
+    assert_all_examples(
+        floats(min_value=0.0, max_value=sub, allow_subnormal=False, width=width),
+        lambda x: x == 0.0 and math.copysign(1.0, x) == 1.0,
+    )
+    assert_all_examples(
+        floats(min_value=-sub, max_value=-0.0, allow_subnormal=False, width=width),
+        lambda x: x == 0.0 and math.copysign(1.0, x) == -1.0,
+    )
+    both_zeros = floats(
+        min_value=-sub, max_value=sub, allow_subnormal=False, width=width
+    )
+    assert_all_examples(both_zeros, lambda x: x == 0.0)
+    find_any(both_zeros, lambda x: math.copysign(1.0, x) == -1.0)
+    find_any(both_zeros, lambda x: math.copysign(1.0, x) == 1.0)

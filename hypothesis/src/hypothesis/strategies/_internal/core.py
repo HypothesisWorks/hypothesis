@@ -114,6 +114,7 @@ from hypothesis.internal.entropy import get_seeder_and_restorer
 from hypothesis.internal.floats import (
     float_of,
     next_down,
+    next_down_normal,
     next_up,
     width_smallest_normals,
 )
@@ -2379,6 +2380,21 @@ def complex_numbers(
         )
     if max_magnitude is not None:
         max_magnitude = min(max_magnitude, component_max)
+    component_min = (
+        next_up(0.0, component_width)
+        if allow_subnormal
+        else width_smallest_normals(component_width)
+    )
+    if (
+        min_magnitude > 0
+        and max_magnitude is not None
+        and max_magnitude < component_min
+    ):
+        raise InvalidArgument(
+            f"There are no {width}-bit complex numbers with magnitude between "
+            f"{min_magnitude=} and {max_magnitude=}"
+            + ("" if allow_subnormal else " with allow_subnormal=False")
+        )
     allow_kw = {
         "allow_nan": allow_nan,
         "allow_infinity": allow_infinity,
@@ -2395,6 +2411,38 @@ def complex_numbers(
         # imaginary parts.
         return builds(complex, floats(**allow_kw), floats(**allow_kw))  # type: ignore
 
+    if max_magnitude is None:
+        zi_strategy = floats(**allow_kw)  # type: ignore
+    else:
+        imax = float_of(max_magnitude, component_width)
+        if imax > max_magnitude:
+            imax = next_down(imax, component_width)
+        zi_strategy = floats(-imax, imax, **allow_kw)  # type: ignore
+        if min_magnitude > component_min:
+            imin = float_of(min_magnitude, component_width)
+            if imin < min_magnitude:
+                imin = next_up(imin, component_width)
+            below_min = next_down_normal(
+                imin, component_width, allow_subnormal=allow_subnormal
+            )
+            if cathetus(max_magnitude, below_min) < component_min:
+                # For |zi| strictly below min_magnitude, zr must be nonzero and
+                # at least component_min; avoid the band of |zi| where rmax
+                # would fall below component_min.
+                exact_zi_inner = cathetus(max_magnitude, component_min)
+                zi_inner = float_of(exact_zi_inner, component_width)
+                if zi_inner > exact_zi_inner:
+                    zi_inner = next_down(zi_inner, component_width)
+                while cathetus(max_magnitude, zi_inner) < component_min:
+                    zi_inner = next_down_normal(
+                        zi_inner, component_width, allow_subnormal=allow_subnormal
+                    )
+                zi_branches = [floats(-zi_inner, zi_inner, **allow_kw)]  # type: ignore
+                if imin <= imax:
+                    zi_branches.append(floats(imin, imax, **allow_kw))  # type: ignore
+                    zi_branches.append(floats(-imax, -imin, **allow_kw))  # type: ignore
+                zi_strategy = one_of(zi_branches)
+
     @composite
     def constrained_complex(draw):
         # We downcast drawn floats to the desired (component) width so we
@@ -2405,14 +2453,10 @@ def complex_numbers(
 
         # Draw the imaginary part, and determine the maximum real part given
         # this and the max_magnitude
+        zi = draw(zi_strategy)
         if max_magnitude is None:
-            zi = draw(floats(**allow_kw))
             rmax = None
         else:
-            imax = float_of(max_magnitude, component_width)
-            if imax > max_magnitude:
-                imax = next_down(imax, component_width)
-            zi = draw(floats(-imax, imax, **allow_kw))
             exact_rmax = cathetus(max_magnitude, zi)
             rmax = float_of(exact_rmax, component_width)
             if rmax > exact_rmax:
@@ -2427,8 +2471,7 @@ def complex_numbers(
             # minimum magnitude, and in particular not to zero.
             if rmin < exact_rmin:
                 rmin = next_up(rmin, component_width)
-            if not allow_subnormal:
-                rmin = max(rmin, width_smallest_normals(component_width))
+            rmin = max(rmin, component_min)
             if rmax is not None:
                 rmin = min(rmin, rmax)
             zr = draw(floats(rmin, rmax, **allow_kw))
