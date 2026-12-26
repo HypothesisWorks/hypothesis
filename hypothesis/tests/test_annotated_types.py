@@ -13,7 +13,8 @@ import re
 import subprocess
 import sys
 import zoneinfo
-from typing import Annotated, NotRequired, TypedDict, TypeVar
+from decimal import Decimal
+from typing import Annotated, NewType, NotRequired, TypedDict, TypeVar
 
 import pytest
 
@@ -28,7 +29,9 @@ from tests.common.debug import (
     assert_all_examples,
     assert_simple_property,
     check_can_generate_examples,
+    find_any,
 )
+from tests.common.utils import temp_registered
 
 try:
     import annotated_types as at
@@ -231,3 +234,49 @@ assert typing.get_args(d.NaiveDatetime)[1] == annotated_types.Timezone(None)
 assert typing.get_args(d.AwareDatetime)[1] == annotated_types.Timezone(...)
 """
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+@pytest.mark.parametrize(
+    "type_,predicate",
+    [
+        (Annotated[Decimal, at.Gt(0)], lambda x: x > 0),
+        (Annotated[Decimal, at.Interval(ge=0, lt=1)], lambda x: 0 <= x < 1),
+        (Annotated[Decimal | None, at.Lt(5)], lambda x: x is None or x < 5),
+        (Annotated[NewType("Price", Decimal), at.Gt(0)], lambda x: x > 0),
+    ],
+)
+def test_decimal_bounds(type_, predicate):
+    assert_all_examples(st.from_type(type_), predicate)
+
+
+def test_decimal_bounds_use_registered_strategy():
+    with temp_registered(
+        Decimal, st.sampled_from([Decimal("nan"), *map(Decimal, "123")])
+    ):
+        s = st.from_type(Annotated[Decimal, at.Gt(1)])
+        assert_all_examples(s, lambda x: x in (2, 3))
+
+
+def test_bounds_use_strategy_registered_for_newtype():
+    Price = NewType("Price", Decimal)
+    with temp_registered(Price, st.sampled_from([Decimal(1), Decimal(2)])):
+        s = st.from_type(Annotated[Price, at.Gt(1)])
+        assert_all_examples(s, lambda x: x == 2)
+
+
+@pytest.mark.parametrize(
+    "type_,predicate",
+    [
+        (Annotated[int | None, at.Gt(0)], lambda x: x is None or x > 0),
+        (Annotated[str | None, at.MaxLen(2)], lambda x: x is None or len(x) <= 2),
+        (
+            Annotated[int | None, at.Gt(0), at.Predicate(lambda x: x != 1)],
+            lambda x: x is None or x > 1,
+        ),
+    ],
+)
+def test_bounds_on_optional_types(type_, predicate):
+    s = st.from_type(type_)
+    assert_all_examples(s, predicate)
+    find_any(s, lambda x: x is None)
+    find_any(s, lambda x: x is not None)

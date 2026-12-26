@@ -469,6 +469,49 @@ def _annotated_types_alias_name(alias):
     return None
 
 
+def _is_not_nan(value: decimal.Decimal) -> bool:
+    return not value.is_nan()
+
+
+def _bounded_strategy(base_type, bounds):
+    while (is_newtype := isinstance(base_type, NewType)) or is_a_type_alias_type(
+        base_type
+    ):
+        if base_type in _global_type_lookup:
+            break
+        base_type = base_type.__supertype__ if is_newtype else base_type.__value__
+    if is_a_union(base_type):
+        # e.g. for `Annotated[int | None, Gt(0)]`, None can't be compared to zero
+        return st.one_of(
+            [
+                st.none() if t is type(None) else _bounded_strategy(t, bounds)
+                for t in sorted(base_type.__args__, key=type_sorting_key)
+            ]
+        )
+    if base_type is decimal.Decimal:
+        # Unlike for floats, ordering comparisons with a Decimal NaN are an error
+        strategy = _bounded_decimals(bounds)
+    else:
+        strategy = st.from_type(base_type)
+    for bound in bounds:
+        strategy = strategy.filter(bound)
+    return strategy
+
+
+def _bounded_decimals(bounds):
+    if _global_type_lookup[decimal.Decimal] is not _default_decimals:
+        return st.from_type(decimal.Decimal).filter(_is_not_nan)
+    # decimals() does not rewrite filters, so pass the bounds as arguments. We still
+    # need the filters to exclude the endpoints for Gt and Lt.
+    lower = [b.args[0] for b in bounds if b.func in (operator.lt, operator.le)]
+    upper = [b.args[0] for b in bounds if b.func in (operator.gt, operator.ge)]
+    return st.decimals(
+        min_value=max(lower, default=None),
+        max_value=min(upper, default=None),
+        allow_nan=False,
+    )
+
+
 def find_annotated_strategy(annotated_type):
     metadata = getattr(annotated_type, "__metadata__", ())
 
@@ -514,7 +557,8 @@ def find_annotated_strategy(annotated_type):
         if isinstance(arg, st.SearchStrategy):
             return arg
 
-    filter_conditions = []
+    bounds = []
+    predicates = []
     unsupported = []
     constraints_map = get_constraints_filter_map()
     at = sys.modules.get("annotated_types")
@@ -524,7 +568,8 @@ def find_annotated_strategy(annotated_type):
         if isinstance(constraint, st.SearchStrategy):
             return constraint
         if convert := constraints_map.get(type(constraint)):
-            filter_conditions.append(convert(constraint))
+            is_predicate = isinstance(constraint, at.Predicate)
+            (predicates if is_predicate else bounds).append(convert(constraint))
         elif (
             at
             and isinstance(constraint, at.Timezone)
@@ -543,10 +588,13 @@ def find_annotated_strategy(annotated_type):
         assert base_type in (datetime.datetime, datetime.time)
         fn = st.times if base_type is datetime.time else st.datetimes
         base_strategy = fn(timezones=timezones_strategy)
+        predicates = bounds + predicates
+    elif bounds:
+        base_strategy = _bounded_strategy(base_type, bounds)
     else:
         base_strategy = st.from_type(base_type)
-    for filter_condition in filter_conditions:
-        base_strategy = base_strategy.filter(filter_condition)
+    for predicate in predicates:
+        base_strategy = base_strategy.filter(predicate)
 
     return base_strategy
 
@@ -846,6 +894,7 @@ if sys.version_info < (3, 12):
 else:
     _RegistryKeyT: typing.TypeAlias = type | typing.TypeAliasType
 
+_default_decimals = st.decimals()
 _global_type_lookup: dict[
     _RegistryKeyT, st.SearchStrategy | typing.Callable[[type], st.SearchStrategy]
 ] = {
@@ -855,7 +904,7 @@ _global_type_lookup: dict[
     float: st.floats(),
     complex: st.complex_numbers(),
     fractions.Fraction: st.fractions(),
-    decimal.Decimal: st.decimals(),
+    decimal.Decimal: _default_decimals,
     str: st.text(),
     bytes: st.binary(),
     datetime.datetime: st.datetimes(),

@@ -16,7 +16,7 @@ import pytest
 from hypothesis import given, strategies as st
 from hypothesis.errors import ResolutionFailed
 
-from tests.common.debug import check_can_generate_examples
+from tests.common.debug import assert_all_examples, check_can_generate_examples
 
 # Union[A, B] is not equivalent to A | B until 3.14. We'll continue to test both
 # until then.
@@ -133,3 +133,14 @@ class HasAliasedAttribute:
 @pytest.mark.parametrize("s", [st.just(42)])
 def test_aliased_attribute(s):
     check_can_generate_examples(st.builds(HasAliasedAttribute, crazyname=s))
+
+
+@attr.s
+class HasStringAnnotation:
+    x: "int" = attr.ib()
+
+
+def test_builds_infers_from_string_annotation():
+    assert_all_examples(
+        st.builds(HasStringAnnotation), lambda obj: isinstance(obj.x, int)
+    )

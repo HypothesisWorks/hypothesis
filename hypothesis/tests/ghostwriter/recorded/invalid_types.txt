@@ -4,9 +4,9 @@
 import example_code.future_annotations
 from hypothesis import given, strategies as st
 
-# TODO: replace st.nothing() with appropriate strategies
+# TODO: replace st.nothing() with an appropriate strategy
 
 
-@given(attr1=st.nothing(), attr2=st.nothing(), attr3=st.nothing())
+@given(attr1=st.integers(), attr2=st.nothing(), attr3=st.text())
 def test_fuzz_invalid_types(attr1, attr2, attr3) -> None:
     example_code.future_annotations.invalid_types(attr1=attr1, attr2=attr2, attr3=attr3)
