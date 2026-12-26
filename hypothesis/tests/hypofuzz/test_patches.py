@@ -69,10 +69,9 @@ def test_patches(tmp_path):
         # wait_for to allow the background patch-computing process to write the
         # patch
         wait_for(
-            lambda: dash.patches(nodeid="test_a.py::test") is not None, interval=0.1
+            lambda: dash.available_patches() == {"test_a.py::test": ["covering"]},
+            interval=0.1,
         )
-        patches = dash.patches(nodeid="test_a.py::test")
-        assert patches["failing"] is None
 
 
 # TODO test that with a @st.data test, the patch *is* none

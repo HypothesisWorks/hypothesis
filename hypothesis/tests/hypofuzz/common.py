@@ -130,9 +130,9 @@ class Dashboard:
         r.raise_for_status()
         return r.json()
 
-    def patches(self, *, nodeid):
+    def available_patches(self):
         r = requests.get(
-            f"http://localhost:{self.port}/api/patches/{nodeid}",
+            f"http://localhost:{self.port}/api/available_patches/",
             timeout=10,
         )
         r.raise_for_status()

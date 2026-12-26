@@ -85,7 +85,7 @@ async def main():
         "unknown": unknown,
         "collection_status": await dashboard.get("/api/collection_status/"),
         "available_patches": await dashboard.get("/api/available_patches/"),
-        "patches": await dashboard.get(f"/api/patches/{FAILS}"),
+        "patch": await dashboard.get(f"/api/patch/failing/{FAILS}"),
     }))
 
 asyncio.run(main())
@@ -145,4 +145,4 @@ def test_inprocess_dashboard(tmp_path):
         "test_a.py::test_not_collected": "not_collected",
     }
     assert "test_a.py::test_fails" in json.loads(output["available_patches"])
-    assert "@example(ls=" in json.loads(output["patches"])["failing"]
+    assert "@example(ls=" in output["patch"]

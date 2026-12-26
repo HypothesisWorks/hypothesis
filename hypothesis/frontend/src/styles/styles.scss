@@ -449,14 +449,15 @@ $mobile-breakpoint: 768px;
 }
 
 .patch {
+    // establish a positioning context for __controls
+    position: relative;
+
     &__pre {
         margin: 10px 0 0;
         padding: 15px;
         background: #f5f5f5;
         border-radius: 4px;
         overflow-x: auto;
-        // establish a positioning context for __controls
-        position: relative;
     }
 
     &__controls {

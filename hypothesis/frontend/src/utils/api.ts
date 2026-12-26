@@ -15,37 +15,63 @@ export async function fetchData<T>(endpoint: string): Promise<T | null> {
     return await response.json()
   }
 
+  const body = await fetchText(endpoint)
+  return body === null ? null : JSON.parse(body)
+}
+
+async function fetchText(endpoint: string): Promise<string | null> {
   if (USE_PYODIDE) {
-    const body = await getBackend().get(`/api/${endpoint}`)
-    return body === null ? null : JSON.parse(body)
+    // the body is empty if there was an error
+    return (await getBackend().get(`/api/${decodeURIComponent(endpoint)}`)) || null
   }
 
   try {
     const response = await fetch(`/api/${endpoint}`)
-    return await response.json()
+    return response.ok ? await response.text() : null
   } catch (e) {
     console.error(`Failed to fetch /api/${endpoint}`, e)
     return null
   }
 }
 
-export async function fetchPatches<T>(nodeid: string): Promise<T | null> {
-  const data = await fetchData<T>(`patches/${nodeid}`)
-  if (import.meta.env.VITE_USE_DASHBOARD_STATE === "1") {
-    return (data as any)?.patches?.[nodeid]
-  }
-  return data
+export type PatchType = "failing" | "covering"
+
+// The types of patch available for each nodeid which has any, in display order.
+export async function fetchAvailablePatches(): Promise<Map<string, PatchType[]>> {
+  const data = await fetchData<any>(`available_patches/`)
+  const available: [string, PatchType[]][] =
+    import.meta.env.VITE_USE_DASHBOARD_STATE === "1"
+      ? Object.entries<any>(data.patches).map(([nodeid, patches]) => [
+          nodeid,
+          (["failing", "covering"] as const).filter(type => patches[type]),
+        ])
+      : Object.entries(data ?? {})
+  return new Map(available.filter(([, types]) => types.length > 0))
 }
 
-export async function fetchAvailablePatches(): Promise<string[] | null> {
-  const data = await fetchData<string[]>(`available_patches/`)
+function patchEndpoint(type: PatchType, nodeid: string): string {
+  // bash expands ! inside double quotes, but cmd.exe doesn't support single quotes
+  return `patch/${type}/${encodeURIComponent(nodeid).replace(/!/g, "%21")}`
+}
+
+// The patch for one test, or for every test if there's no nodeid.
+export async function fetchPatch(
+  type: PatchType,
+  nodeid: string = "",
+): Promise<string | null> {
   if (import.meta.env.VITE_USE_DASHBOARD_STATE === "1") {
-    const patches = (data as any)?.patches
-    return Object.keys(patches).filter(
-      nodeid => patches[nodeid].failing || patches[nodeid].covering,
-    )
+    const data = await fetchData<any>("")
+    return (nodeid ? data.patches[nodeid] : data.combined_patches)?.[type] ?? null
   }
-  return data
+  return await fetchText(patchEndpoint(type, nodeid))
+}
+
+// A shell command to apply a patch, or null if there's no server to get it from.
+export function applyPatchCommand(type: PatchType, nodeid: string = ""): string | null {
+  if (import.meta.env.VITE_USE_DASHBOARD_STATE === "1" || USE_PYODIDE) {
+    return null
+  }
+  return `curl -fsS "${window.location.origin}/api/${patchEndpoint(type, nodeid)}" | git apply`
 }
 
 export async function fetchCollectionStatus(): Promise<CollectionResult[] | null> {
