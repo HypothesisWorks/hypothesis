@@ -76,10 +76,11 @@ export class Test extends Dataclass<Test> {
 
     // TODO: use k-way merge for performance?
 
-    // list of (worker_uuid, report) for each report, sorted by report.timestamp
+    // list of (worker_uuid, report) for each report, in linearized order. This keeps
+    // each worker's reports in order, because adding them out of order is slow.
     const sorted_reports = Array.from(reports_by_worker_.entries())
       .flatMap(([worker_uuid, reports]) => reports.map(report => [worker_uuid, report]))
-      .sortKey(([_worker_uuid, report]) => (report as Report).timestamp)
+      .sortKey(([_worker_uuid, report]) => linear_sort_key(report as Report))
     for (const [worker_uuid, report] of sorted_reports) {
       this.add_report(worker_uuid as string, report as Report)
     }

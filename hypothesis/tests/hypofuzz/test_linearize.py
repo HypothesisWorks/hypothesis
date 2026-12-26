@@ -71,9 +71,8 @@ def worker_reports(draw, *, database_key, nodeid, worker_uuid) -> list[Report]:
 
     reports = []
     for ran_test_cases in draw(st.lists(st.booleans())):
-        # We also save a report when switching phases, which might be without having
-        # run anything since the last report. That is the only way for two reports
-        # to have the same elapsed_time, and only their timestamp and phase differ.
+        # We also save reports without having run anything since the last one, e.g.
+        # when switching phases. Only their timestamp and phase can differ.
         if ran_test_cases:
             elapsed_time += draw(st.floats(0.001, 10_000))
             new_counts = StatusCounts(

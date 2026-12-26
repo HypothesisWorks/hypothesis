@@ -7,24 +7,28 @@ import { expect, test } from "vitest"
 function report(
   elapsed_time: number,
   timestamp: number,
-  { phase = Phase.GENERATE, valid = 0, worker_uuid = "worker" } = {},
+  { phase = Phase.GENERATE, valid = 0, behaviors = 0, worker_uuid = "worker" } = {},
 ): Report {
   const status_counts = StatusCounts.fromJson({ [Status.VALID]: valid })
   return new Report(
     elapsed_time,
     timestamp,
     status_counts,
-    0,
-    0,
+    behaviors,
+    behaviors,
     null,
     phase,
     worker_uuid,
   )
 }
 
+function from_workers(reports_by_worker: Map<string, Report[]>): Test {
+  return new Test("key", "nodeid", [], [], new Map(), null, reports_by_worker, null)
+}
+
 // add reports in the given order, computing the cached values after each one
 function linearize(reports: Report[]): Test {
-  const test = new Test("key", "nodeid", [], [], new Map(), null, new Map(), null)
+  const test = from_workers(new Map())
   for (const r of reports) {
     test.add_report(r.worker_uuid, r)
     test.linear_elapsed_time(null)
@@ -80,4 +84,33 @@ test("add_report does not depend on the order in which reports arrive", () => {
       linear.linear_reports.filter(r => r.worker_uuid === "worker"),
     )
   }
+})
+
+test("rebuilding a test does not add replayed reports", () => {
+  const behaviors = [0, 1, 2]
+  const reports = [
+    ...behaviors.map(b => report(b, 100 + b, { behaviors: b })),
+    // this worker replays what the first one found
+    ...behaviors.map(b =>
+      report(b, 200 + b, {
+        behaviors: b,
+        phase: Phase.REPLAY,
+        worker_uuid: "worker_2",
+      }),
+    ),
+  ]
+  const linear = linearize(reports)
+  expect(linear.linear_reports.map(r => r.behaviors)).toEqual([0, 1, 2, 2])
+  expect(from_workers(linear.reports_by_worker).linear_reports).toEqual(
+    linear.linear_reports,
+  )
+})
+
+// we rebuild the test each time we render its page
+test("rebuilding a test is fast if the clock went backwards", { timeout: 2000 }, () => {
+  const linear = from_workers(new Map())
+  for (let i = 0; i < 3000; i++) {
+    linear.add_report("worker", report(i, i < 1500 ? 10_000 + i : i))
+  }
+  from_workers(linear.reports_by_worker)
 })
