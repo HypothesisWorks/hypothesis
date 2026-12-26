@@ -234,8 +234,9 @@ def handle_listener_event(listener_event: ListenerEventT) -> DashboardEventT | N
 
 
 def missed_events(database_key: bytes) -> list[DatabaseEvent]:
-    """Events for whatever is in the database but not in our state, because we
-    ignore changes to a test while we're loading it."""
+    """Events for whatever is in the database but not in our state. The database
+    doesn't promise to tell us about every change, and we ignore those to a test
+    while we're loading it."""
     assert db is not None
     test = TESTS_BY_KEY[database_key]
     events: list[DatabaseEvent] = []

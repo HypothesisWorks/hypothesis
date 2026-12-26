@@ -662,3 +662,39 @@ def test_only_sends_missed_events_once(dash, monkeypatch):
     trio.run(dashboard.load_initial_state, target)
     assert DashboardEventType.ADD_REPORTS not in recorder.types
     assert len(state.TESTS[dash.nodeid].linear_reports) == 1
+
+
+def test_dashboard_refreshes_without_writing(dash, monkeypatch, capsys):
+    """If the database never tells us about anything, we still find out."""
+    monkeypatch.setattr(dashboard, "REFRESH_INTERVAL", 0.05)
+    recorder = Recorder()
+    websockets.add(websocket.OverviewWebsocket(recorder))
+    report = dataclasses.replace(REPORT, nodeid=dash.nodeid, database_key=dash.key_str)
+    database = dash.db._db
+
+    def write(*args):
+        raise AssertionError("the dashboard is read-only")
+
+    def save():
+        database.clear_listeners()
+        dash.db.reports.save(dash.key, report)
+        monkeypatch.setattr(database, "save", write)
+        monkeypatch.setattr(database, "delete", write)
+        monkeypatch.setattr(state, "missed_events", missed_events_after_outage)
+
+    missed_events = state.missed_events
+
+    def missed_events_after_outage(database_key):
+        # we carry on, and try again later
+        monkeypatch.setattr(state, "missed_events", missed_events)
+        raise ConnectionError
+
+    serve(
+        dash,
+        save=save,
+        client=lambda port: wait_for(
+            lambda: DashboardEventType.ADD_REPORTS in recorder.types, interval=0.01
+        ),
+    )
+    assert len(state.TESTS[dash.nodeid].linear_reports) == 1
+    assert "ConnectionError" in capsys.readouterr().err

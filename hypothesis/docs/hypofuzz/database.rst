@@ -37,6 +37,10 @@ The dashboard and the fuzz workers should use the same database. If they do not,
 
 When HypoFuzz finds a failure, it writes it to the standard location in the Hypothesis database. This lets Hypothesis replay the failure even when you run your tests without HypoFuzz. It's therefore critical that the fuzzer is using the *same* database as Hypothesis, regardless of how or where you run it.
 
+The database is also the only way in which workers communicate. Each worker saves the inputs and failures that it finds, and how quickly it has been finding them, for the others to use. HypoFuzz only shares how quickly we discover behaviors between workers which are testing the same code, going by the current git commit and any uncommitted changes. Outside of a git repository, that is only the workers started by the same command.
+
+A failure might only happen where it was found, so HypoFuzz only concludes that a failure has been fixed if it does not happen on the same operating system and version of Python.
+
 Writing your own database
 -------------------------
 

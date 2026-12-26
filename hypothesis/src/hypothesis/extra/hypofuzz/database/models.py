@@ -318,3 +318,29 @@ class FailureState(Enum):
 class FatalFailure(FromJSON):
     nodeid: str
     traceback: str
+
+
+@dataclass(frozen=True, slots=False)
+class WorkerProgress(FromJSON):
+    """
+    What one worker knows about one test, for other workers to schedule by. Each
+    worker replaces its own as it goes, and they outlive it.
+    """
+
+    worker_uuid: str
+    # increases each time that this worker replaces its progress on this test
+    sequence: int
+    timestamp: float
+    # Evidence about how quickly we discover behaviors only holds for the code
+    # we were testing at the time.
+    code_version: str
+    # how long the worker had decided to fuzz this test for when it saved this, or
+    # zero if it had stopped
+    committed_seconds: float
+    # the evidence of a bayes.BehaviorRate
+    behaviors: float
+    seconds: float
+    total_behaviors: float
+    total_seconds: float
+    # about how long it would take another worker to replay the corpus
+    replay_seconds: float

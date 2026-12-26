@@ -13,7 +13,7 @@ import math
 import time
 from base64 import b64encode
 from collections import Counter, deque
-from collections.abc import Generator, Set
+from collections.abc import Callable, Generator, Set
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import IntEnum
@@ -97,8 +97,9 @@ FIXED_FAILURE_EXPIRY = 8 * 24 * 60 * 60
 
 
 class QueuePriority(IntEnum):
-    FAILURE_SHRUNK = 0
-    FAILURE_UNSHRUNK = 1
+    # We stop once we reproduce a failure, so start with any that we have to shrink.
+    FAILURE_UNSHRUNK = 0
+    FAILURE_SHRUNK = 1
     FAILURE_FIXED = 2
     # we actually want STABILITY to have higher priority than COVERING, so that
     # corpus inputs which find new covered are re-executed immediately, without
@@ -234,13 +235,17 @@ class HypofuzzProvider(PrimitiveProvider):
         # thread-safe, so it hands choices over through here.
         self._inbox: deque[tuple[QueuePriority, ChoicesT]] = deque()
         # we track the choice sequences that we loaded from the database for
-        # replay, whether initially or from other workers since then, because we don't want to save observations for
-        # these, even if they add new coverage (which they probably will, since
-        # they were saved as corpus/failures).
+        # replay, whether initially or from other workers since then, because we
+        # don't want to save observations for these, even if they add new coverage
+        # (which they probably will, since they were saved as corpus/failures).
         self._loaded_for_replay: set[Choices] = set()
+        # and the shrunk failures, so that we only replay each of them once.
+        self._received_failures: set[Choices] = set()
         # whether the last test case reproduced a failure which has already been
         # shrunk, so there's nothing more for us to do about it.
         self.reproduced_shrunk_failure = False
+        # whether any other worker is running this test, which might be to shrink it
+        self.is_shared: Callable[[], bool] = lambda: False
 
         self._last_timed_report: Report | None = None
         self._last_saved_report_at = -math.inf
@@ -258,6 +263,11 @@ class HypofuzzProvider(PrimitiveProvider):
     @property
     def ninputs(self) -> int:
         return sum(self.status_counts.values())
+
+    @property
+    def count_queued(self) -> int:
+        """How many inputs we have to replay before we generate any."""
+        return len(self._inbox) + len(self._choices_queue)
 
     def _startup(self) -> None:
         db = settings().database
@@ -319,7 +329,9 @@ class HypofuzzProvider(PrimitiveProvider):
                 )
                 if observation is None:
                     continue
-                self._enqueue(priority, choices, extra_data=(state, observation))
+                self._enqueue(priority, choices, extra_data=(state, observation, False))
+                if state is FailureState.SHRUNK:
+                    self._received_failures.add(Choices(choices))
                 self._loaded_for_replay.add(Choices(choices))
 
         for choices in self.db.corpus.fetch(self.database_key):
@@ -354,25 +366,66 @@ class HypofuzzProvider(PrimitiveProvider):
         self._choices_queue.add((priority, choices, extra_data))
 
     def on_event(self, event: DatabaseEvent) -> None:
-        # Some worker has found a new covering corpus element. Replay it in
-        # this worker.
+        # Some worker has found a new covering corpus element, or shrunk a failure.
+        # Replay it in this worker.
+        #
+        # We ignore failures which are yet to be shrunk, because we can't tell if
+        # the worker which found one is still running. If we find it too then we'll
+        # shrink it ourselves.
         if event.type == "save":
             if event.key is DatabaseEventKey.CORPUS:
-                if self.corpus is None:
-                    # we'll load the whole corpus if we start this test
-                    return
-                # the worker which saved this choice sequence might have been *us*,
-                # or we might simply already have this choice sequence in our
-                # corpus.
-                choices = Choices(event.value)
-                if choices in self.corpus.corpus or choices in self._loaded_for_replay:
-                    return
-                self._loaded_for_replay.add(choices)
-                self._inbox.append((QueuePriority.COVERING, event.value))
-            # (should we also replay failures found by other workers? we may not
-            # want to stop early, since we could still find a different failure.
-            # but I guess the same logic would apply to the worker which found the
-            # failure..)
+                self._receive(QueuePriority.COVERING, event.value)
+            elif event.key is DatabaseEventKey.FAILURE_SHRUNK:
+                self._receive(QueuePriority.FAILURE_SHRUNK, event.value)
+
+    def _receive(self, priority: QueuePriority, choices: ChoicesT) -> None:
+        if self.corpus is None:
+            # we'll load everything from the database if we start this test
+            return
+        key = Choices(choices)
+        if priority is QueuePriority.COVERING:
+            # the worker which saved this choice sequence might have been *us*,
+            # or we might simply already have this choice sequence in our corpus.
+            if key in self.corpus.corpus or key in self._loaded_for_replay:
+                return
+            self._loaded_for_replay.add(key)
+        else:
+            if key in self._received_failures:
+                return
+            self._received_failures.add(key)
+        self._inbox.append((priority, choices))
+
+    def refresh(self) -> None:
+        """Read what other workers have saved from the database, in case we
+        missed the event for it."""
+        if self.corpus is None:
+            return
+        assert self.db is not None
+        assert self.database_key is not None
+        for choices in self.db.corpus.fetch(self.database_key):
+            self._receive(QueuePriority.COVERING, choices)
+        for choices in self.db.failures(state=FailureState.SHRUNK).fetch(
+            self.database_key
+        ):
+            self._receive(QueuePriority.FAILURE_SHRUNK, choices)
+
+    def _enqueue_from_inbox(self) -> None:
+        assert self.db is not None
+        assert self.database_key is not None
+        while self._inbox:
+            priority, choices = self._inbox.popleft()
+            extra_data = None
+            if priority is QueuePriority.FAILURE_SHRUNK:
+                state = FailureState.SHRUNK
+                observation = self.db.failure_observations(state=state).fetch(
+                    self.database_key, choices
+                )
+                if observation is None:
+                    # look again when we next refresh, unless it has been deleted
+                    self._received_failures.discard(Choices(choices))
+                    continue
+                extra_data = (state, observation, True)
+            self._enqueue(priority, choices, extra_data=extra_data)
 
     def _start_phase(self, phase: Phase) -> None:
         if phase is self.phase:
@@ -439,8 +492,7 @@ class HypofuzzProvider(PrimitiveProvider):
         # either _choices_queue, or a mutator.
 
         assert self.corpus is not None
-        while self._inbox:
-            self._enqueue(*self._inbox.popleft())
+        self._enqueue_from_inbox()
 
         while self._choices_queue:
             priority, choices, extra_queue_data = self._choices_queue.pop(0)
@@ -577,6 +629,10 @@ class HypofuzzProvider(PrimitiveProvider):
             # it for a worker which is running there - unless it's been so long
             # that there might not be any.
             return
+        if state is FailureState.UNSHRUNK and self.is_shared():
+            # Whoever found this might still be shrinking it, in which case it's only
+            # flaky.
+            return
 
         assert self.db is not None
         assert self.database_key is not None
@@ -678,16 +734,23 @@ class HypofuzzProvider(PrimitiveProvider):
         status = observation.metadata.data_status
         if self._state.priority in FAILURE_PRIORITIES.values():
             assert self._state.extra_queue_data is not None
-            failure_state, failure = self._state.extra_queue_data
-            if status is not Status.INTERESTING:
-                # choices from the queue never have holes in them
+            failure_state, failure, from_peer = self._state.extra_queue_data
+            if status is Status.INTERESTING:
+                if failure_state is FailureState.SHRUNK:
+                    # if this fails for some other reason, then that's a new failure.
+                    origin = observation.metadata.interesting_origin
+                    self.reproduced_shrunk_failure = failure.status_reason == str(
+                        origin
+                    )
+            elif not from_peer:
+                # Someone has only just reproduced a failure from a peer, so that
+                # we can't doesn't mean that it's fixed.
                 self.downgrade_failure(
-                    cast(ChoicesT, self._state.choices), failure, state=failure_state
+                    # choices from the queue never have holes in them
+                    cast(ChoicesT, self._state.choices),
+                    failure,
+                    state=failure_state,
                 )
-            elif failure_state is FailureState.SHRUNK:
-                # if this fails for some other reason, then that's a new failure.
-                origin = observation.metadata.interesting_origin
-                self.reproduced_shrunk_failure = failure.status_reason == str(origin)
 
         behaviors_before = len(self.corpus.behavior_counts)
         fingerprints_before = len(self.corpus.fingerprints)

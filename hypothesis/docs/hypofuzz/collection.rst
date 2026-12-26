@@ -1,7 +1,7 @@
 Test collection
 ===============
 
-Before HypoFuzz starts fuzzing by assigning tests to workers, it first needs to know what tests are available. HypoFuzz does so by running a test collection step.
+Before a HypoFuzz worker starts fuzzing, it first needs to know what tests are available. HypoFuzz does so by running a test collection step.
 
 How HypoFuzz collects tests
 ---------------------------

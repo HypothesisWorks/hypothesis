@@ -295,35 +295,10 @@ def test_unittest_lifecycle():
     """
     a, b = collect(code).fuzz_targets
     calls = a.test_fn.__globals__["calls"]
-    worker = FuzzWorker(pytest_args=[], shared_state={})
+    worker = FuzzWorker(pytest_args=[])
 
     worker._switch_to_target(a)
     a.run_one()
     assert calls == ["setUpClass", "setUp"]
     worker._switch_to_target(b)
     assert calls == ["setUpClass", "setUp", "tearDown", "tearDownClass"]
-
-
-def test_worker_keeps_targets_it_is_told_to_drop():
-    code = """
-    @given(st.integers())
-    def test_a(n):
-        pass
-
-    @given(st.integers())
-    def test_b(n):
-        pass
-    """
-    a, b = collect(code).fuzz_targets
-    worker = FuzzWorker(pytest_args=[], shared_state={})
-    worker.collected_targets = {a.nodeid: a, b.nodeid: b}
-
-    worker._update_targets([a.nodeid, b.nodeid])
-    target = worker.targets[a.nodeid]
-    worker._update_targets([b.nodeid])
-    assert worker.targets.keys() == {b.nodeid}
-    assert worker.dropped_targets == {a.nodeid: target}
-    # if we pick it up again, we carry on from where we were
-    worker._update_targets([a.nodeid, b.nodeid])
-    assert worker.targets[a.nodeid] is target
-    assert not worker.dropped_targets

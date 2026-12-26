@@ -13,10 +13,7 @@ import subprocess
 import sys
 from collections import defaultdict
 
-import pytest
-
 from hypothesis.extra.hypofuzz.dashboard.models import DashboardEventType
-from hypothesis.extra.hypofuzz.hypofuzz import assign_nodeids
 
 TEST_CODE = """
 from hypothesis import given, settings, strategies as st
@@ -50,7 +47,7 @@ import sys
 
 from hypothesis.extra.hypofuzz.dashboard import state
 from hypothesis.extra.hypofuzz.dashboard.inprocess import InProcessDashboard
-from hypothesis.extra.hypofuzz.hypofuzz import FuzzWorker, assign_nodeids
+from hypothesis.extra.hypofuzz.hypofuzz import FuzzWorker
 
 FAILS = "test_a.py::test_fails"
 
@@ -61,14 +58,8 @@ async def main():
     overview = []
     close = dashboard.connect(None, overview.append)
 
-    worker = FuzzWorker(
-        pytest_args=pytest_args,
-        shared_state={"hub_state": {}, "worker_state": {"nodeids": {}}},
-    )
+    worker = FuzzWorker(pytest_args=pytest_args)
     worker.setup()
-    (worker.shared_state["hub_state"]["nodeids"],) = assign_nodeids(
-        list(worker.collected_targets), n_workers=1
-    )
     while not state.TESTS[FAILS].failures or not all(
         target.has_found_failure or target.provider.ninputs > 200
         for target in worker.targets.values()
@@ -155,17 +146,3 @@ def test_inprocess_dashboard(tmp_path):
     }
     assert "test_a.py::test_fails" in json.loads(output["available_patches"])
     assert "@example(ls=" in json.loads(output["patches"])["failing"]
-
-
-@pytest.mark.parametrize("n_tests", [0, 1, 5, 10, 11, 50])
-@pytest.mark.parametrize("n_workers", [1, 2, 3, 8])
-def test_assign_nodeids(n_tests, n_workers):
-    nodeids = [f"test_{i}" for i in range(n_tests)]
-    assignments = assign_nodeids(nodeids, n_workers=n_workers)
-    assert len(assignments) == n_workers
-    # every test is fuzzed by some worker
-    assert set().union(*assignments) == set(nodeids)
-    # and every worker has enough to prioritize between
-    assert all(len(assigned) >= min(n_tests, 10) for assigned in assignments)
-    if n_tests <= 10:
-        assert all(assigned == set(nodeids) for assigned in assignments)

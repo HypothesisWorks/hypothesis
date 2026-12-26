@@ -17,6 +17,12 @@ to cover each branch in your code.  This adaptive approach is one of HypoFuzz's
 advantages over other fuzzing workflows - and the reason you can apply it to
 a whole test suite at a time.
 
+Each worker decides for itself which test to fuzz next, given how quickly
+every worker has been discovering coverage in each test, how long it would take
+to catch up with what they found, and which tests others are fuzzing now.
+Workers share this only through the Hypothesis database, so it makes no
+difference whether they were started together, or are on the same machine.
+
 
 HypoFuzz dashboard
 ------------------
