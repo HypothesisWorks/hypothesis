@@ -11,6 +11,7 @@
 import copy
 from bisect import bisect_left
 from collections.abc import Callable, Iterable, Mapping
+from functools import partial
 from itertools import islice
 from typing import Any, TypeGuard, overload
 
@@ -29,7 +30,7 @@ from hypothesis.internal.conjecture.data import UNIQUE_COLLECTION_LABEL, Conject
 from hypothesis.internal.conjecture.engine import BUFFER_SIZE
 from hypothesis.internal.conjecture.junkdrawer import LazySequenceCopy, equal_values
 from hypothesis.internal.conjecture.utils import combine_labels
-from hypothesis.internal.filtering import get_integer_predicate_bounds
+from hypothesis.internal.filtering import get_integer_predicate_bounds, min_len
 from hypothesis.internal.reflection import is_identity_function
 from hypothesis.lowlevel import many
 from hypothesis.strategies._internal.strategies import (
@@ -285,12 +286,12 @@ class ListStrategy(SearchStrategy[list[Ex]]):
     ) -> "SearchStrategy[list[Ex]]": ...
     def filter(self, condition):
         if condition in self._nonempty_filters or is_identity_function(condition):
-            assert self.max_size != 0, "Always-empty is special cased in st.lists()"
+            # Unsatisfiable filters are easiest to understand without rewriting.
+            if self.max_size == 0:
+                return SearchStrategy.filter(self, condition)
             if self.min_size >= 1:
                 return self
-            new = copy.copy(self)
-            new.min_size = 1
-            return new
+            condition = partial(min_len, 1)
 
         constraints, pred = get_integer_predicate_bounds(condition)
         if constraints.get("len") and (

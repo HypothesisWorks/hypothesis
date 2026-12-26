@@ -9,6 +9,7 @@
 # obtain one at https://mozilla.org/MPL/2.0/.
 
 import gc
+import itertools
 import re
 import time
 
@@ -17,6 +18,11 @@ import pytest
 from hypothesis import given, settings, strategies as st
 from hypothesis.errors import DeadlineExceeded, FlakyFailure, InvalidArgument
 from hypothesis.internal.compat import PYPY
+from hypothesis.internal.conjecture import junkdrawer
+from hypothesis.internal.conjecture.junkdrawer import (
+    gc_cumulative_time,
+    remove_gc_callback,
+)
 
 from tests.common.utils import assert_failing_output, fails_with
 
@@ -180,13 +186,23 @@ def test_should_not_fail_deadline_due_to_gc():
     PYPY or not hasattr(gc, "callbacks"), reason="CPython specific gc callback"
 )
 def test_remove_gc_callback():
-    from hypothesis.internal.conjecture.junkdrawer import _remove_gc_callback
-
     def dummy(phase, info):
         pass
 
     gc.callbacks.append(dummy)
-    _remove_gc_callback(dummy)
+    remove_gc_callback(dummy)
     assert dummy not in gc.callbacks
     # Calling again when already removed is a no-op.
-    _remove_gc_callback(dummy)
+    remove_gc_callback(dummy)
+
+
+@pytest.mark.skipif(
+    not (hasattr(gc, "hooks") or hasattr(gc, "callbacks")),
+    reason="can't tell when gc runs",
+)
+def test_measures_time_spent_in_gc(monkeypatch):
+    # we patch time.perf_counter to not advance during gc
+    monkeypatch.setattr(junkdrawer, "_perf_counter", itertools.count(1).__next__)
+    before = gc_cumulative_time()
+    gc.collect()
+    assert gc_cumulative_time() > before

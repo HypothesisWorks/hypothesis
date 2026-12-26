@@ -159,10 +159,15 @@ class Test:
             # Any guaranteed-monotonic attribute will work here (either
             # elapsed_time or status_counts). Use elapsed_time.
             #
+            # We break ties by timestamp, since switching phase saves a report
+            # without having run anything since the last one.
+            #
             # we expect reports to *usually* arrive in-order. If a report does
             # arrive in order, then we have last_worker_report = reports[-1].
             reports_index = fast_bisect_right(
-                reports, report.elapsed_time, key=lambda r: r.elapsed_time
+                reports,
+                (report.elapsed_time, report.timestamp),
+                key=lambda r: (r.elapsed_time, r.timestamp),
             )
             last_worker_report = (
                 reports[reports_index - 1] if reports_index != 0 else None

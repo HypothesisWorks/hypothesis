@@ -113,6 +113,8 @@ MAX_SHRINKING_SECONDS: int = 300
 BUFFER_SIZE: int = 8 * 1024
 CACHE_SIZE: int = 10000
 MIN_TEST_CALLS: int = 10
+# Generation is a better use of a large budget than an optimiser which is stuck.
+MAX_VALID_WITHOUT_IMPROVEMENT: int = 500
 
 # we use this to isolate Hypothesis from interacting with the global random,
 # to make it easier to reason about our global random warning logic (see
@@ -1530,6 +1532,7 @@ class ConjectureRunner:
         # if it needs a long time to find good enough improvements.
         improved = False
         max_improvements = 10
+        valid_at_last_improvement = self.valid_test_cases
         while True:
             prev_calls = self.call_count
 
@@ -1552,12 +1555,19 @@ class ConjectureRunner:
             max_improvements *= 2
 
             if any_improvements:
+                valid_at_last_improvement = self.valid_test_cases
                 continue
 
             if self.best_observed_targets:
                 self.pareto_optimise()
 
-            if prev_calls == self.call_count:
+            # Random extensions mean that we can almost always find something new
+            # to run, so we also stop if we seem to be stuck at a local maximum.
+            if (
+                prev_calls == self.call_count
+                or self.valid_test_cases - valid_at_last_improvement
+                >= MAX_VALID_WITHOUT_IMPROVEMENT
+            ):
                 break
         return improved
 

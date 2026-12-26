@@ -125,12 +125,28 @@ export function bisectLeft(arr: any[], x: number, key?: (x: any) => number): num
   return low
 }
 
-export function bisectRight(arr: any[], x: number, key?: (x: any) => number): number {
+export type SortKey = number | string | (number | string)[]
+
+// like python's comparison of tuples, for keys of the same length
+export function compareKeys(a: SortKey, b: SortKey): number {
+  if (Array.isArray(a) && Array.isArray(b)) {
+    for (let i = 0; i < Math.min(a.length, b.length); i++) {
+      if (a[i] < b[i]) return -1
+      if (a[i] > b[i]) return 1
+    }
+    return 0
+  }
+  if (a < b) return -1
+  if (a > b) return 1
+  return 0
+}
+
+export function bisectRight<T>(arr: T[], x: SortKey, key: (x: T) => SortKey): number {
   let low = 0
   let high = arr.length
   while (low < high) {
     const mid = (low + high) >>> 1
-    if (key ? key(arr[mid]) <= x : arr[mid] <= x) {
+    if (compareKeys(key(arr[mid]), x) <= 0) {
       low = mid + 1
     } else {
       high = mid

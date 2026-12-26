@@ -721,3 +721,37 @@ def test_negated_class_of_only_categories_with_ignorecase(pattern):
     assert_all_examples(
         base_regex_strategy(pattern, alphabet=st.characters()), pattern.fullmatch
     )
+
+
+def test_ignorecase_class_with_multi_character_swapcase():
+    # A character class matches exactly one character, but swapcase() doesn't
+    # always return one: "İ".swapcase() is "i" plus a combining dot above.
+    assert len("İ".swapcase()) == 2
+    pattern = re.compile("[İa]", re.IGNORECASE)
+    assert_all_examples(
+        st.from_regex(pattern, alphabet="aİ"), lambda s: set(s) <= set("aİ")
+    )
+    assert_all_examples(
+        base_regex_strategy(pattern, alphabet=st.characters()), pattern.fullmatch
+    )
+    find_any(base_regex_strategy(pattern, alphabet=st.characters()), "i".__eq__)
+
+
+@pytest.mark.parametrize(
+    "pattern, expected",
+    [
+        (rb"[^\x00-\xff]?a", b"a"),
+        (rb"[^\x00-\xff]*a", b"a"),
+        (rb"[^\x00-\xff]|a", b"a"),
+        (rb"a(?:[^\x00-\xff]b)?", b"a"),
+        (rb"(?s)[^\w\W]{0,3}a", b"a"),
+    ],
+)
+def test_bytes_class_matching_nothing_can_be_skipped(pattern, expected):
+    assert_all_examples(st.from_regex(pattern, fullmatch=True), expected.__eq__)
+
+
+@pytest.mark.parametrize("pattern", [rb"[^\x00-\xff]", rb"a[^\x00-\xff]+", rb"[^\w\W]"])
+def test_bytes_class_matching_nothing_is_an_error_if_required(pattern):
+    with pytest.raises(InvalidArgument, match="does not match any byte"):
+        check_can_generate_examples(st.from_regex(pattern))

@@ -1995,9 +1995,19 @@ def decimals(
                 ceil(math.log10(abs(val.numerator) or 1) + math.log10(val.denominator))
                 + 1
             )
-            return Context(prec=precision or 1).divide(
-                Decimal(val.numerator), val.denominator
-            )
+            # If the division is inexact, rounding to this precision might take
+            # us out of bounds, so we add digits until it doesn't.  This always
+            # terminates, because val is either strictly between the bounds, or
+            # equal to one of them and therefore has an exact decimal expansion.
+            while True:
+                result = Context(prec=precision or 1).divide(
+                    Decimal(val.numerator), val.denominator
+                )
+                if (min_value is None or min_value <= result) and (
+                    max_value is None or result <= max_value
+                ):
+                    return result
+                precision *= 2
 
         strat = fractions(min_value, max_value).map(fraction_to_decimal)
     # Compose with sampled_from for infinities and NaNs as appropriate
