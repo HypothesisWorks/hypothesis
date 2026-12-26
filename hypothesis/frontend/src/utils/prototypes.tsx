@@ -1,4 +1,4 @@
-export {}
+import { compareKeys } from "src/utils/utils"
 
 declare global {
   interface Array<T> {
@@ -13,20 +13,6 @@ if (!Array.prototype.sortKey) {
   Array.prototype.sortKey = function <T, K extends any[] | string | number>(
     key: (item: T) => K,
   ): T[] {
-    return this.sort((a, b) => {
-      const keyA = key(a)
-      const keyB = key(b)
-
-      if (Array.isArray(keyA) && Array.isArray(keyB)) {
-        for (let i = 0; i < Math.min(keyA.length, keyB.length); i++) {
-          if (keyA[i] < keyB[i]) return -1
-          if (keyA[i] > keyB[i]) return 1
-        }
-        return 0
-      }
-      if (keyA < keyB) return -1
-      if (keyA > keyB) return 1
-      return 0
-    })
+    return this.sort((a, b) => compareKeys(key(a), key(b)))
   }
 }
