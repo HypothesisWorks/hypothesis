@@ -32,6 +32,7 @@ from hypothesis.extra.hypofuzz.dashboard.models import (
 )
 from hypothesis.extra.hypofuzz.dashboard.patching import (
     add_patch,
+    discard_fixed_failures,
 )
 from hypothesis.extra.hypofuzz.dashboard.test import Test
 from hypothesis.extra.hypofuzz.database import (
@@ -83,7 +84,7 @@ def _add_patch(
     ]
     assert len(target) == 1
     add_patch(
-        test_function=target[0].test_fn,
+        test_function=target[0].wrapped_test,
         nodeid=nodeid,
         observation=observation,
         observation_type=observation_type,
@@ -192,6 +193,7 @@ def dashboard_event(db_event: DatabaseEvent) -> DashboardEventT | None:
             assert test.database_key_bytes == db_event.database_key
             failure_observations = get_failures(db_event.database_key)
             test.failures = failure_observations
+            discard_fixed_failures(test.nodeid, failure_observations)
             event = SetFailuresEvent(
                 nodeid=test.nodeid, failures=dashboard_failures(failure_observations)
             )

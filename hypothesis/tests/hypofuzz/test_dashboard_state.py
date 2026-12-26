@@ -12,6 +12,7 @@
 
 import dataclasses
 import json
+import subprocess
 import threading
 from queue import Empty
 from types import SimpleNamespace
@@ -78,7 +79,14 @@ class Recorder:
 
 
 @pytest.fixture
-def dash(monkeypatch):
+def no_patches(monkeypatch):
+    for name in ["FUNCTIONS", "EXAMPLES", "AVAILABLE", "TRIPLES"]:
+        monkeypatch.setattr(patching, name, getattr(patching, name).copy())
+        getattr(patching, name).clear()
+
+
+@pytest.fixture
+def dash(monkeypatch, no_patches):
     (target,) = collect("""
         @given(st.integers())
         def test_a(n):
@@ -368,11 +376,10 @@ def test_serves_api_and_websockets(dash):
             "rolling": 1,
             "corpus": 1,
         }
-        patches = {"failing": None, "covering": None}
-        assert get(port, f"/api/patches/{nodeid}") == patches
-        url = f"http://localhost:{port}/api/patches/unknown"
-        assert requests.get(url, timeout=WAIT).status_code == 404
-        assert get(port, "/api/available_patches/") == []
+        assert get(port, "/api/available_patches/") == {}
+        for path in [f"failing/{nodeid}", "failing/", "failing/unknown", "unknown/"]:
+            url = f"http://localhost:{port}/api/patch/{path}"
+            assert requests.get(url, timeout=WAIT).status_code == 404
         status = [
             {"nodeid": nodeid, "status": "collected"},
             {"nodeid": "test_b", "status": "not_collected", "status_reason": "skip"},
@@ -380,7 +387,8 @@ def test_serves_api_and_websockets(dash):
         assert get(port, "/api/collection_status/") == status
         assert get(port, "/api/backing_state/api") == {
             "collection_status": status,
-            "patches": {nodeid: patches},
+            "patches": {nodeid: {"failing": None, "covering": None}},
+            "combined_patches": {"failing": None, "covering": None},
         }
 
         # the overview gets every test and its reports, but not observations
@@ -435,10 +443,6 @@ def test_stability(stabilities, expected):
     assert test.stability == expected
 
 
-def test_no_patch_for_a_function_without_source():
-    assert patching.make_patch(print, ["print()"], "covering") is None
-
-
 def test_samples_the_middle_of_long_lists_of_reports():
     reports = {"long": list(range(100)), "short": list(range(20))}
     sampled = _sample_reports(reports, soft_limit=10)
@@ -491,14 +495,14 @@ class ScriptedQueue:
         pass
 
 
-def test_patching_worker(monkeypatch, tmp_path):
+def test_patching_worker(no_patches, monkeypatch, tmp_path):
     path = write_test_for_this_process(tmp_path)
     (target,) = collect_tests([str(path)]).fuzz_targets
     items = []
     monkeypatch.setattr(patching, "_queue", SimpleNamespace(put=items.append))
     for n in ["not valid syntax", 12345, 678]:
         patching.add_patch(
-            test_function=target.test_fn,
+            test_function=target.wrapped_test,
             nodeid=target.nodeid,
             observation=dataclasses.replace(
                 OBSERVATION, representation=f"test_a(n={n})"
@@ -509,50 +513,227 @@ def test_patching_worker(monkeypatch, tmp_path):
 
     computed = []
 
-    def make_patch(function, examples, observation_type):
-        computed.append(list(examples))
-        return real_make_patch(function, examples, observation_type)
+    def get_patch_for(function, examples, **kwargs):
+        computed.append([example for example, _via in examples])
+        return real_get_patch_for(function, examples, **kwargs)
 
-    real_make_patch = patching.make_patch
-    monkeypatch.setattr(patching, "make_patch", make_patch)
+    real_get_patch_for = patching.get_patch_for
+    monkeypatch.setattr(patching, "get_patch_for", get_patch_for)
     queue = ScriptedQueue(Empty, *items, StopWorker)
     monkeypatch.setattr(patching, "_queue", queue)
     with pytest.raises(StopWorker):
         patching._worker()
     # in the background, we stop at the first example which makes a patch
     assert computed == [["test_a(n=not valid syntax)"], ["test_a(n=12345)"]]
-    assert target.nodeid in patching.available_patches()
+    assert patching.available_patches() == {target.nodeid: ["covering"]}
 
     for _ in range(2):
-        patch = patching.covering_patch(target.nodeid)
+        patch = patching.make_patch("covering", target.nodeid)
         assert "+@example(n=12345)" in patch
         assert "+@example(n=678)" in patch
-        assert patching.failing_patch(target.nodeid) is None
     # and we compute the whole patch once, when we're asked for it
     assert len(computed) == 3
 
 
-def test_checking_for_a_patch_does_not_replace_the_whole_patch(monkeypatch):
-    nodeid = "test_checking_for_a_patch"
-    observation = dataclasses.replace(OBSERVATION, representation="test_a(n=1)")
+PATCHES_CODE = """
+import pytest
+from hypothesis import example, given, strategies as st
 
-    def make_patch(function, examples, observation_type):
-        # as if we were asked for it while the patching thread is working
-        monkeypatch.setattr(patching, "make_patch", lambda *args: "whole")
-        assert patching.covering_patch(nodeid) == "whole"
-        return "partial"
+@given(st.integers())
+@example(n=1).via("covering example")
+@example(n=2).via("discovered failure")
+def test_a(n):
+    pass
 
-    monkeypatch.setattr(patching, "make_patch", make_patch)
-    monkeypatch.setattr(patching, "_queue", SimpleNamespace(put=lambda item: None))
-    kwargs = {
-        "test_function": object(),
-        "nodeid": nodeid,
-        "observation": observation,
-        "observation_type": "covering",
+@pytest.mark.parametrize("p", [1, 2])
+@given(n=st.integers())
+@example(n=8).via("covering example")
+def test_b(n, p):
+    pass
+
+@given(st.integers())
+@example(n=9).via("covering example")
+def test_c(n):
+    pass
+"""
+
+
+@pytest.fixture
+def add_examples(no_patches, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    path = write_test_for_this_process(tmp_path, PATCHES_CODE)
+    targets = [
+        SimpleNamespace(
+            nodeid=target.nodeid.split("::")[-1],
+            test_fn=target.test_fn,
+            wrapped_test=target.wrapped_test,
+        )
+        for target in collect_tests([str(path)]).fuzz_targets
+    ]
+    monkeypatch.setattr(state, "COLLECTION_RESULT", CollectionResult(targets, {}))
+
+    def add(name, observation_type, *representations, reason="reason"):
+        for representation in representations:
+            observation = dataclasses.replace(
+                OBSERVATION, representation=representation, status_reason=reason
+            )
+            state._add_patch(name, observation, observation_type)
+        patching.check_pending_patches()
+
+    return add
+
+
+def changes(patch):
+    _, *lines = patch.partition("@@")[2].splitlines()
+    return [line for line in lines if line.startswith(("+", "-"))]
+
+
+def git_apply(patch):
+    subprocess.run(["git", "apply"], input=patch.encode(), check=True)
+
+
+def test_combined_patches(add_examples, tmp_path):
+    assert patching.make_patch("all") is None
+
+    add_examples("test_a", "covering", "test_a(n=4)")
+    add_examples("test_a", "failing", "test_a(n=5)")
+    # not valid syntax, so there's no patch
+    add_examples("test_b[1]", "failing", "test_b(\n    p=1,\n    n=<object>,\n)")
+    add_examples("test_b[1]", "covering", "test_b(\n    p=1,\n    n=6,\n)")
+    add_examples(
+        "test_b[2]",
+        "covering",
+        "test_b(\n    p=2,\n    n=7,\n)",
+        "test_b(\n    p=2,\n    n=6,\n)",
+    )
+    # already in the source, so there's nothing to change
+    add_examples("test_c", "covering", "test_c(n=9)")
+    assert patching.make_patch("covering", "test_c") is None
+    assert patching.available_patches() == {
+        "test_a": ["failing", "covering"],
+        "test_b[1]": ["covering"],
+        "test_b[2]": ["covering"],
     }
-    patching.add_patch(**kwargs)
-    patching._check_for_patch(**kwargs)
-    assert patching.covering_patch(nodeid) == "whole"
+
+    a_failing = '+@example(n=5).via("discovered failure")'
+    a_covering = [
+        '-@example(n=1).via("covering example")',
+        '+@example(n=4).via("covering example")',
+    ]
+    b_covering = [
+        '-@example(n=8).via("covering example")',
+        '+@example(n=6).via("covering example")',
+        '+@example(n=7).via("covering example")',
+    ]
+    assert changes(patching.make_patch("failing")) == [a_failing]
+    assert changes(patching.make_patch("covering")) == [*a_covering, *b_covering]
+    assert changes(patching.make_patch("all", "test_a")) == [
+        a_covering[0],
+        a_failing,
+        a_covering[1],
+    ]
+    # @example applies to every parameter, so the patch has the examples for each
+    assert changes(patching.make_patch("all", "test_b[1]")) == b_covering
+
+    git_apply(patching.make_patch("all"))
+    (path,) = tmp_path.glob("test_*.py")
+    assert (
+        path.read_text(encoding="utf-8")
+        == PATCHES_CODE.replace(
+            """@example(n=1).via("covering example")
+@example(n=2).via("discovered failure")
+""",
+            """@example(n=2).via("discovered failure")
+@example(n=5).via("discovered failure")
+@example(n=4).via("covering example")
+""",
+        ).replace(
+            """@example(n=8).via("covering example")
+""",
+            """@example(n=6).via("covering example")
+@example(n=7).via("covering example")
+""",
+        )
+    )
+
+
+def test_combined_patch_only_recomputes_what_changed(add_examples, monkeypatch):
+    computed = []
+
+    def get_patch_for(function, examples, **kwargs):
+        computed.append(function.__name__)
+        return real_get_patch_for(function, examples, **kwargs)
+
+    add_examples("test_a", "covering", "test_a(n=4)")
+    add_examples("test_b[1]", "covering", "test_b(\n    p=1,\n    n=6,\n)")
+    real_get_patch_for = patching.get_patch_for
+    monkeypatch.setattr(patching, "get_patch_for", get_patch_for)
+
+    patching.make_patch("covering", "test_a")
+    patching.make_patch("covering")
+    assert computed == ["test_a", "test_b"]
+    add_examples("test_a", "covering", "test_a(n=5)")
+    assert "@example(n=5)" in patching.make_patch("covering")
+    assert computed == ["test_a", "test_b", "test_a"]
+
+
+def test_patches_after_the_source_changes(add_examples, tmp_path):
+    add_examples("test_a", "failing", "test_a(n=5)")
+    add_examples("test_a", "covering", "test_a(n=4)")
+    add_examples("test_c", "covering", "test_c(n=6)")
+    failing = patching.make_patch("failing")
+    covering = changes(patching.make_patch("covering"))
+    assert len(covering) == 4
+
+    git_apply(failing)
+    # we don't add the same example again
+    assert patching.make_patch("failing") is None
+    assert changes(patching.make_patch("covering")) == covering
+
+    # enough lines that each test is now where another used to be
+    (path,) = tmp_path.glob("test_*.py")
+    code = path.read_text(encoding="utf-8")
+    path.write_text("# comment\n" * 12 + code, encoding="utf-8")
+    assert changes(patching.make_patch("covering")) == covering
+    git_apply(patching.make_patch("covering"))
+    assert patching.make_patch("all") is None
+
+    path.unlink()
+    assert patching.make_patch("covering") is None
+
+
+def test_keeps_covering_examples_if_we_cannot_replace_them_all(add_examples):
+    add_examples("test_a", "covering", "test_a(n=4)", "test_a(n=<object>)")
+    assert changes(patching.make_patch("covering")) == [
+        '+@example(n=4).via("covering example")'
+    ]
+
+
+def test_patch_has_only_the_latest_example_of_each_failure(add_examples):
+    add_examples("test_a", "failing", "test_a(n=999)", "test_a(n=5)", reason="x")
+    add_examples("test_a", "failing", "test_a(n=6)", reason="y")
+    assert changes(patching.make_patch("failing")) == [
+        '+@example(n=5).via("discovered failure")',
+        '+@example(n=6).via("discovered failure")',
+    ]
+    patching.discard_fixed_failures("test_a", {"y"})
+    assert changes(patching.make_patch("failing")) == [
+        '+@example(n=6).via("discovered failure")'
+    ]
+    assert patching.available_patches() == {"test_a": ["failing"]}
+    patching.discard_fixed_failures("test_a", set())
+    assert patching.available_patches() == {}
+    assert patching.make_patch("failing") is None
+
+
+def test_combined_patch_skips_files_outside_the_working_directory(
+    add_examples, monkeypatch, tmp_path
+):
+    add_examples("test_a", "failing", "test_a(n=5)")
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")
+    assert patching.make_patch("failing") is None
+    assert patching.make_patch("failing", "test_a") is not None
 
 
 def test_start_patching_thread(monkeypatch):

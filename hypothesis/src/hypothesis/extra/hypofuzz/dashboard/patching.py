@@ -10,58 +10,59 @@
 
 import threading
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Container, Sequence
+from pathlib import Path
 from queue import Empty, Queue
 from typing import TYPE_CHECKING, Any, Literal
 
-from sortedcontainers import SortedList
 from starlette.concurrency import run_in_threadpool
 
 from hypothesis import __version__
-from hypothesis.extra._patching import get_patch_for, make_patch as _make_patch
+from hypothesis.extra._patching import (
+    get_patch_for,
+    get_source,
+    make_patch as _make_patch,
+)
 from hypothesis.extra.hypofuzz.database import Observation
 
 if TYPE_CHECKING:
     from typing import TypeAlias
 
-# we have a two tiered structure.
-# * First, we store the list of test case reprs corresponding to the list of
-#   @examples.
-# * Each time we add a new such input, we compute the new patch for the entire
-#   list.
+ObservationTypeT: "TypeAlias" = Literal["covering", "failing"]
+PatchTypeT: "TypeAlias" = Literal["covering", "failing", "all"]
 
-# nodeid: {
-#   "covering": list[observation.representation],
-#   "failing": list[observation.representation],
-# }
-#
-# We sort by string length, as a heuristic for putting simpler examples first in
-# the patch.
+VIA = {"covering": "covering example", "failing": "discovered failure"}
+# the types of example in each type of patch
+PATCH_TYPES: dict[PatchTypeT, tuple[ObservationTypeT, ...]] = {
+    "covering": ("covering",),
+    "failing": ("failing",),
+    "all": ("failing", "covering"),
+}
+
 # Guards everything below which we keep for each test, because we load tests,
 # compute patches, and respond to requests in different threads.
 _lock = threading.Lock()
-# Held while computing a whole patch, so that a second request for it waits
-# instead of getting the outdated one.
+# Held while computing the changes to a function, so that a second request for them
+# waits instead of computing them again.
 _compute_lock = threading.Lock()
-EXAMPLES: dict[str, dict[str, SortedList[str]]] = defaultdict(
-    lambda: {"covering": SortedList(key=len), "failing": SortedList(key=len)}
+# nodeid: function. Several nodeids can share a function, if it's parametrized or
+# inherited, and then they also share a patch.
+FUNCTIONS: dict[str, Any] = {}
+# function: {observation_type: {key: representation}}. The key is the representation
+# for covering examples, and (nodeid, status_reason) for failing examples so that we
+# only keep the latest for each distinct failure.
+EXAMPLES: dict[Any, dict[ObservationTypeT, dict[Any, str]]] = defaultdict(
+    lambda: {"covering": {}, "failing": {}}
 )
-PATCHES: dict[str, dict[str, str | None]] = defaultdict(
-    lambda: {"covering": None, "failing": None}
-)
-# Patches which don't have all of our examples yet. Computing one takes longer
-# the more examples there are, up to several seconds, and we may add hundreds
-# of examples for each time that someone looks at the patch - so in the
-# background we only find out whether there is a patch at all, from a single
-# example, and we compute the whole thing when asked for it.
-OUTDATED: dict[tuple[str, "ObservationTypeT"], Any] = {}
-VIA = {"covering": "covering example", "failing": "discovered failure"}
-COMMIT_MESSAGE = {
-    "covering": "add covering examples",
-    "failing": "add failing examples",
-}
-
-ObservationTypeT: "TypeAlias" = Literal["covering", "failing"]
+# nodeid: the types of patch which it has. Computing a patch takes longer the more
+# examples there are, up to several seconds, and we may add hundreds of examples for
+# each time that someone looks at the patch - so in the background we only find out
+# whether there is a patch at all, from a single example, and we compute the whole
+# thing when asked for it.
+AVAILABLE: dict[str, set[ObservationTypeT]] = defaultdict(set)
+# (function, patch_type): ((source, examples), triple), so that we only recompute the
+# changes to functions with new examples, or which someone has edited.
+TRIPLES: dict[tuple[Any, PatchTypeT], tuple[Any, tuple[str, str, str] | None]] = {}
 _queue: Queue[tuple[Any, str, Observation, ObservationTypeT]] = Queue()
 _thread: threading.Thread | None = None
 
@@ -73,26 +74,53 @@ def add_patch(
     observation: Observation,
     observation_type: ObservationTypeT,
 ) -> None:
+    representation = observation.representation
+    key = (
+        representation
+        if observation_type == "covering"
+        else (nodeid, observation.status_reason)
+    )
     with _lock:
-        EXAMPLES[nodeid][observation_type].add(observation.representation)
-        OUTDATED[nodeid, observation_type] = test_function
+        FUNCTIONS[nodeid] = test_function
+        EXAMPLES[test_function][observation_type][key] = representation
     _queue.put((test_function, nodeid, observation, observation_type))
 
 
-def make_patch(
-    function: Any, examples: Sequence[str], observation_type: ObservationTypeT
-) -> str | None:
-    via = VIA[observation_type]
-    triple = get_patch_for(function, examples=[(example, via) for example in examples])
-    if triple is None:
-        return None
+def discard_fixed_failures(nodeid: str, status_reasons: Container[str]) -> None:
+    """Forget any failures of this test which aren't in ``status_reasons``."""
+    with _lock:
+        if nodeid not in FUNCTIONS:
+            return
+        failing = EXAMPLES[FUNCTIONS[nodeid]]["failing"]
+        for key in list(failing):
+            if key[0] == nodeid and key[1] not in status_reasons:
+                del failing[key]
+        if not any(key[0] == nodeid for key in failing):
+            AVAILABLE[nodeid].discard("failing")
 
-    commit_message = COMMIT_MESSAGE[observation_type]
-    return _make_patch(
-        (triple,),
-        msg=commit_message,
+
+def _get_triple(
+    function: Any, examples: Sequence[tuple[str, str]], patch_type: PatchTypeT
+) -> tuple[str, str, str] | None:
+    # The covering examples in a patch replace those from any earlier patch, because
+    # HypoFuzz finds a set of covering examples without running the explicit ones.
+    strip_via = () if patch_type == "failing" else (VIA["covering"],)
+    return get_patch_for(function, examples, strip_via=strip_via)
+
+
+def _format_patch(
+    triples: Sequence[tuple[str, str, str] | None], patch_type: PatchTypeT
+) -> str | None:
+    changes = [triple for triple in triples if triple is not None]
+    if not changes:
+        return None
+    patch = _make_patch(
+        changes,
+        msg=f"add {' and '.join(PATCH_TYPES[patch_type])} examples",
         author=f"HypoFuzz {__version__} <no-reply@hypofuzz.com>",
     )
+    # there's nothing to change if the source already has all of these examples
+    return patch if "\n@@ " in patch else None
 
 
 def _check_for_patch(
@@ -102,13 +130,13 @@ def _check_for_patch(
     observation_type: ObservationTypeT,
 ) -> None:
     with _lock:
-        if PATCHES[nodeid][observation_type] is not None:
+        if observation_type in AVAILABLE[nodeid]:
             return
-    patch = make_patch(test_function, [observation.representation], observation_type)
-    with _lock:
-        # unless we were asked for the whole patch in the meantime
-        if PATCHES[nodeid][observation_type] is None:
-            PATCHES[nodeid][observation_type] = patch
+    examples = [(observation.representation, VIA[observation_type])]
+    triple = _get_triple(test_function, examples, observation_type)
+    if _format_patch([triple], observation_type) is not None:
+        with _lock:
+            AVAILABLE[nodeid].add(observation_type)
 
 
 def _worker() -> None:
@@ -146,38 +174,54 @@ def start_patching_thread() -> None:
     _thread.start()
 
 
-def _up_to_date_patch(nodeid: str, observation_type: ObservationTypeT) -> str | None:
+def _whole_triple(function: Any, patch_type: PatchTypeT) -> tuple[str, str, str] | None:
+    key = (function, patch_type)
     with _compute_lock:
         with _lock:
-            test_function = OUTDATED.pop((nodeid, observation_type), None)
-            examples = list(EXAMPLES[nodeid][observation_type])
-        if test_function is not None:
-            patch = make_patch(test_function, examples, observation_type)
-            with _lock:
-                PATCHES[nodeid][observation_type] = patch
-        with _lock:
-            return PATCHES[nodeid][observation_type]
+            # Put simpler examples first, using their length as a heuristic, and then
+            # sort alphabetically so the order doesn't depend on when we found them.
+            examples = [
+                (example, VIA[observation_type])
+                for observation_type in PATCH_TYPES[patch_type]
+                for example in sorted(
+                    set(EXAMPLES[function][observation_type].values()),
+                    key=lambda e: (len(e), e),
+                )
+            ]
+        state = (get_source(function), examples)
+        if key not in TRIPLES or TRIPLES[key][0] != state:
+            TRIPLES[key] = (state, _get_triple(function, examples, patch_type))
+        return TRIPLES[key][1]
 
 
-def failing_patch(nodeid: str) -> str | None:
-    return _up_to_date_patch(nodeid, "failing")
-
-
-def covering_patch(nodeid: str) -> str | None:
-    return _up_to_date_patch(nodeid, "covering")
-
-
-def available_patches() -> list[str]:
-    """The nodeids of tests with a patch."""
+def make_patch(patch_type: PatchTypeT, nodeid: str | None = None) -> str | None:
+    """A single patch for every test, or for only the test ``nodeid``."""
     with _lock:
-        return [nodeid for nodeid, patches in PATCHES.items() if any(patches.values())]
+        functions = [
+            function
+            for function in EXAMPLES
+            if nodeid is None or function is FUNCTIONS.get(nodeid)
+        ]
+    triples = [_whole_triple(function, patch_type) for function in functions]
+    if nodeid is None:
+        # `git apply` would refuse the whole patch if it included these
+        triples = [t for t in triples if t and not Path(t[0]).is_absolute()]
+    return _format_patch(triples, patch_type)
 
 
-async def patches_for(nodeid: str) -> dict[str, str | None]:
-    def compute() -> dict[str, str | None]:
-        return {"failing": failing_patch(nodeid), "covering": covering_patch(nodeid)}
+def available_patches() -> dict[str, list[ObservationTypeT]]:
+    """The types of patch for each test which has any, by nodeid."""
+    with _lock:
+        return {
+            # in the order that we display them
+            nodeid: [t for t in PATCH_TYPES["all"] if t in types]
+            for nodeid, types in AVAILABLE.items()
+            if types
+        }
 
+
+async def patch_for_request(patch_type: PatchTypeT, nodeid: str | None) -> str | None:
     if _thread is None:
         # we might be somewhere without threads, see inprocess.py
-        return compute()
-    return await run_in_threadpool(compute)
+        return make_patch(patch_type, nodeid)
+    return await run_in_threadpool(make_patch, patch_type, nodeid)

@@ -12,7 +12,7 @@ import json
 from typing import Any
 
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
 from hypothesis.extra.hypofuzz.dashboard import state
@@ -23,8 +23,9 @@ from hypothesis.extra.hypofuzz.dashboard.models import (
     dashboard_test,
 )
 from hypothesis.extra.hypofuzz.dashboard.patching import (
+    PATCH_TYPES,
     available_patches,
-    patches_for,
+    patch_for_request,
 )
 from hypothesis.extra.hypofuzz.database import HypofuzzEncoder
 
@@ -52,16 +53,19 @@ async def api_test(request: Request) -> Response:
 
 
 async def api_available_patches(request: Request) -> Response:
-    # returns the nodeids with available patches
+    # returns the types of patch available for each nodeid which has any
     return HypofuzzJSONResponse(available_patches())
 
 
 async def api_patch(request: Request) -> Response:
-    nodeid = request.path_params["nodeid"]
-    if nodeid not in state.TESTS:
+    # A patch as plain text, for `curl ... | git apply`. This is for every test if
+    # there's no nodeid.
+    patch_type = request.path_params["patch_type"]
+    if patch_type not in PATCH_TYPES:
         return Response(status_code=404)
 
-    return HypofuzzJSONResponse(await patches_for(nodeid))
+    patch = await patch_for_request(patch_type, request.path_params["nodeid"] or None)
+    return Response(status_code=404) if patch is None else PlainTextResponse(patch)
 
 
 async def api_collection_status(request: Request) -> Response:
@@ -100,14 +104,21 @@ async def api_backing_state_observations(request: Request) -> Response:
 
 
 async def api_backing_state_api(request: Request) -> Response:
+    async def patches(nodeid: str | None) -> dict[str, str | None]:
+        return {
+            "failing": await patch_for_request("failing", nodeid),
+            "covering": await patch_for_request("covering", nodeid),
+        }
+
     assert state.COLLECTION_RESULT is not None
     return HypofuzzJSONResponse(
         {
             "collection_status": state.collection_status(),
             "patches": {
-                target.nodeid: await patches_for(target.nodeid)
+                target.nodeid: await patches(target.nodeid)
                 for target in state.COLLECTION_RESULT.fuzz_targets
             },
+            "combined_patches": await patches(None),
         }
     )
 
@@ -115,7 +126,7 @@ async def api_backing_state_api(request: Request) -> Response:
 api_routes = [
     Route("/api/tests/", api_tests),
     Route("/api/tests/{nodeid:path}", api_test),
-    Route("/api/patches/{nodeid:path}", api_patch),
+    Route("/api/patch/{patch_type}/{nodeid:path}", api_patch),
     Route("/api/available_patches/", api_available_patches),
     Route("/api/collection_status/", api_collection_status),
     Route("/api/backing_state/tests", api_backing_state_tests),
