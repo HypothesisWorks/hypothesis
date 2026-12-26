@@ -10,6 +10,7 @@ import {
 } from "@fortawesome/free-solid-svg-icons"
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome"
 import { Link } from "react-router-dom"
+import { StabilityPill } from "src/components/StabilityPill"
 import { Table } from "src/components/Table"
 import { statusStrings, TestStatusPill } from "src/components/TestStatusPill"
 import { Tooltip } from "src/components/Tooltip"
@@ -143,8 +144,9 @@ export function TestTable({ tests, onFilterChange }: Props) {
       >
         {nodeid}
       </Link>,
-      <div style={{ textAlign: "center" }}>
+      <div className="test__pills">
         <TestStatusPill status={test.status} />
+        <StabilityPill stability={test.stability} />
       </div>,
       <div style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
         {stats.inputs}
@@ -185,6 +187,7 @@ export function TestTable({ tests, onFilterChange }: Props) {
             {nodeid}
           </Link>
           <TestStatusPill status={test.status} />
+          <StabilityPill stability={test.stability} />
         </div>
         <div className="table__mobile-row__statistics">
           <InlineStatistic icon={iconInputs} value={stats.inputs} />

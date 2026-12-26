@@ -147,10 +147,16 @@ def test_tracks_reports_observations_and_failures(dash):
     test = state.TESTS[dash.nodeid]
     observation = dataclasses.replace(OBSERVATION, property=dash.nodeid)
     report = dataclasses.replace(REPORT, nodeid=dash.nodeid)
+    # reports also update the stability, for pages which are already open
+    test.rolling_observations = [
+        dataclasses.replace(observation, stability=Stability.UNSTABLE)
+    ] * 20
 
     event = state.dashboard_event(save(DatabaseEventKey.REPORT, report))
     assert isinstance(event, models.AddReportsEvent)
+    assert event.stability == 0
     assert len(test.linear_reports) == 1
+    test.rolling_observations = []
 
     event = state.dashboard_event(
         save(DatabaseEventKey.FAILURE_UNSHRUNK_OBSERVATION, observation)
@@ -257,10 +263,10 @@ def test_test_webclientsends_only_events_for_its_test():
             models.SetStatusEvent(count_tests=1, count_tests_loaded=1)
         )
         await client.on_event(models.TestLoadFinishedEvent(["other"]))
-        await client.on_event(models.AddReportsEvent("other", "worker", []))
+        await client.on_event(models.AddReportsEvent("other", "worker", [], None))
         assert recorder.sent == []
         await client.on_event(models.TestLoadFinishedEvent(["test"]))
-        await client.on_event(models.AddReportsEvent("test", "worker", []))
+        await client.on_event(models.AddReportsEvent("test", "worker", [], None))
 
     trio.run(main)
     assert recorder.types == [
@@ -407,8 +413,10 @@ def test_serves_api_and_websockets(dash):
     "stabilities, expected",
     [
         ([], None),
-        ([None, None], None),
-        ([Stability.STABLE, Stability.UNSTABLE, None], 0.5),
+        ([None] * 20, None),
+        ([Stability.STABLE, Stability.UNSTABLE] * 9 + [None] * 20, None),
+        ([Stability.STABLE] * 19 + [Stability.UNSTABLE], 1),
+        ([Stability.STABLE, Stability.UNSTABLE] * 10 + [None], 0.5),
     ],
 )
 def test_stability(stabilities, expected):

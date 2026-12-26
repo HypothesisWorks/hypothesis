@@ -17,6 +17,7 @@ import { useEffect, useRef, useState } from "react"
 import { Link, useParams } from "react-router-dom"
 import { Collapsible } from "src/components/Collapsible"
 import { CoverageGraph } from "src/components/graph/CoverageGraph"
+import { StabilityPill } from "src/components/StabilityPill"
 import { Table } from "src/components/Table"
 import { TestPatches } from "src/components/TestPatches"
 import { TestStatusPill } from "src/components/TestStatusPill"
@@ -244,7 +245,14 @@ export function TestPage() {
         <FontAwesomeIcon icon={faArrowLeft} /> All tests
       </Link>
       <div className="card">
-        <div style={{ display: "flex", alignItems: "center", gap: "0.7rem" }}>
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: "0.7rem",
+          }}
+        >
           <span
             style={{
               wordBreak: "break-all",
@@ -255,6 +263,7 @@ export function TestPage() {
             {nodeid}
           </span>
           <TestStatusPill status={test.status} />
+          <StabilityPill stability={test.stability} />
         </div>
         <div style={{ paddingTop: "1rem", paddingBottom: "1rem" }}>
           <Table

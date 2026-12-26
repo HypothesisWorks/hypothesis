@@ -106,6 +106,7 @@ def dashboard_event(db_event: DatabaseEvent) -> DashboardEventT | None:
                 nodeid=value.nodeid,
                 worker_uuid=value.worker_uuid,
                 reports=[dashboard_report(value)],
+                stability=TESTS[value.nodeid].stability,
             )
         elif db_event.key in [
             DatabaseEventKey.FAILURE_SHRUNK_OBSERVATION,

@@ -252,9 +252,6 @@ class Test:
 
     @property
     def stability(self) -> float | None:
-        if not self.rolling_observations:
-            return None
-
         # not that we do not compute stability as
         # count_stable / len(self.rolling_observations), because we want to avoid
         # counting observations with unknown stability against the overall stability.
@@ -267,13 +264,13 @@ class Test:
             for observation in self.rolling_observations
         )
 
-        # Every observation has UNKNOWN stability (the remaining Stability
-        # variant), so there is no signal to compute a ratio from. Returning
-        # a 0/0 ZeroDivisionError here used to tear down the dashboard
-        # websocket every time the UI polled (Zac-HD/hypofuzz#245).
+        # Too few observations with known stability would be misleading.
         total = count_stable + count_unstable
-        if total == 0:
+        if total < 20:
             return None
+        # A single unstable observation might just have filled a cache.
+        if count_unstable == 1:
+            return 1.0
 
         return count_stable / total
 

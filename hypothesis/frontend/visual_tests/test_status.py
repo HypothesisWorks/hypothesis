@@ -8,6 +8,8 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import secrets
+
 import pytest
 
 from hypothesis import given, strategies as st
@@ -21,6 +23,19 @@ def test_failed(n):
 @given(st.integers())
 def test_running(n):
     pass
+
+
+# Hypothesis doesn't control secrets, so replaying an input can take the other branch
+@given(st.integers())
+def test_unstable(n):
+    if secrets.randbelow(30) == 0:
+        pass
+
+
+@given(st.integers())
+def test_very_unstable(n):
+    if secrets.randbelow(2) == 0:
+        pass
 
 
 @given(st.integers())
