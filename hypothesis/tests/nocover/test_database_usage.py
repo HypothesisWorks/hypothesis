@@ -10,7 +10,7 @@
 
 import pytest
 
-from hypothesis import assume, core, find, given, settings, strategies as st
+from hypothesis import Phase, assume, core, find, given, settings, strategies as st
 from hypothesis.database import (
     DirectoryBasedExampleDatabase,
     GitHubArtifactDatabase,
@@ -175,3 +175,51 @@ def test_ga_database_not_created_when_not_used(tmp_path_factory):
     assert not path.exists()
     ReadOnlyDatabase(GitHubArtifactDatabase("mock", "mock", path=path))
     assert not path.exists()
+
+
+def test_resumes_shrinking_after_interruption():
+    database = InMemoryExampleDatabase()
+    interrupt_after = 3
+    failures = []
+
+    @settings(database=database, max_examples=1000)
+    @given(st.lists(st.integers()))
+    def test(xs):
+        if sum(xs) > 1000:
+            failures.append(xs)
+            if len(failures) == interrupt_after:
+                raise KeyboardInterrupt
+            raise ValueError
+
+    with pytest.raises(KeyboardInterrupt):
+        test()
+    assert failures[-1] != [1001]
+
+    with pytest.raises(ValueError):
+        test()
+    assert failures[-1] == [1001]
+
+    # and now that we've finished, we don't try to shrink it again
+    failures.clear()
+    interrupt_after = None
+    with pytest.raises(ValueError):
+        test()
+    assert failures == [[1001]] * len(failures)
+    assert len(failures) <= 3
+
+
+def test_does_not_try_to_resume_shrinking_without_shrink_phase():
+    calls = []
+
+    @settings(database=InMemoryExampleDatabase(), phases=[Phase.reuse, Phase.generate])
+    @given(st.integers())
+    def test(x):
+        calls.append(x)
+        assert x < 100
+
+    with pytest.raises(AssertionError):
+        test()
+    calls.clear()
+    with pytest.raises(AssertionError):
+        test()
+    assert len(set(calls)) == 1

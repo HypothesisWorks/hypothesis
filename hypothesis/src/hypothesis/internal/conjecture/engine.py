@@ -802,6 +802,8 @@ class ConjectureRunner:
 
             if changed:
                 self.save_choices(data.choices)
+                if self._current_phase != "reuse":
+                    self.mark_shrinking_unfinished()
                 self.interesting_test_cases[key] = data.as_result()  # type: ignore
                 if not self.using_hypothesis_backend:
                     self._backend_found_failure = True
@@ -1012,6 +1014,21 @@ class ConjectureRunner:
         assert self.database_key is not None
         return unshrunk_key(self.database_key)
 
+    def mark_shrinking_unfinished(self) -> None:
+        # We mark this in advance, rather than recording when shrinking is finished,
+        # so that we'll know even if our process is killed.
+        if self.database is not None:
+            self.save_choices((), key=self.unfinished_key)
+
+    def mark_shrinking_finished(self) -> None:
+        if self.database is not None:
+            self.database.delete(self.unfinished_key, choices_to_bytes(()))
+
+    @property
+    def unfinished_key(self) -> bytes:
+        assert self.database_key is not None
+        return self.database_key + b".unfinished"
+
     @property
     def pareto_key(self) -> bytes:
         assert self.database_key is not None
@@ -1133,7 +1150,10 @@ class ConjectureRunner:
                     if not self.settings.report_multiple_bugs:
                         break
             if found_interesting_in_shrunk:
-                if all_interesting_in_shrunk_were_exact:
+                if all_interesting_in_shrunk_were_exact and (
+                    Phase.shrink not in self.settings.phases
+                    or not list(db.fetch(self.unfinished_key))
+                ):
                     self.reused_previously_shrunk_test_case = True
 
             # Because self.database is not None (because self.has_existing_test_cases())
@@ -1644,6 +1664,7 @@ class ConjectureRunner:
             return
 
         self.debug("Shrinking failing test cases")
+        self.mark_shrinking_unfinished()
         self.finish_shrinking_deadline = time.perf_counter() + MAX_SHRINKING_SECONDS
 
         for prev_data in sorted(
@@ -1672,7 +1693,7 @@ class ConjectureRunner:
                 # If multi-bug reporting is disabled, we shrink our currently-minimal
                 # failure, allowing 'slips' to any bug with a smaller minimal test case.
                 self.shrink(result, lambda d: d.status == Status.INTERESTING)
-                return
+                break
 
             def predicate(d: ConjectureResult | _Overrun) -> bool:
                 if d.status < Status.INTERESTING:
@@ -1683,6 +1704,8 @@ class ConjectureRunner:
             self.shrink(result, predicate)
 
             self.shrunk_test_cases.add(target)
+
+        self.mark_shrinking_finished()
 
     def prune_unshrunk_failures(self) -> None:
         if self.has_existing_test_cases():
