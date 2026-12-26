@@ -18,6 +18,15 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.179.5:
+
+--------------------
+6.179.5 - 2026-12-26
+--------------------
+
+This patch fixes :func:`~hypothesis.strategies.from_regex` when an alphabet
+excludes one branch of a conditional regex (:issue:`5083`).
+
 .. _v6.179.4:
 
 --------------------
