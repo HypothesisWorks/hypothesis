@@ -706,3 +706,15 @@ def test_register_type_strategy_type_alias_type(tmp_path):
         encoding="utf-8",
     )
     assert_mypy_errors(f, [], python_version="3.12")
+
+
+def test_iterating_over_health_checks_revealed_type(tmp_path):
+    f = tmp_path / "check.py"
+    f.write_text(
+        textwrap.dedent("""
+            from hypothesis import HealthCheck
+            reveal_type(list(HealthCheck))
+            """),
+        encoding="utf-8",
+    )
+    assert get_mypy_analysed_type(f) == "list[hypothesis._settings.HealthCheck]"
