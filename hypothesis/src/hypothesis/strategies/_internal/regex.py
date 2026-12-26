@@ -606,11 +606,17 @@ def _strategy(
         elif code == sre.GROUPREF_EXISTS:
             # Regex '(?(id/name)yes-pattern|no-pattern)'
             # (if group exists choice)
-            return group_conditional(
-                value[0],
-                recurse(value[1]),
-                recurse(value[2]) if value[2] else st.just(empty),
-            )
+            branches = []
+            errors = []
+            for branch in value[1:]:
+                try:
+                    branches.append(recurse(branch) if branch else st.just(empty))
+                except IncompatibleWithAlphabet as e:
+                    errors.append(str(e))
+                    branches.append(st.nothing())
+            if len(errors) == len(branches):
+                raise IncompatibleWithAlphabet("\n".join(errors))
+            return group_conditional(value[0], *branches)
         elif code == sre.ATOMIC_GROUP:
             return _strategy(value, context, is_unicode, alphabet=alphabet)
 
