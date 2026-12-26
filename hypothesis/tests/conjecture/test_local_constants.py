@@ -105,7 +105,7 @@ def test_can_draw_matches_for_local_patterns(monkeypatch, strategy, pattern):
         r"(a+)+(?!b)b",  # takes exponential time to check for a match
     ],
 )
-def test_ignores_patterns_we_cannot_match(monkeypatch, pattern):
+def test_ignores_patterns_we_cannot_match(monkeypatch, recwarn, pattern):
     CONSTANTS_CACHE.cache.clear()
     monkeypatch.setattr(
         providers,
@@ -113,9 +113,11 @@ def test_ignores_patterns_we_cannot_match(monkeypatch, pattern):
         lambda: Constants(patterns={re.compile(pattern)}),
     )
     random = Random(0)
-    for _ in range(200):
+    for _ in range(1000):
         ConjectureData(random=random).draw(st.text("abc", max_size=5))
         ConjectureData(random=random).draw(st.text())
+    # pytest makes warnings into errors, which we would otherwise ignore
+    assert not recwarn.list
 
 
 def test_mutates_matches_for_local_patterns_into_near_misses(monkeypatch):
