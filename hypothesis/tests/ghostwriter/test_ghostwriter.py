@@ -15,6 +15,7 @@ import enum
 import functools
 import inspect
 import json
+import logging
 import operator
 import re
 import socket
@@ -23,12 +24,20 @@ import sys
 import time
 import unittest
 import unittest.mock
-from collections.abc import KeysView, Sequence, Sized, ValuesView
+from collections.abc import (
+    Awaitable,
+    Callable,
+    KeysView,
+    Mapping,
+    Sequence,
+    Sized,
+    ValuesView,
+)
 from decimal import Decimal
 from pathlib import Path
 from textwrap import dedent
 from types import FunctionType, ModuleType
-from typing import Annotated, Any, ForwardRef, TypeVar
+from typing import Annotated, Any, ForwardRef, Literal, NotRequired, TypedDict, TypeVar
 
 import attr
 import click
@@ -173,8 +182,16 @@ class Foo:
     foo: str = attr.ib()
 
 
+T = TypeVar("T")
+
+
 def takes_attrs_class(x: Foo) -> None:
     pass
+
+
+class ATypedDict(TypedDict):
+    foo: Foo
+    bar: NotRequired[Decimal]
 
 
 @varied_excepts
@@ -201,6 +218,60 @@ def takes_attrs_class(x: Foo) -> None:
 )
 def test_ghostwriter_fuzz(func, ex):
     source_code = ghostwriter.fuzz(func, except_=ex)
+    get_test_function(source_code)
+
+
+def takes_nested_types(x: dict[str, Foo], y: tuple[ATypedDict, int] | None) -> None:
+    pass
+
+
+def takes_typevar(x: T, y: T | None = None) -> None:
+    pass
+
+
+# as for `def f[T](x: T)`, we can't access the typevar from the module
+def takes_local_typevar(x: TypeVar("LocalT"), y: list[TypeVar("LocalT")]) -> None:
+    pass
+
+
+class HasNestedEnum:
+    class Nested(enum.Enum):
+        a = 1
+
+
+def takes_enum_literal(
+    x: Literal[AnEnum.a], y: list[Literal["b", HasNestedEnum.Nested.a, None]] | None
+) -> None:
+    assert x is AnEnum.a
+    assert y is None or set(y) <= {"b", HasNestedEnum.Nested.a, None}
+
+
+@pytest.mark.parametrize("annotate", [True, False])
+@pytest.mark.parametrize(
+    "func",
+    [takes_nested_types, takes_typevar, takes_local_typevar, takes_enum_literal],
+)
+def test_ghostwritten_tests_pass(func, annotate):
+    source_code = ghostwriter.fuzz(func, annotate=annotate)
+    assert "nothing()" not in source_code
+    get_test_function(source_code)()
+
+
+def non_resolvable_args(
+    a: logging.Logger,
+    b: NotResolvable | None,
+    c: list[NotResolvable | None] | None,
+    d: Mapping[str, NotResolvable],
+    e: Callable[[], Awaitable[None]] | None,
+) -> None:
+    pass
+
+
+@pytest.mark.parametrize("annotate", [True, False])
+def test_non_resolvable_types_are_valid_expressions(annotate):
+    source_code = ghostwriter.fuzz(non_resolvable_args, annotate=annotate)
+    assert source_code.count("st.from_type(") == 5
+    # Constructing a from_type() strategy is fine even if we can't resolve it.
     get_test_function(source_code)
 
 
@@ -607,9 +678,6 @@ class ForwardRefA:
     pass
 
 
-T = TypeVar("T")
-
-
 @pytest.mark.parametrize(
     "parameter, type_name",
     [
@@ -892,3 +960,26 @@ def test_ufunc_ghostwriter_function():
 def test_ufunc_ghostwriter_rejects_non_ufunc():
     with pytest.raises(InvalidArgument, match="does not seem to be a ufunc"):
         ghostwriter.ufunc(len)
+
+
+async def async_fails(x: int) -> int:
+    raise RuntimeError
+
+
+async def async_identity(x: int) -> int:
+    return x
+
+
+@pytest.mark.parametrize(
+    "writer",
+    [
+        ghostwriter.fuzz,
+        ghostwriter.idempotent,
+        ghostwriter.roundtrip,
+        lambda f: ghostwriter.equivalent(async_identity, f),
+    ],
+)
+def test_async_functions_are_actually_run(writer):
+    get_test_function(writer(async_identity))()
+    with pytest.raises(RuntimeError):
+        get_test_function(writer(async_fails))()
