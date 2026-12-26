@@ -108,7 +108,9 @@ class Corpus:
         self.fingerprints: dict[Fingerprint, NodesT] = {}
         # the spans of each entry in fingerprints, which mutant() edits along
         self.spans: dict[Fingerprint, Spans] = {}
-        # How many times have we seen each branch since discovering our latest branch?
+        # and which of them have each behavior, which is how mutant() chooses one
+        self.fingerprints_with: dict[Behavior, list[Fingerprint]] = defaultdict(list)
+        # How many times have we seen each behavior?
         self.behavior_counts: Counter[Behavior] = Counter()
         # if we have < 100% stability, one choice sequence might correspond
         # to multiple fingerprints. _count_fingerprints maps choice sequences to
@@ -129,6 +131,10 @@ class Corpus:
     def _check_invariants(self) -> None:
         assert set().union(*self.fingerprints) == set(self.behavior_counts)
         assert self.spans.keys() == self.fingerprints.keys()
+        assert self.fingerprints_with == {
+            behavior: [f for f in self.fingerprints if behavior in f]
+            for behavior in self.behavior_counts
+        }
 
         # under 100% stability, we expect these lengths to be equal. However, we
         # might execute choices A once with fingerprint F1 and again with a
@@ -165,6 +171,9 @@ class Corpus:
     ) -> None:
         assert observation.metadata.choice_nodes is not None
         assert observation.metadata.choice_spans is not None
+        if fingerprint not in self.fingerprints:
+            for behavior in fingerprint:
+                self.fingerprints_with[behavior].append(fingerprint)
         self.fingerprints[fingerprint] = observation.metadata.choice_nodes
         self.spans[fingerprint] = observation.metadata.choice_spans
         choices = Choices(tuple(n.value for n in observation.metadata.choice_nodes))
@@ -176,11 +185,6 @@ class Corpus:
                 )
         self.corpus.add(choices)
         self._count_fingerprints[choices] += 1
-
-        # Reset our seen branch counts.  This is essential because changing our
-        # corpus alters the probability of seeing each branch in future.
-        # For details see AFL-fast, esp. the markov-chain trick.
-        self.behavior_counts = Counter(fingerprint | set(self.behavior_counts))
 
     def _evict_choices(self, choices: Choices) -> None:
         # remove an outdated choice sequence and its observation(s) from the
@@ -198,20 +202,25 @@ class Corpus:
         """An input from the corpus, with one edit which follows its structure:
         the spans that Hypothesis recorded as each strategy drew its part.
         """
-        fingerprints = list(self.fingerprints)
-        if not fingerprints:
+        if not self.fingerprints:
             return ()
-        # Each weight looks at every behavior of an input, which is slow for a
-        # large corpus, so we weigh a sample that any input might be in.
-        fingerprints = random.sample(fingerprints, min(len(fingerprints), 32))
-        # Favor inputs with a rare behavior. This is related to the AFL-fast
-        # trick, but doesn't track the transition probabilities - just node
-        # densities in the markov chain.
-        weights = [
-            1 / min((self.behavior_counts[b] for b in fingerprint), default=1)
-            for fingerprint in fingerprints
-        ]
-        parent, donor = random.choices(fingerprints, weights=weights, k=2)
+        # Choose a behavior, favoring those which we've rarely seen, and then any
+        # input which has it. If we instead chose between the inputs, then most of
+        # our choices would only differ in which common behaviors they combine.
+        # But we don't insist on the smallest, because some bugs need several
+        # behaviors at once, and an input with a few of them is a step on the way.
+        if self.behavior_counts:
+            rare_behaviors = random.choices(
+                list(self.behavior_counts),
+                weights=[1 / count for count in self.behavior_counts.values()],
+                k=2,
+            )
+            parent, donor = (
+                random.choice(self.fingerprints_with[b]) for b in rare_behaviors
+            )
+        else:
+            # there's only one way for this test to go, with no branches
+            (parent,) = (donor,) = self.fingerprints
         spans = self.spans[parent]
         choices = tuple(n.value for n in self.fingerprints[parent])
         donor_choices = tuple(n.value for n in self.fingerprints[donor])
