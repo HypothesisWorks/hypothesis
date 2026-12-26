@@ -37,6 +37,10 @@ function report_with_diff(report: Report, last_worker_report: Report | null): Re
   })
 }
 
+function linear_sort_key(report: Report): [number, string] {
+  return [report.timestamp_monotonic!, report.worker_uuid]
+}
+
 export class Test extends Dataclass<Test> {
   // if it's been this long since the last report in seconds, consider the test status
   // to be "waiting" instead of "running"
@@ -136,78 +140,62 @@ export class Test extends Dataclass<Test> {
   }
 
   add_report(worker_uuid: string, report: Report) {
-    // This function implements Test.add_report in python. Make sure to keep the
-    // two versions in sync.
-
-    let last_report_worker: Report | null = null
-    let reports_index = 0
-    if (this.reports_by_worker.has(worker_uuid)) {
-      const reports = this.reports_by_worker.get(worker_uuid)!
-      reports_index = bisectRight(reports, report.elapsed_time, r => r.elapsed_time)
-      // break ties by timestamp, since switching phase saves a report without
-      // having run anything since the last one.
-      while (
-        reports_index > 0 &&
-        reports[reports_index - 1].elapsed_time === report.elapsed_time &&
-        reports[reports_index - 1].timestamp > report.timestamp
-      ) {
-        reports_index--
-      }
-      last_report_worker = reports_index != 0 ? reports[reports_index - 1] : null
-    }
-
-    const linear_report = report_with_diff(report, last_report_worker)
+    // This function implements Test.add_report in python, which explains why it
+    // works like this. Make sure to keep the two versions in sync.
 
     if (!this.reports_by_worker.has(worker_uuid)) {
       this.reports_by_worker.set(worker_uuid, [])
     }
-    this.reports_by_worker.get(worker_uuid)!.splice(reports_index, 0, linear_report)
+    const worker_reports = this.reports_by_worker.get(worker_uuid)!
+    const reports_index = bisectRight(
+      worker_reports,
+      [report.elapsed_time, report.timestamp],
+      r => [r.elapsed_time, r.timestamp],
+    )
+    const linear_report = report_with_diff(
+      report,
+      reports_index !== 0 ? worker_reports[reports_index - 1] : null,
+    )
+    worker_reports.splice(reports_index, 0, linear_report)
 
+    let appended_at_end = false
     if (
       linear_report.phase !== Phase.REPLAY ||
       (linear_report.behaviors >= this.behaviors &&
         linear_report.fingerprints >= this.fingerprints)
     ) {
-      const index = bisectRight(
-        this.linear_reports,
-        linear_report.timestamp_monotonic!,
-        r => r.timestamp_monotonic,
-      )
-      this.linear_reports.splice(index, 0, linear_report)
-      if (index != this.linear_reports.length - 1) {
-        let next_worker_report = null
-        let i_offset
-        for (
-          i_offset = 0;
-          i_offset < this.linear_reports.length - (index + 1);
-          i_offset++
-        ) {
-          const report_candidate = this.linear_reports[index + 1 + i_offset]
-          if (linear_report.worker_uuid === report_candidate.worker_uuid!) {
-            next_worker_report = report_candidate
-            break
-          }
-        }
+      const index = this._insert_linear_report(linear_report)
+      appended_at_end = index === this.linear_reports.length - 1
+    }
 
-        if (next_worker_report) {
-          console.assert(
-            this.linear_reports[index + 1 + i_offset] === next_worker_report,
-          )
-          this.linear_reports[index + 1 + i_offset] = report_with_diff(
-            next_worker_report,
-            linear_report,
-          )
-        }
+    // recompute the diffs of any later reports from this worker
+    const any_recomputed = reports_index + 1 < worker_reports.length
+    for (let i = reports_index + 1; i < worker_reports.length; i++) {
+      const stale = worker_reports[i]
+      const fresh = report_with_diff(stale, worker_reports[i - 1])
+      worker_reports[i] = fresh
 
-        for (const cache of [this._status_counts_cumsum, this._elapsed_time_cumsum]) {
-          for (const [key, [start_idx, values]] of cache.entries()) {
-            if (index >= start_idx) {
-              cache.set(key, [start_idx, values.slice(0, index - start_idx) as any[]])
-            }
-          }
-        }
+      const linear_index = this.linear_reports.indexOf(stale)
+      if (linear_index !== -1) {
+        this.linear_reports.splice(linear_index, 1)
+        this._insert_linear_report(fresh)
       }
     }
+
+    if (!appended_at_end || any_recomputed) {
+      this._status_counts_cumsum.clear()
+      this._elapsed_time_cumsum.clear()
+    }
+  }
+
+  _insert_linear_report(report: Report): number {
+    const index = bisectRight(
+      this.linear_reports,
+      linear_sort_key(report),
+      linear_sort_key,
+    )
+    this.linear_reports.splice(index, 0, report)
+    return index
   }
 
   get normalFailures() {
