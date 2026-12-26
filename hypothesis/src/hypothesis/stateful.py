@@ -82,6 +82,7 @@ if TYPE_CHECKING:
     # closure type returned by `RuleBasedStateMachine._to_test_case`
     class _StateMachineTestCase(unittest.TestCase):
         settings: ClassVar[Settings]
+        _default_settings: ClassVar[Settings]
 
         def runTest(self) -> None: ...
 
@@ -125,6 +126,19 @@ class TestCaseProperty:  # pragma: no cover
 
     def __delete__(self, obj: Never) -> Never:
         raise AttributeError("Cannot delete TestCase")
+
+
+class InheritedDefaultSettings:
+    """Resolves to the default settings of the TestCase it is accessed on, so that
+    each state machine uses the settings profile which was active when its own
+    TestCase was created, but any settings assigned to a parent are inherited."""
+
+    def __get__(
+        self,
+        obj: "_StateMachineTestCase | None",
+        typ: type["_StateMachineTestCase"],
+    ) -> Settings:
+        return typ._default_settings
 
 
 def get_state_machine_test(
@@ -575,11 +589,14 @@ class RuleBasedStateMachine(metaclass=StateMachineMeta):
             for base in cls.__bases__
             if issubclass(base, RuleBasedStateMachine)
         )
-        namespace: dict[str, Any] = {"runTest": runTest}
-        if not bases:
-            namespace["settings"] = Settings(
+        namespace: dict[str, Any] = {
+            "runTest": runTest,
+            "_default_settings": Settings(
                 deadline=None, suppress_health_check=list(HealthCheck)
-            )
+            ),
+        }
+        if not bases:
+            namespace["settings"] = InheritedDefaultSettings()
         test_case = type(
             cls.__name__ + ".TestCase", bases or (unittest.TestCase,), namespace
         )

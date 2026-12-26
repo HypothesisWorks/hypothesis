@@ -1939,3 +1939,30 @@ def test_subclass_test_case_runs_the_subclass():
 
     Child.TestCase().runTest()
     assert set(ran) == {Child}
+
+
+@pytest.mark.parametrize("decorate_parent", [False, True])
+def test_uses_settings_profile_loaded_after_parent_test_case(decorate_parent):
+    class Parent(RuleBasedStateMachine):
+        @rule()
+        def r(self):
+            pass
+
+    class Child(Parent):
+        pass
+
+    class Unrelated(RuleBasedStateMachine):
+        pass
+
+    if decorate_parent:
+        Settings(max_examples=5)(Parent)
+    assert Parent.TestCase.settings.max_examples != 7
+
+    initial_profile = Settings.get_current_profile_name()
+    Settings.register_profile("seven_examples", max_examples=7)
+    try:
+        Settings.load_profile("seven_examples")
+        assert Child.TestCase.settings.max_examples == (5 if decorate_parent else 7)
+        assert Unrelated.TestCase.settings.max_examples == 7
+    finally:
+        Settings.load_profile(initial_profile)
