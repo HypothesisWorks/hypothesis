@@ -19,6 +19,7 @@ from hypothesis.internal.conjecture.data import ConjectureData
 from hypothesis.internal.conjecture.mutators import (
     duplicate_span,
     edit_sequence,
+    edit_string,
     randomize_span,
     replace_span,
 )
@@ -294,3 +295,20 @@ def test_edits_give_choices_which_can_be_replayed(seed):
     ]:
         if choices is not None:
             run(strategy, choices)
+
+
+def test_edit_string_edits_one_character():
+    # single characters are left alone, since deleting or repeating one is
+    # usually invalid
+    choices = (1, "abc", "x", b"01")
+    results = {edit_string(choices, Random(seed)) for seed in range(300)}
+    strings = "ab ac bc aabc abbc abcc abc bbc cbc aac acc aba abb".split()
+    assert results == {
+        *((1, s, "x", b"01") for s in strings),
+        *((1, "abc", "x", b) for b in b"0 1 001 011 01 00 11".split()),
+    }
+
+
+def test_edit_string_needs_a_string():
+    choices = (1, True, 0.5, "", "a", b"", b"a")
+    assert edit_string(choices, Random(0)) is None

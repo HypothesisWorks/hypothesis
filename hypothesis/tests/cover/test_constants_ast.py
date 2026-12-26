@@ -11,6 +11,7 @@
 import ast
 import hashlib
 import inspect
+import re
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,11 @@ constants_classes = st.builds(
     floats=st.sets(constant_floats),
     bytes=st.sets(constant_bytes),
     strings=st.sets(constant_strings),
+    patterns=st.sets(
+        st.sampled_from(
+            [r"\d+", r"['\"]\\", "\n|\u2028é", b"[\x00-\xff]", "a" * 50 + "?"]
+        ).map(re.compile)
+    ),
 )
 
 
@@ -300,14 +306,55 @@ def test_ignores_ast_parse_error(tmp_path):
 @given(constants_classes)
 def test_constant_visitor_roundtrips_string(constants):
     # our files in storage_directory("constants") rely on this roundtrip
-    visitor = ConstantVisitor(limit=True)
-
-    s = _constants_file_str(constants)
-    visitor.visit(ast.parse(s))
+    source = _constants_file_str(constants).encode()
+    roundtripped = _constants_from_source(source, limit=True)
+    # short patterns are also collected as strings or bytes
+    for p in constants.patterns:
+        if len(p.pattern) <= 20:
+            constants.add(p.pattern)
 
     note(f"{constants=}")
-    note(f"{visitor.constants=}")
-    assert visitor.constants == constants
+    note(f"{roundtripped=}")
+    assert roundtripped == constants
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        (rb"a = r'\d+', Rb'\d+'", [r"\d+", rb"\d+"]),
+        (b'a = [\r\n    r"""x+""",\r\n]', ["x+"]),
+        # column offsets are in utf-8 bytes, whatever the encoding of the file
+        ("a = 'é😍', r'x+'".encode(), ["x+"]),
+        (b"# coding: latin-1\na = '\xe9', r'x+'", ["x+"]),
+        # the first of several concatenated literals determines the prefix
+        (rb"a = r'\d' '+'", [r"\d+"]),
+        (rb"a = '\\d' r'+'", []),
+        # the following are ignored:
+        # * non-raw strings
+        (b"a = 'x+', b'x+'", []),
+        # * invalid patterns, or those which emit a warning
+        (b"a = r'(x+', r'[[a]', rb'[a||b]'", []),
+        # * patterns with large repeats
+        (b"a = r'x{10000}', r'(?:a{1000}){1000}'", []),
+        # * long patterns
+        (b"a = r'" + b"x" * 100 + b"+'", []),
+        # * docstrings and f-strings
+        (b"r'x+'", []),
+        (b"a = rf'x+{y}'", []),
+    ],
+)
+def test_collects_patterns_from_raw_strings(source, expected):
+    patterns = _constants_from_source(source, limit=True).patterns
+    assert patterns == {re.compile(p) for p in expected}
+
+
+def test_limits_patterns_separately():
+    # too long to be collected as strings
+    patterns = [f"r'{i:030}+'" for i in range(ConstantVisitor.CONSTANTS_LIMIT + 1)]
+    source = f"a = [{', '.join(patterns)}, 1234]".encode()
+    constants = _constants_from_source(source, limit=True)
+    assert len(constants.patterns) == ConstantVisitor.CONSTANTS_LIMIT
+    assert constants.integers == {1234}
 
 
 def test_too_many_constants():
@@ -321,12 +368,12 @@ def test_too_many_constants():
         visitor.visit(ast.parse(s))
 
     # and also _constants_from_source should return empty on too many constants
-    assert _constants_from_source(s, limit=True) == Constants()
+    assert _constants_from_source(s.encode(), limit=True) == Constants()
 
     # but it parses fine with limit=False
     visitor = ConstantVisitor(limit=False)
     visitor.visit(ast.parse(s))
-    assert _constants_from_source(s, limit=False) == Constants(
+    assert _constants_from_source(s.encode(), limit=False) == Constants(
         integers=set(range(1000, 1000 + ConstantVisitor.CONSTANTS_LIMIT + 1))
     )
 

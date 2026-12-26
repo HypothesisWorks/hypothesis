@@ -11,12 +11,13 @@
 import abc
 import contextlib
 import math
+import re
 import sys
 import time
 import warnings
 from collections.abc import Iterable
 from contextlib import AbstractContextManager, contextmanager
-from functools import cached_property
+from functools import cached_property, lru_cache
 from random import Random
 from sys import float_info
 from typing import (
@@ -32,7 +33,7 @@ from typing import (
 
 from sortedcontainers import SortedSet
 
-from hypothesis.errors import HypothesisWarning
+from hypothesis.errors import HypothesisWarning, StopTest
 from hypothesis.internal.cache import LRUCache
 from hypothesis.internal.compat import WINDOWS, int_from_bytes
 from hypothesis.internal.conjecture.choice import (
@@ -78,6 +79,7 @@ from hypothesis.lowlevel import many
 if TYPE_CHECKING:
     from hypothesis.internal.conjecture.data import ConjectureData
     from hypothesis.internal.constants_ast import ConstantT
+    from hypothesis.strategies import SearchStrategy
 
 T = TypeVar("T")
 LifetimeT: TypeAlias = Literal["test_case", "test_function"]
@@ -140,7 +142,9 @@ AVAILABLE_PROVIDERS: dict[str, str | type["PrimitiveProvider"]] = {
 }
 # cache the choice_permitted constants for a particular set of constraints.
 CacheKeyT: TypeAlias = tuple[ChoiceTypeT, tuple[Any, ...]]
-CacheValueT: TypeAlias = tuple[tuple["ConstantT", ...], tuple["ConstantT", ...]]
+CacheValueT: TypeAlias = tuple[
+    tuple["ConstantT", ...], tuple["ConstantT", ...], tuple[re.Pattern, ...]
+]
 CONSTANTS_CACHE: LRUCache[CacheKeyT, CacheValueT] = LRUCache(1024)
 
 
@@ -316,6 +320,7 @@ _local_constants = Constants(
     floats=SortedSet(key=float_to_int),
     bytes=SortedSet(),
     strings=SortedSet(),
+    patterns=SortedSet(key=lambda p: repr(p.pattern)),
 )
 # Modules that we've already seen and processed for local constants. These are
 # are all modules, not necessarily local ones. This lets us quickly see which
@@ -393,6 +398,20 @@ def _get_local_constants() -> Constants:
         CONSTANTS_CACHE.cache.clear()
 
     return _local_constants
+
+
+@lru_cache(1024)
+def _pattern_strategy(
+    pattern: re.Pattern, intervals: IntervalSet | None
+) -> "SearchStrategy[str | bytes]":
+    # avoid circular imports
+    from hypothesis.strategies._internal.regex import base_regex_strategy
+    from hypothesis.strategies._internal.strings import OneCharStringStrategy
+
+    alphabet = None if intervals is None else OneCharStringStrategy(intervals)
+    # Unlike from_regex(), we don't check that the result matches, because that could
+    # take exponential time; and if e.g. a lookahead fails we still have a near-miss.
+    return base_regex_strategy(pattern, alphabet=alphabet)
 
 
 @contextmanager
@@ -831,6 +850,7 @@ class HypothesisProvider(PrimitiveProvider):
 
         key = (choice_type, choice_constraints_key(choice_type, constraints))
         if key not in CONSTANTS_CACHE:
+            pattern_type = {"string": str, "bytes": bytes}.get(choice_type, ())
             CONSTANTS_CACHE[key] = (
                 tuple(
                     choice
@@ -842,14 +862,19 @@ class HypothesisProvider(PrimitiveProvider):
                     for choice in self._local_constants.set_for_type(choice_type)
                     if choice_permitted(choice, constraints)
                 ),
+                tuple(
+                    pattern
+                    for pattern in self._local_constants.patterns
+                    if isinstance(pattern.pattern, pattern_type)
+                    # Generating a match draws single characters or bytes, so we
+                    # exclude those to avoid recursion.
+                    and constraints.get("max_size") not in (0, 1)
+                ),
             )
 
-        # split constants into two pools, so we still have a good chance to draw
-        # global constants even if there are many local constants.
-        global_constants, local_constants = CONSTANTS_CACHE[key]
-        constants_lists = ([global_constants] if global_constants else []) + (
-            [local_constants] if local_constants else []
-        )
+        # split constants into global, local, and pattern pools, so we still have a
+        # good chance to draw global constants even if there are many local constants.
+        constants_lists = [pool for pool in CONSTANTS_CACHE[key] if pool]
         if not constants_lists:
             return None
 
@@ -858,8 +883,33 @@ class HypothesisProvider(PrimitiveProvider):
         #
         # Note that this approach has a different probability distribution than
         # attempting a random.random for both global_constants and local_constants.
-        constants = self._random.choice(constants_lists)
-        return self._random.choice(constants)
+        constant = self._random.choice(self._random.choice(constants_lists))
+        if isinstance(constant, re.Pattern):
+            return self._draw_pattern_match(constant, constraints)
+        return constant
+
+    def _draw_pattern_match(
+        self, pattern: re.Pattern, constraints: ChoiceConstraintsT
+    ) -> str | bytes | None:
+        # avoid circular imports
+        from hypothesis.control import BuildContext
+        from hypothesis.internal.conjecture.data import ConjectureData
+
+        # Use separate data, so that the match is a single choice in our own; and a
+        # separate context because we may not be in one, e.g. for a novel prefix.
+        data = ConjectureData(random=self._random, suffix_limit=100)
+        # Errors in a top-level draw get a note with the repr of the strategy, which
+        # is slow and can emit a warning if it's large.
+        data.start_span(0)
+        try:
+            with BuildContext(data, wrapped_test=self._draw_pattern_match):
+                match = data.draw(
+                    _pattern_strategy(pattern, constraints.get("intervals"))
+                )
+        except (StopTest, Exception):
+            # too large, or impossible to match (e.g. with this alphabet)
+            return None
+        return match if choice_permitted(match, constraints) else None
 
     def draw_boolean(
         self,
@@ -1085,6 +1135,12 @@ class HypothesisProvider(PrimitiveProvider):
             0.5 * (min_size + max_size),
         )
 
+        # For large alphabets, favor the first 256 characters; and among those latin-1,
+        # or we'd rarely generate ascii for e.g. the regex class \d. But not too much,
+        # because e.g. "İ" is interesting, nor if there are too few for much variety.
+        num_latin1 = intervals.index_above(256)
+        num_common = (num_latin1 if num_latin1 >= 10 else 256, 256)
+
         chars = []
         with many(
             min_size=min_size,
@@ -1098,7 +1154,7 @@ class HypothesisProvider(PrimitiveProvider):
                     if self.draw_boolean(0.2):
                         i = self._random.randint(256, len(intervals) - 1)
                     else:
-                        i = self._random.randint(0, 255)
+                        i = self._random.randint(0, self._random.choice(num_common) - 1)
                 else:
                     i = self._random.randint(0, len(intervals) - 1)
 

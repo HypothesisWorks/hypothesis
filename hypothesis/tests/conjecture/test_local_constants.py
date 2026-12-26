@@ -9,6 +9,7 @@
 # obtain one at https://mozilla.org/MPL/2.0/.
 
 import math
+import re
 import sys
 import time
 from random import Random
@@ -72,6 +73,63 @@ def test_can_draw_local_constants_string(monkeypatch, value):
         st.text(),
         lambda v: choice_equal(v, value),
         settings=settings(max_examples=5_000),
+    )
+
+
+@pytest.mark.parametrize(
+    "strategy, pattern",
+    [
+        (st.text(), r"(['\"])\w{3}\1"),
+        (st.text("abc-0123", max_size=6), r"[a-f]{3}-\d{2}"),
+        (st.binary(), rb"[a-f]{3}-\d{2}"),
+    ],
+)
+def test_can_draw_matches_for_local_patterns(monkeypatch, strategy, pattern):
+    CONSTANTS_CACHE.cache.clear()
+    pattern = re.compile(pattern)
+    monkeypatch.setattr(
+        providers, "_get_local_constants", lambda: Constants(patterns={pattern})
+    )
+    find_any(strategy, pattern.fullmatch, settings(max_examples=5_000))
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        r"\d+",  # incompatible with the alphabet
+        r"(?:(a)|b)\1",  # sometimes refers to an unmatched group
+        r"a{6,}",  # too large for this strategy
+        r"[ab]{1000}",  # too large to generate
+        r"[ab]{10000}",  # an invalid strategy
+        r"(\w\w\w\w\w)?\1",  # an error from a strategy with a very long repr
+        r"(a+)+(?!b)b",  # takes exponential time to check for a match
+    ],
+)
+def test_ignores_patterns_we_cannot_match(monkeypatch, recwarn, pattern):
+    CONSTANTS_CACHE.cache.clear()
+    monkeypatch.setattr(
+        providers,
+        "_get_local_constants",
+        lambda: Constants(patterns={re.compile(pattern)}),
+    )
+    random = Random(0)
+    for _ in range(1000):
+        ConjectureData(random=random).draw(st.text("abc", max_size=5))
+        ConjectureData(random=random).draw(st.text())
+    # pytest makes warnings into errors, which we would otherwise ignore
+    assert not recwarn.list
+
+
+def test_mutates_matches_for_local_patterns_into_near_misses(monkeypatch):
+    CONSTANTS_CACHE.cache.clear()
+    pattern = re.compile(r"ORD-\d{4}-[A-F]{2}")
+    monkeypatch.setattr(
+        providers, "_get_local_constants", lambda: Constants(patterns={pattern})
+    )
+    find_any(
+        st.text(),
+        re.compile(r"ORD-(\d{3}|\d{5})-[A-F]{2}").fullmatch,
+        settings(max_examples=10_000),
     )
 
 

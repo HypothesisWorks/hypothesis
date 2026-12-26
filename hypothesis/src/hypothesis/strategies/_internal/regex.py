@@ -513,6 +513,9 @@ def _strategy(
                 elif charset_code == sre.RANGE:
                     # Regex '[a-z]' (char range)
                     low, high = charset_value
+                    if is_unicode and not context.flags & re.IGNORECASE:
+                        builder._intervals |= IntervalSet(((low, high),))
+                        continue
                     for code_point in range(low, high + 1):
                         builder.add_char(builder.code_to_char(code_point))
                 elif charset_code == sre.CATEGORY:

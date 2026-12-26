@@ -83,6 +83,18 @@ def test_mutants_follow_the_structure_of_an_input():
     assert len({len(m) for m in elements}) > 3
 
 
+def test_mutants_edit_within_a_string():
+    @given(st.text(min_size=5))
+    def test_a(s):
+        pass
+
+    corpus, mutants = _mutants(test_a, at_least=1)
+    (nodes,) = corpus.fingerprints.values()
+    # there's only one choice, so all of our other edits remove it
+    lengths = {len(m[0]) - len(nodes[0].value) for m in mutants if m}
+    assert {-1, 1} <= lengths
+
+
 def test_mutant_is_empty_when_there_is_nothing_to_edit():
     @given(st.just(0))
     def test_a(n):

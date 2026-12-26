@@ -19,6 +19,7 @@ to replay as written. It is a perfectly acceptable choice sequence to try.
 """
 
 from random import Random
+from typing import Any
 
 from hypothesis.internal.conjecture.choice import (
     ChoicesHolesT,
@@ -131,6 +132,28 @@ def duplicate_span(choices: ChoicesT, spans: Spans, random: Random) -> ChoicesT 
             + replacement
             + choices[end2:]
         )
+
+
+def edit_string(choices: ChoicesT, random: Random) -> ChoicesT | None:
+    """Delete, repeat, or replace one character of a string, or byte of a bytestring.
+
+    If the string was in some particular format, the result is probably almost -
+    but not quite - in that format, which is otherwise unlikely to be generated.
+    """
+    indices = [
+        i for i, c in enumerate(choices) if isinstance(c, (str, bytes)) and len(c) > 1
+    ]
+    if not indices:
+        return None
+    index = random.choice(indices)
+    # str or bytes, but mypy can't tell that slices of it are the same type
+    value: Any = choices[index]
+    # We don't know which characters are allowed here, so we only use those which
+    # are already in the string.
+    at, other = random.choices(range(len(value)), k=2)
+    new = random.choice((value[:0], value[at : at + 1] * 2, value[other : other + 1]))
+    mutant = value[:at] + new + value[at + 1 :]
+    return (*choices[:index], mutant, *choices[index + 1 :])
 
 
 def replace_span(
