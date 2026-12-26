@@ -22,6 +22,7 @@ from hypothesis.extra.hypofuzz.database import (
     StatusCounts,
 )
 from hypothesis.internal.conjecture.data import Status
+from hypothesis.lowlevel import many, weighted_booleans
 
 from tests.common.debug import find_any
 
@@ -70,56 +71,57 @@ def worker_reports(draw, *, database_key, nodeid, worker_uuid) -> list[Report]:
     can_fail = draw(st.booleans())
 
     reports = []
-    for ran_test_cases in draw(st.lists(st.booleans())):
-        # We also save reports without having run anything since the last one, e.g.
-        # when switching phases. Only their timestamp and phase can differ.
-        if ran_test_cases:
-            elapsed_time += draw(st.floats(0.001, 10_000))
-            new_counts = StatusCounts(
-                {status: draw(st.integers(0, 1000)) for status in Status}
-            )
-            if not can_fail:
-                new_counts[Status.INTERESTING] = 0
-            if not any(new_counts.values()):
-                new_counts[Status.VALID] = 1
-            status_counts += new_counts
+    with many() as elements:
+        for _ in elements:
+            # We also save reports without having run anything since the last one, e.g.
+            # when switching phases. Only their timestamp and phase can differ.
+            if draw(st.booleans()):
+                elapsed_time += draw(st.floats(0.001, 10_000))
+                new_counts = StatusCounts(
+                    {status: draw(st.integers(0, 1000)) for status in Status}
+                )
+                if not can_fail:
+                    new_counts[Status.INTERESTING] = 0
+                if not any(new_counts.values()):
+                    new_counts[Status.VALID] = 1
+                status_counts += new_counts
 
-            # a new behavior is always part of a new fingerprint
-            new_behaviors = draw(st.integers(0, 10))
-            behaviors += new_behaviors
-            fingerprints += draw(st.integers(min(new_behaviors, 1), 10))
-            if new_behaviors:
-                since_new_behavior = 0
+                # a new behavior is always part of a new fingerprint
+                new_behaviors = draw(st.integers(0, 10))
+                behaviors += new_behaviors
+                fingerprints += draw(st.integers(min(new_behaviors, 1), 10))
+                if new_behaviors:
+                    since_new_behavior = 0
+                else:
+                    since_new_behavior += draw(st.integers(0, sum(new_counts.values())))
+
+                if draw(weighted_booleans(p=0.1)):
+                    clock_offset += draw(st.floats(-10_000, 10_000))
             else:
-                since_new_behavior += draw(st.integers(0, sum(new_counts.values())))
+                # e.g. shrinking takes time, but doesn't count towards elapsed_time.
+                # We ignore the unlikely case of the clock going backwards here, since
+                # the timestamp is then our only evidence of which report was first.
+                clock_offset += draw(st.floats(0, 100))
 
-            if draw(st.integers(0, 9)) == 9:
-                clock_offset += draw(st.floats(-10_000, 10_000))
-        else:
-            # e.g. shrinking takes time, but doesn't count towards elapsed_time.
-            # We ignore the unlikely case of the clock going backwards here, since
-            # the timestamp is then our only evidence of which report was first.
-            clock_offset += draw(st.floats(0, 100))
-
-        reports.append(
-            Report(
-                database_key=database_key,
-                nodeid=nodeid,
-                elapsed_time=elapsed_time,
-                timestamp=elapsed_time + clock_offset,
-                worker_uuid=worker_uuid,
-                status_counts=status_counts,
-                behaviors=behaviors,
-                fingerprints=fingerprints,
-                since_new_behavior=(
-                    None
-                    if status_counts[Status.INTERESTING]
-                    or not any(status_counts.values())
-                    else since_new_behavior
-                ),
-                phase=draw(st.sampled_from(Phase)),
+            reports.append(
+                Report(
+                    database_key=database_key,
+                    nodeid=nodeid,
+                    elapsed_time=elapsed_time,
+                    timestamp=elapsed_time + clock_offset,
+                    worker_uuid=worker_uuid,
+                    status_counts=status_counts,
+                    behaviors=behaviors,
+                    fingerprints=fingerprints,
+                    since_new_behavior=(
+                        None
+                        if status_counts[Status.INTERESTING]
+                        or not any(status_counts.values())
+                        else since_new_behavior
+                    ),
+                    phase=draw(st.sampled_from(Phase)),
+                )
             )
-        )
     return reports
 
 
