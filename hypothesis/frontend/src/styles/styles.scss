@@ -452,6 +452,19 @@ $mobile-breakpoint: 768px;
     // establish a positioning context for __controls
     position: relative;
 
+    &__line {
+        display: inline-block;
+        min-width: 100%;
+
+        &--added {
+            background: $color-success;
+        }
+
+        &--removed {
+            background: $color-failure;
+        }
+    }
+
     &__pre {
         margin: 10px 0 0;
         padding: 15px;

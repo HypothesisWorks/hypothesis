@@ -2,13 +2,10 @@ import "highlight.js/styles/github.css"
 
 import { faCheck, faCopy, faDownload } from "@fortawesome/free-solid-svg-icons"
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome"
-import hljs from "highlight.js/lib/core"
-import diff from "highlight.js/lib/languages/diff"
 import { useEffect, useState } from "react"
 import { applyPatchCommand, fetchPatch, PatchType } from "src/utils/api"
+import { highlightPatch } from "src/utils/highlightPatch"
 import { readableNodeid } from "src/utils/utils"
-
-hljs.registerLanguage("diff", diff)
 
 function CopyControl({ text, title }: { text: string; title: string }) {
   const [copySuccess, setCopySuccess] = useState(false)
@@ -89,9 +86,7 @@ export function Patch({ type, nodeid }: { type: PatchType; nodeid?: string }) {
         <pre className="patch__pre">
           <code
             className="nohighlight"
-            dangerouslySetInnerHTML={{
-              __html: hljs.highlight(patch, { language: "diff" }).value,
-            }}
+            dangerouslySetInnerHTML={{ __html: highlightPatch(patch) }}
           />
         </pre>
       </div>
