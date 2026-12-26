@@ -1049,6 +1049,9 @@ def test_timezones_strategy_classification():
     assert _timezones_kind(st.timezones()) == "aware"
     assert _timezones_kind(st.timezones(no_cache=True)) == "aware"
     assert _timezones_kind(st.timezones().filter(lambda x: True)) == "aware"
+    # timezones() is a one_of() strategy, on systems with leap-second timezones
+    one_of_aware = st.just(utc) | st.timezones()
+    assert _timezones_kind(one_of_aware.filter(lambda x: True)) == "aware"
     assert _timezones_kind(st.timezones().map(str)) == "unknown"
     assert _timezones_kind(st.none() | st.timezones()) == "unknown"
 

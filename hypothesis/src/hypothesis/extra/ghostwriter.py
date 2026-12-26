@@ -575,8 +575,10 @@ def _get_strategies(
                 # e.g. from_type(Hashable) is OK but the unwrapped repr is not
                 v = LazyStrategy(st.from_type, (hints[k],), {})
                 # and neither is e.g. from_type(Literal[AnEnum.a]), so write it out
-                if re.search(r"Literal\[[^]]*<", repr(v)) and (
-                    annotation := _parameter_to_annotation(hints[k])
+                if (
+                    _valid_syntax_repr(v)[1] == "nothing()"
+                    and re.search(r"Literal\[[^]]*<", repr(v))
+                    and (annotation := _parameter_to_annotation(hints[k]))
                 ):
                     force_repr = f"from_type({annotation.type_name})"
                     v = LazyStrategy(

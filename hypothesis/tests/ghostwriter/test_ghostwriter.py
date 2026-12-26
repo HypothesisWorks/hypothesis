@@ -27,6 +27,7 @@ import unittest.mock
 from collections.abc import (
     Awaitable,
     Callable,
+    Generator,
     KeysView,
     Mapping,
     Sequence,
@@ -255,6 +256,17 @@ def test_ghostwritten_tests_pass(func, annotate):
     source_code = ghostwriter.fuzz(func, annotate=annotate)
     assert "nothing()" not in source_code
     get_test_function(source_code)()
+
+
+def takes_generator_of_typevar(x: Generator[T, T, T]) -> None:
+    pass
+
+
+@pytest.mark.parametrize("annotate", [True, False])
+def test_strips_typevars_from_generic_type(annotate):
+    source_code = ghostwriter.fuzz(takes_generator_of_typevar, annotate=annotate)
+    assert "st.from_type(Generator)" in source_code
+    get_test_function(source_code)
 
 
 def non_resolvable_args(
