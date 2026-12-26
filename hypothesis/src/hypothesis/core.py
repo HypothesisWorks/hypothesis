@@ -1367,8 +1367,14 @@ class StateForActualGivenExecution:
                 # to test their backends. If an error occurs there, it is probably
                 # from their backend, and we would like to treat it as a standard
                 # error, not a hypothesis-internal error.
+                #
+                # Similarly, the test can call methods of our Random instances with
+                # invalid arguments, e.g. `random.choice([])`.
                 and not filepath.endswith(
-                    f"internal{os.sep}conjecture{os.sep}provider_conformance.py"
+                    (
+                        f"internal{os.sep}conjecture{os.sep}provider_conformance.py",
+                        f"strategies{os.sep}_internal{os.sep}random.py",
+                    )
                 )
             ):
                 raise
