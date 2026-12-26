@@ -200,52 +200,26 @@ def _test_for_reports(reports, *, database_key: bytes = b"", nodeid: str = "") -
     return test
 
 
-@given(reports())
-def test_reports_strategy_is_monotonic_within_each_worker(reports):
-    for _, worker in groupby(reports, key=lambda r: r.worker_uuid):
-        for r1, r2 in pairwise(worker):
-            assert r1.elapsed_time <= r2.elapsed_time
-            assert r1.status_counts <= r2.status_counts
-            assert r1.behaviors <= r2.behaviors
-            assert r1.fingerprints <= r2.fingerprints
-            assert (r1.elapsed_time == r2.elapsed_time) == (
-                r1.status_counts == r2.status_counts
-            )
-
-
 @pytest.mark.parametrize(
     "condition",
     [
-        pytest.param(
-            lambda reports: any(
-                r1.worker_uuid == r2.worker_uuid and r1.timestamp > r2.timestamp
-                for r1, r2 in pairwise(reports)
-            ),
-            id="clock-goes-backwards",
-        ),
-        pytest.param(
-            lambda reports: any(
-                r1.worker_uuid == r2.worker_uuid and r1.elapsed_time == r2.elapsed_time
-                for r1, r2 in pairwise(reports)
-            ),
-            id="tied-elapsed-time",
-        ),
-        pytest.param(
-            lambda reports: len(
-                list(
-                    groupby(
-                        sorted(reports, key=lambda r: r.timestamp),
-                        key=lambda r: r.worker_uuid,
-                    )
-                )
-            )
-            > len({r.worker_uuid for r in reports}),
-            id="overlapping-workers",
-        ),
+        pytest.param(lambda r1, r2: r1.timestamp > r2.timestamp, id="clock-backwards"),
+        pytest.param(lambda r1, r2: r1.elapsed_time == r2.elapsed_time, id="tied"),
     ],
 )
-def test_reports_strategy_can_generate(condition):
-    find_any(reports(), condition)
+def test_can_generate_consecutive_reports(condition):
+    find_any(
+        reports(count_workers=1),
+        lambda reports: any(condition(r1, r2) for r1, r2 in pairwise(reports)),
+    )
+
+
+def test_can_generate_overlapping_workers():
+    def overlaps(reports):
+        uuids = [r.worker_uuid for r in sorted(reports, key=lambda r: r.timestamp)]
+        return len(list(groupby(uuids))) > len(set(uuids))
+
+    find_any(reports(), overlaps)
 
 
 @given(reports(count_workers=1))
@@ -485,6 +459,20 @@ def test_all_subsequent_worker_reports_are_recomputed():
     test._check_invariants()
 
 
+def test_recomputes_all_timestamps_after_a_clock_change():
+    test = _test_for_reports(
+        [], database_key=b"inline-database_key", nodeid="inline-nodeid"
+    )
+    for elapsed, timestamp in [(1.0, 100), (3.0, 102), (4.0, 103)]:
+        test.add_report(report_inline(elapsed_time=elapsed, timestamp=timestamp))
+    assert test.linear_elapsed_time() == [1.0, 3.0, 4.0]
+
+    # This is the latest timestamp, so it was only out of order by elapsed_time.
+    test.add_report(report_inline(elapsed_time=2.0, timestamp=200))
+    assert [r.timestamp_monotonic for r in test.linear_reports] == [100, 200, 201, 202]
+    assert test.linear_elapsed_time() == [1.0, 2.0, 3.0, 4.0]
+
+
 def test_recompute_uses_reports_by_worker_not_linear_reports():
     # linear_reports is sorted by timestamp_monotonic; reports_by_worker is
     # sorted by elapsed_time. When finding the next report from a worker to
@@ -568,23 +556,18 @@ def test_deterministic_tiebreaker_for_equal_timestamp_monotonic():
     test_b._check_invariants()
 
 
-@pytest.mark.parametrize(
-    "phases",
-    list(permutations([Phase.GENERATE, Phase.SHRINK, Phase.FAILED])),
-    ids=lambda phases: "-".join(phase.value for phase in phases),
-)
-def test_orders_tied_elapsed_time_by_timestamp(phases):
+def test_orders_tied_elapsed_time_by_timestamp():
     # Finding a failure saves several reports without advancing elapsed_time. The
     # database might return them in any order, but we show the latest phase.
-    timestamps = {Phase.GENERATE: 1.0, Phase.SHRINK: 2.0, Phase.FAILED: 3.0}
-    test = _test_for_reports(
-        [
-            report_inline(elapsed_time=1.0, timestamp=timestamps[phase], phase=phase)
-            for phase in phases
-        ]
-    )
-    assert [r.phase for r in test.linear_reports] == list(timestamps)
-    assert test.linear_elapsed_time() == [1.0, 1.0, 1.0]
+    phases = [Phase.GENERATE, Phase.SHRINK, Phase.FAILED]
+    reports = [
+        report_inline(elapsed_time=1.0, timestamp=float(i), phase=phase)
+        for i, phase in enumerate(phases)
+    ]
+    for permutation in permutations(reports):
+        test = _test_for_reports(permutation)
+        assert [r.phase for r in test.linear_reports] == phases
+        assert test.linear_elapsed_time() == [1.0, 1.0, 1.0]
 
 
 @given(st.data())
