@@ -18,6 +18,17 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.182.1:
+
+--------------------
+6.182.1 - 2026-12-26
+--------------------
+
+:doc:`HypoFuzz </hypofuzz/index>` now learns how often to mutate a known input, and how
+often to generate a new one from scratch, based on how quickly each has been discovering
+new behaviors of that test. This finds behaviors sooner in tests which parse text, where
+we used to rely too much on mutation.
+
 .. _v6.182.0:
 
 --------------------
