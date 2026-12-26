@@ -15,9 +15,10 @@ For example, if you are testing a url parser, you might consider strings with mu
 
 .. code-block:: python
 
-    from hypothesis import event, given, strategies as st
+    from hypothesis import event, given
+    from hypothesis.provisional import urls
 
-    @given(st.urls())
+    @given(urls())
     def test_parse_url(url: str):
         if len(url.split(".")) > 2:
             event("multiple_domains")
