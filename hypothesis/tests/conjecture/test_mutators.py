@@ -8,21 +8,30 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import math
 from random import Random
 
 import pytest
 
 from hypothesis import given, strategies as st
 from hypothesis.control import BuildContext
-from hypothesis.internal.conjecture.choice import Hole
+from hypothesis.internal.conjecture.choice import (
+    Hole,
+    choice_equal,
+    choice_permitted,
+)
 from hypothesis.internal.conjecture.data import ConjectureData
 from hypothesis.internal.conjecture.mutators import (
     duplicate_span,
     edit_sequence,
     edit_string,
+    nudge_choices,
     randomize_span,
     replace_span,
 )
+from hypothesis.internal.intervalsets import IntervalSet
+
+from tests.conjecture.common import nodes, nodes_inline
 
 
 def run(strategy, choices):
@@ -295,6 +304,38 @@ def test_edits_give_choices_which_can_be_replayed(seed):
     ]:
         if choices is not None:
             run(strategy, choices)
+
+
+@given(st.lists(nodes()).map(tuple), st.integers())
+def test_nudged_choices_are_permitted(nodes, seed):
+    nudged = nudge_choices(nodes, Random(seed))
+    if nudged is None:
+        return
+    assert len(nudged) == len(nodes)
+    assert nudged != tuple(n.value for n in nodes)
+    for node, choice in zip(nodes, nudged, strict=True):
+        assert choice_permitted(choice, node.constraints)
+        if node.was_forced:
+            assert choice_equal(choice, node.value)
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        (False, {(True,)}),
+        (10, {(9,), (11,), (12,), (26,)}),
+        (1.5, {(0.5,), (1.25,), (2.5,)}),
+        (math.nan, {(0.0,)}),
+        (math.inf, {(0.0,)}),
+        (b"b", {(b"",), (b"a",), (b"c",)}),
+        ("b", {("",), ("0",), ("0b",), ("b0",)}),
+        (("", {"intervals": IntervalSet(), "min_size": 0, "max_size": 9}), {None}),
+    ],
+)
+def test_nudges(value, expected):
+    nodes = tuple(nodes_inline(value))
+    nudged = {nudge_choices(nodes, Random(seed)) for seed in range(20_000)}
+    assert expected <= nudged
 
 
 def test_edit_string_edits_one_character():
