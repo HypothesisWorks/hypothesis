@@ -31,6 +31,8 @@ The HypoFuzz dashboard shows the current state of the fuzzing campaign overall, 
 to show more information.
 
 
+.. _hypofuzz-stability:
+
 Coverage stability
 ~~~~~~~~~~~~~~~~~~
 
@@ -48,8 +50,8 @@ We show a dash until we have checked at least 20 inputs.
 
 Stability is about *coverage*, while :doc:`flakiness </tutorial/flaky>` is about
 the *outcome*.  Stability is mostly a matter of efficiency, because HypoFuzz only
-keeps an input to mutate later if it has the same behaviors twice; but flakiness
-means that your test is broken.
+believes that an input has a new behavior if it has the same behaviors twice; but
+flakiness means that your test is broken.
 
 They often have the same causes though: anything which affects your code, but is
 not part of the input.  For stability, that includes lazy initialization and caches

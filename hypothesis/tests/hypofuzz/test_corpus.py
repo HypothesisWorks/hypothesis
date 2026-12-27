@@ -11,6 +11,8 @@
 """Tests for the hypofuzz library."""
 
 import sys
+from collections import Counter
+from random import Random
 
 import pytest
 
@@ -166,7 +168,7 @@ def test_corpus_covering_nodes(args):
 @pytest.mark.skipif(
     sys.version_info < (3, 12), reason="different branches without sys.monitoring"
 )
-def test_corpus_resets_branch_counts_on_new_coverage():
+def test_corpus_keeps_branch_counts_on_new_coverage():
     @given(st.integers())
     def test_a(x):
         if x == 2:
@@ -195,9 +197,8 @@ def test_corpus_resets_branch_counts_on_new_coverage():
     target._execute_once(target.new_conjecture_data())
     assert not provider._choices_queue
 
-    # our behavior counts should get reset whenever we discover a new behavior (branch)
-    assert len(provider.corpus.behavior_counts) == 2
-    assert list(provider.corpus.behavior_counts.values()) == [1, 1]
+    # the new behavior is much rarer than the one we already knew about
+    assert list(provider.corpus.behavior_counts.values()) == [count, 1]
 
 
 # TODO it would be nice to write a massive stateful test that covers all of this
@@ -251,3 +252,42 @@ def test_corpus_replaces_failure_with_smaller_one():
     ]:
         corpus.consider_failure(observation)
         assert list(failures.fetch(b"")) == [expected]
+
+
+def test_mutants_are_mostly_of_inputs_with_rare_behaviors():
+    # Many combinations of common behaviors shouldn't distract us from a rare one,
+    # and we use every input which has it rather than only the smallest.
+    @given(st.integers(0, 31), st.integers(0, 2))
+    def test_a(flags, rare):
+        for i in range(5):
+            if flags & (1 << i):
+                event(f"flag {i}")
+        if rare:
+            event("rare")
+
+    fuzz_target = FuzzTarget.from_hypothesis_test(
+        test_a, database=HypofuzzDatabase(InMemoryExampleDatabase())
+    )
+    fuzz_target._enter_fixtures()
+
+    def run(*choices):
+        fuzz_target._execute_once(fuzz_target.new_conjecture_data(choices=choices))
+        while fuzz_target.provider._choices_queue:
+            # replay it, to check that it's stable
+            fuzz_target._execute_once(fuzz_target.new_conjecture_data())
+
+    for _ in range(10):
+        for flags in range(32):
+            run(flags, 0)
+    run(1, 1)
+    run(2, 1)
+
+    corpus = fuzz_target.provider.corpus
+    corpus._check_invariants()
+    assert len(corpus.fingerprints) == 34
+    random = Random(0)
+    mutants = Counter(corpus.mutant(random) for _ in range(1000))
+    # truncation keeps the first choice, so this shows which inputs we mutated
+    truncated = {choices: n for choices, n in mutants.items() if len(choices) == 1}
+    assert truncated[(1,)] + truncated[(2,)] > 0.7 * sum(truncated.values())
+    assert min(truncated[(1,)], truncated[(2,)]) > 10
