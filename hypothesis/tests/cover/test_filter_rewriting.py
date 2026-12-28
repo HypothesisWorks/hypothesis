@@ -44,7 +44,7 @@ from tests.common.debug import (
     check_can_generate_examples,
     find_any,
 )
-from tests.common.utils import fails_with
+from tests.common.utils import Why, fails_with, xfail_on_crosshair
 
 A_FEW = 15  # speed up massively-parametrized tests
 
@@ -1360,6 +1360,8 @@ def permits(strategy, value):
     return False
 
 
+# https://github.com/pschanely/hypothesis-crosshair/issues/57
+@xfail_on_crosshair(Why.other, strict=False)
 @given(st.data(), INEXACT_BOUNDS, COMPARISONS)
 def test_numeric_filter_rewriting_is_exact_for_any_bound(data, bound, op):
     # The rewritten strategy must only generate values which satisfy the
