@@ -52,8 +52,12 @@ The way this works when installing Hypothesis normally is that these features be
 library is installed.
 
 Specifically for :pypi:`pytest`, our plugin supports versions of pytest which
-have been out of upstream support for some time.  Hypothesis tests can still
-be executed by even older versions of pytest - you just won't have the plugin
+have been out of upstream support for some time.  Before pytest 6.2.5, you'll
+need to pass ``--assert=plain``, because pytest's assertion rewriting doesn't
+work on Python 3.10 or later.
+
+Hypothesis tests can still be executed by even older versions of pytest, or with
+the plugin disabled by ``-p no:hypothesispytest`` - you just won't have the plugin
 to provide automatic marks, helpful usage warnings, and per-test statistics.
 
 ------------------
@@ -67,7 +71,7 @@ different versions of Python.
 The tests must be run with fairly recent tooling; check the :gh-link:`tree/master/requirements/`
 directory for details.
 
-The organisation of the tests is described in the :gh-file:`hypothesis/tests/README.rst`.
+The organisation of the tests is described in the :gh-file:`hypothesis/tests/README.md`.
 
 --------
 Examples

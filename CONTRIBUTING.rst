@@ -234,7 +234,7 @@ See the ``tox`` docs and ``pytest`` docs for more information:
 Test Layout
 ^^^^^^^^^^^
 
-See ``hypothesis/tests/README.rst``
+See ``hypothesis/tests/README.md``
 
 ^^^^^^^^^^^^^^^^
 Useful Arguments
