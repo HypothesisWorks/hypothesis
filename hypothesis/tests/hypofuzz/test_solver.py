@@ -308,6 +308,43 @@ def test_error_in_solver_ends_the_session():
     assert solver.explore_time > 0
 
 
+def test_solver_which_keeps_failing_is_not_used_again():
+    target = fuzz_target(many_paths)
+    fail = True
+
+    def sometimes_broken(data):
+        if fail:
+            raise RuntimeError("not the test's fault")
+        target._execute_once(data)
+
+    solver = Solver(sometimes_broken, Random(0))
+    for _ in range(solver_module.MAX_FAILED_SESSIONS - 1):
+        solver.explore(timeout=10)
+    assert solver.usable
+    # one session which works is enough to start counting again
+    fail = False
+    solver.explore(timeout=0.2)
+    assert solver.failed_sessions == 0
+    fail = True
+    for _ in range(solver_module.MAX_FAILED_SESSIONS):
+        assert solver.usable
+        solver.explore(timeout=10)
+    assert not solver.usable
+    assert not solver.exhausted
+
+
+def test_solver_which_cannot_start_counts_as_failing(monkeypatch):
+    def broken(*args, **kwargs):
+        raise ImportError("no solver here")
+
+    monkeypatch.setattr(solver_module, "ConjectureRunner", broken)
+    solver = fuzz_target(hard_branch).solver
+    for _ in range(solver_module.MAX_FAILED_SESSIONS):
+        assert solver.usable
+        assert solver.explore(timeout=10) == []
+    assert not solver.usable
+
+
 @pytest.mark.parametrize("exception", [KeyboardInterrupt, bdb.BdbQuit])
 def test_the_user_stopping_is_not_an_error_in_the_solver(exception):
     def interrupted(data):
@@ -327,6 +364,7 @@ def test_solver_discarding_too_much_is_not_exhausted():
     solver.runner._switch_to_hypothesis_provider = True
     assert solver.explore(timeout=0.2) == []
     assert not solver.exhausted
+    assert solver.failed_sessions == 1
     # we start afresh, and it works again
     assert solver.runner is None
     assert not solver.replayed
@@ -573,6 +611,38 @@ def test_does_not_use_solver_when_fuzzing_is_better():
     reluctant_to_solve(worker)
     assert target.plan_session(age=target.rate.total_seconds) is not None
     assert all(choose(worker) == (target, None) for _ in range(20))
+
+
+def test_uses_an_unproductive_solver_less_and_less():
+    worker, (target,) = worker_for(hard_branch)
+    fuzz(worker, target)
+    probed(target, seconds_per_input=0.01)
+    # fuzzing is still finding something
+    target.rate.update(behaviors=100, seconds=1000.0)
+    worker.random.seed(0)
+
+    def share_of_sessions():
+        return sum(choose(worker)[1] is not None for _ in range(200)) / 200
+
+    shares = [share_of_sessions()]
+    for seconds in (1.0, 10.0, 1000.0):
+        target.solver_rate.update(behaviors=0, seconds=seconds)
+        shares.append(share_of_sessions())
+    assert shares == sorted(shares, reverse=True)
+    assert shares[0] > 0.9
+    assert 0.2 < shares[2] < 0.8
+    assert shares[3] < 0.05
+
+
+def test_does_not_plan_sessions_for_a_solver_which_keeps_failing():
+    worker, (target,) = worker_for(hard_branch)
+    fuzz(worker, target)
+    probed(target, seconds_per_input=0.01)
+    eager_to_solve(worker, target)
+    assert choose(worker)[1] is not None
+    target.solver.failed_sessions = solver_module.MAX_FAILED_SESSIONS
+    assert target.plan_session(age=1e6) is None
+    assert choose(worker) == (target, None)
 
 
 def test_session_is_long_enough_for_a_slow_test():

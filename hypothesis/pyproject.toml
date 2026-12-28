@@ -125,7 +125,10 @@ watchdog = ["watchdog>=4.0.0"]
 fuzz = [
     "black>=23.3.0",
     "click>=7.0",
+    # the solver is optional where CrossHair doesn't run
+    "crosshair-tool>=0.0.119; platform_python_implementation == 'CPython' and sys_platform != 'emscripten'",
     "hypercorn>=0.14.0",
+    "hypothesis-crosshair>=0.0.34; platform_python_implementation == 'CPython' and sys_platform != 'emscripten'",
     "libcst>=1.0.0",
     "psutil>=3.0.0",
     "pytest>=7.0.0",
@@ -231,7 +234,7 @@ ignore-missing-imports = [
     "re._constants",  # typeshed only stubs the pre-3.11 names
     "re._parser",
     "grequests",
-    # optional, for extra.hypofuzz.solver
+    # only installed on CPython, for extra.hypofuzz.solver
     "crosshair.*",
     "hypothesis_crosshair_provider",
 ]

@@ -2,7 +2,9 @@
 # to install on every Python version that we support.
 black
 click
+crosshair-tool; platform_python_implementation == 'CPython'
 hypercorn
+hypothesis-crosshair; platform_python_implementation == 'CPython'
 libcst
 psutil
 requests

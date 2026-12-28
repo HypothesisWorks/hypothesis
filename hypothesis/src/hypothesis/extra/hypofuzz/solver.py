@@ -50,6 +50,11 @@ BACKEND = "crosshair"
 PATH_TIMEOUT = 4
 MIN_PATH_TIMEOUT = 1.0
 HARD_LIMIT_GRACE = 5
+# We stop using the solver for a test after this many sessions in a row which
+# ended with an error, or with the engine giving up on the solver. A solver
+# which merely finds nothing is used less and less, as our estimate of its
+# rate falls.
+MAX_FAILED_SESSIONS = 3
 
 
 def solver_available() -> bool:
@@ -75,15 +80,12 @@ def _is_concrete(choices: ChoicesT) -> bool:
 
 def _hurry_solver() -> None:
     """Have the solver give up on its current test case at the next chance it
-    gets, by telling it that it has run out of time."""
+    gets."""
     from crosshair.statespace import optional_context_statespace
 
     space = optional_context_statespace()
     if space is not None:
-        space.execution_deadline = 0
-        # in milliseconds, for each query
-        space.smt_timeout = 1
-        space.solver.set_timeout(1)
+        space.abort()
 
 
 class _SessionOver(BaseException):
@@ -149,6 +151,8 @@ class Solver:
         self.runner: ConjectureRunner | None = None
         # the solver has explored every path it can; more sessions are pointless.
         self.exhausted = False
+        # how many sessions in a row have failed, see MAX_FAILED_SESSIONS
+        self.failed_sessions = 0
         self.explore_time = 0.0
         # How long it takes the solver to replay an input it is warm-started
         # with, and to explore a new one; and how long a session takes to
@@ -158,6 +162,13 @@ class Solver:
         self.shutdown = Ewma()
         # the corpus inputs which the solver has been warm-started with
         self.replayed: set[Choices] = set()
+
+    @property
+    def usable(self) -> bool:
+        """Whether there is any point in another session."""
+        return not (
+            self.exhausted or self.broken or self.failed_sessions >= MAX_FAILED_SESSIONS
+        )
 
     def expect_inputs_to_take(self, seconds: float) -> None:
         """Guess how long the solver takes for each input, until we know."""
@@ -192,22 +203,27 @@ class Solver:
         paths they take. A ``probe`` stops after that replay: it's for finding
         out what replaying costs. We ask ``should_stop`` between test cases,
         so that a long session doesn't keep its caller from anything urgent."""
-        assert not self.exhausted
-        assert not self.broken
+        assert self.usable
         if self.runner is None:
-            self.runner = ConjectureRunner(
-                self.test_fn,
-                settings=settings(
-                    backend=BACKEND,
-                    database=None,
-                    # we stop when we run out of time, or the solver out of paths.
-                    max_examples=10**9,
-                    phases=[Phase.generate],
-                    suppress_health_check=list(HealthCheck),
-                    verbosity=Verbosity.quiet,
-                ),
-                random=self.random,
-            )
+            try:
+                self.runner = ConjectureRunner(
+                    self.test_fn,
+                    settings=settings(
+                        backend=BACKEND,
+                        database=None,
+                        # we stop when we run out of time, or the solver out of
+                        # paths.
+                        max_examples=10**9,
+                        phases=[Phase.generate],
+                        suppress_health_check=list(HealthCheck),
+                        verbosity=Verbosity.quiet,
+                    ),
+                    random=self.random,
+                )
+            except Exception:
+                # the solver's provider is imported here, which can fail
+                self.failed_sessions += 1
+                return []
         runner = self.runner
         assert isinstance(runner.provider, PrimitiveProvider)
         path_timeout = max(
@@ -283,10 +299,12 @@ class Solver:
             # The engine won't use this solver again, or we can't trust its
             # state, so we start afresh next time. The time we lost counts
             # against what the solver finds.
+            self.failed_sessions += 1
             self.runner = None
             self.replayed.clear()
             self.explore_time += end - times[-1]
         else:
+            self.failed_sessions = 0
             self.shutdown.update(end - times[-1])
             self.replayed.update(Choices(choices) for choices in warm_start[:replayed])
         # The solver explores a new path instead of replaying an input whose

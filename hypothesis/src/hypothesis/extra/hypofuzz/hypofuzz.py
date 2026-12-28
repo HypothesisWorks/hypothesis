@@ -704,8 +704,7 @@ class FuzzTarget:
         solver, corpus = self.solver, self.provider.corpus
         if (
             solver is None
-            or solver.exhausted
-            or solver.broken
+            or not solver.usable
             or corpus is None
             # we can't judge the solver until we've run what it last found
             or self.provider.count_queued
