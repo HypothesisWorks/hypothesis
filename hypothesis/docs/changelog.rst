@@ -18,6 +18,20 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.182.5:
+
+--------------------
+6.182.5 - 2026-12-28
+--------------------
+
+This patch improves the error from :func:`~hypothesis.strategies.from_type` for a
+:class:`python:typing.Protocol` which we can't resolve to a strategy, to clearly
+suggest using :func:`~hypothesis.strategies.register_type_strategy`.
+
+It also fixes an error when combining an |ObservabilityConfig| which was passed a list
+of ``callbacks`` with another config, such as that of an
+:ref:`alternative backend <alternative-backends>`.
+
 .. _v6.182.4:
 
 --------------------
