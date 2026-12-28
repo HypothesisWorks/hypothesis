@@ -154,10 +154,16 @@ def various_numpy_annotations(
         ("add_custom_classes", lambda: ghostwriter.magic(add_custom_classes)),
         ("merge_dicts", lambda: ghostwriter.magic(merge_dicts)),
         ("invalid_types", lambda: ghostwriter.magic(invalid_types)),
-        ("magic_base64_roundtrip", lambda: ghostwriter.magic(base64.b64encode)),
-        (
-            "magic_base64_roundtrip_with_annotations",
-            lambda: ghostwriter.magic(base64.b64encode, annotate=True),
+        pytest.param(
+            ("magic_base64_roundtrip", lambda: ghostwriter.magic(base64.b64encode)),
+            marks=pytest.mark.skipif(sys.version_info[:2] >= (3, 15), reason="kw"),
+        ),
+        pytest.param(
+            (
+                "magic_base64_roundtrip_with_annotations",
+                lambda: ghostwriter.magic(base64.b64encode, annotate=True),
+            ),
+            marks=pytest.mark.skipif(sys.version_info[:2] >= (3, 15), reason="kw"),
         ),
         ("re_compile", lambda: ghostwriter.fuzz(re.compile)),
         (
