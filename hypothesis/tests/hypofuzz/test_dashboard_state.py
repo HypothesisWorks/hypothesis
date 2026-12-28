@@ -12,6 +12,7 @@
 
 import dataclasses
 import json
+import subprocess
 import threading
 from queue import Empty
 from types import SimpleNamespace
@@ -78,7 +79,14 @@ class Recorder:
 
 
 @pytest.fixture
-def dash(monkeypatch):
+def no_patches(monkeypatch):
+    for name in ["FUNCTIONS", "EXAMPLES", "AVAILABLE", "TRIPLES"]:
+        monkeypatch.setattr(patching, name, getattr(patching, name).copy())
+        getattr(patching, name).clear()
+
+
+@pytest.fixture
+def dash(monkeypatch, no_patches):
     (target,) = collect("""
         @given(st.integers())
         def test_a(n):
@@ -147,10 +155,16 @@ def test_tracks_reports_observations_and_failures(dash):
     test = state.TESTS[dash.nodeid]
     observation = dataclasses.replace(OBSERVATION, property=dash.nodeid)
     report = dataclasses.replace(REPORT, nodeid=dash.nodeid)
+    # reports also update the stability, for pages which are already open
+    test.rolling_observations = [
+        dataclasses.replace(observation, stability=Stability.UNSTABLE)
+    ] * 20
 
     event = state.dashboard_event(save(DatabaseEventKey.REPORT, report))
     assert isinstance(event, models.AddReportsEvent)
+    assert event.stability == 0
     assert len(test.linear_reports) == 1
+    test.rolling_observations = []
 
     event = state.dashboard_event(
         save(DatabaseEventKey.FAILURE_UNSHRUNK_OBSERVATION, observation)
@@ -257,10 +271,10 @@ def test_test_webclientsends_only_events_for_its_test():
             models.SetStatusEvent(count_tests=1, count_tests_loaded=1)
         )
         await client.on_event(models.TestLoadFinishedEvent(["other"]))
-        await client.on_event(models.AddReportsEvent("other", "worker", []))
+        await client.on_event(models.AddReportsEvent("other", "worker", [], None))
         assert recorder.sent == []
         await client.on_event(models.TestLoadFinishedEvent(["test"]))
-        await client.on_event(models.AddReportsEvent("test", "worker", []))
+        await client.on_event(models.AddReportsEvent("test", "worker", [], None))
 
     trio.run(main)
     assert recorder.types == [
@@ -362,11 +376,10 @@ def test_serves_api_and_websockets(dash):
             "rolling": 1,
             "corpus": 1,
         }
-        patches = {"failing": None, "covering": None}
-        assert get(port, f"/api/patches/{nodeid}") == patches
-        url = f"http://localhost:{port}/api/patches/unknown"
-        assert requests.get(url, timeout=WAIT).status_code == 404
-        assert get(port, "/api/available_patches/") == []
+        assert get(port, "/api/available_patches/") == {}
+        for path in [f"failing/{nodeid}", "failing/", "failing/unknown", "unknown/"]:
+            url = f"http://localhost:{port}/api/patch/{path}"
+            assert requests.get(url, timeout=WAIT).status_code == 404
         status = [
             {"nodeid": nodeid, "status": "collected"},
             {"nodeid": "test_b", "status": "not_collected", "status_reason": "skip"},
@@ -374,7 +387,8 @@ def test_serves_api_and_websockets(dash):
         assert get(port, "/api/collection_status/") == status
         assert get(port, "/api/backing_state/api") == {
             "collection_status": status,
-            "patches": {nodeid: patches},
+            "patches": {nodeid: {"failing": None, "covering": None}},
+            "combined_patches": {"failing": None, "covering": None},
         }
 
         # the overview gets every test and its reports, but not observations
@@ -407,8 +421,10 @@ def test_serves_api_and_websockets(dash):
     "stabilities, expected",
     [
         ([], None),
-        ([None, None], None),
-        ([Stability.STABLE, Stability.UNSTABLE, None], 0.5),
+        ([None] * 20, None),
+        ([Stability.STABLE, Stability.UNSTABLE] * 9 + [None] * 20, None),
+        ([Stability.STABLE] * 19 + [Stability.UNSTABLE], 1),
+        ([Stability.STABLE, Stability.UNSTABLE] * 10 + [None], 0.5),
     ],
 )
 def test_stability(stabilities, expected):
@@ -425,10 +441,6 @@ def test_stability(stabilities, expected):
         reports_by_worker={},
     )
     assert test.stability == expected
-
-
-def test_no_patch_for_a_function_without_source():
-    assert patching.make_patch(print, ["print()"], "covering") is None
 
 
 def test_samples_the_middle_of_long_lists_of_reports():
@@ -483,17 +495,245 @@ class ScriptedQueue:
         pass
 
 
-def test_patching_worker(monkeypatch, tmp_path):
+def test_patching_worker(no_patches, monkeypatch, tmp_path):
     path = write_test_for_this_process(tmp_path)
     (target,) = collect_tests([str(path)]).fuzz_targets
-    observation = dataclasses.replace(OBSERVATION, representation="test_a(n=12345)")
-    item = (target.test_fn, target.nodeid, observation, "covering")
-    monkeypatch.setattr(patching, "_queue", ScriptedQueue(Empty, item, StopWorker))
+    items = []
+    monkeypatch.setattr(patching, "_queue", SimpleNamespace(put=items.append))
+    for n in ["not valid syntax", 12345, 678]:
+        patching.add_patch(
+            test_function=target.wrapped_test,
+            nodeid=target.nodeid,
+            observation=dataclasses.replace(
+                OBSERVATION, representation=f"test_a(n={n})"
+            ),
+            observation_type="covering",
+        )
+    assert target.nodeid not in patching.available_patches()
 
+    computed = []
+
+    def get_patch_for(function, examples, **kwargs):
+        computed.append([example for example, _via in examples])
+        return real_get_patch_for(function, examples, **kwargs)
+
+    real_get_patch_for = patching.get_patch_for
+    monkeypatch.setattr(patching, "get_patch_for", get_patch_for)
+    queue = ScriptedQueue(Empty, *items, StopWorker)
+    monkeypatch.setattr(patching, "_queue", queue)
     with pytest.raises(StopWorker):
         patching._worker()
-    assert "+@example(n=12345)" in patching.covering_patch(target.nodeid)
-    assert patching.failing_patch(target.nodeid) is None
+    # in the background, we stop at the first example which makes a patch
+    assert computed == [["test_a(n=not valid syntax)"], ["test_a(n=12345)"]]
+    assert patching.available_patches() == {target.nodeid: ["covering"]}
+
+    for _ in range(2):
+        patch = patching.make_patch("covering", target.nodeid)
+        assert "+@example(n=12345)" in patch
+        assert "+@example(n=678)" in patch
+    # and we compute the whole patch once, when we're asked for it
+    assert len(computed) == 3
+
+
+PATCHES_CODE = """
+import pytest
+from hypothesis import example, given, strategies as st
+
+@given(st.integers())
+@example(n=1).via("covering example")
+@example(n=2).via("discovered failure")
+def test_a(n):
+    pass
+
+@pytest.mark.parametrize("p", [1, 2])
+@given(n=st.integers())
+@example(n=8).via("covering example")
+def test_b(n, p):
+    pass
+
+@given(st.integers())
+@example(n=9).via("covering example")
+def test_c(n):
+    pass
+"""
+
+
+@pytest.fixture
+def add_examples(no_patches, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    path = write_test_for_this_process(tmp_path, PATCHES_CODE)
+    targets = [
+        SimpleNamespace(
+            nodeid=target.nodeid.split("::")[-1],
+            test_fn=target.test_fn,
+            wrapped_test=target.wrapped_test,
+        )
+        for target in collect_tests([str(path)]).fuzz_targets
+    ]
+    monkeypatch.setattr(state, "COLLECTION_RESULT", CollectionResult(targets, {}))
+
+    def add(name, observation_type, *representations, reason="reason"):
+        for representation in representations:
+            observation = dataclasses.replace(
+                OBSERVATION, representation=representation, status_reason=reason
+            )
+            state._add_patch(name, observation, observation_type)
+        patching.check_pending_patches()
+
+    return add
+
+
+def changes(patch):
+    _, *lines = patch.partition("@@")[2].splitlines()
+    return [line for line in lines if line.startswith(("+", "-"))]
+
+
+def git_apply(patch):
+    subprocess.run(["git", "apply"], input=patch.encode(), check=True)
+
+
+def test_combined_patches(add_examples, tmp_path):
+    assert patching.make_patch("all") is None
+
+    add_examples("test_a", "covering", "test_a(n=4)")
+    add_examples("test_a", "failing", "test_a(n=5)")
+    # not valid syntax, so there's no patch
+    add_examples("test_b[1]", "failing", "test_b(\n    p=1,\n    n=<object>,\n)")
+    add_examples("test_b[1]", "covering", "test_b(\n    p=1,\n    n=6,\n)")
+    add_examples(
+        "test_b[2]",
+        "covering",
+        "test_b(\n    p=2,\n    n=7,\n)",
+        "test_b(\n    p=2,\n    n=6,\n)",
+    )
+    # already in the source, so there's nothing to change
+    add_examples("test_c", "covering", "test_c(n=9)")
+    assert patching.make_patch("covering", "test_c") is None
+    assert patching.available_patches() == {
+        "test_a": ["failing", "covering"],
+        "test_b[1]": ["covering"],
+        "test_b[2]": ["covering"],
+    }
+
+    a_failing = '+@example(n=5).via("discovered failure")'
+    a_covering = [
+        '-@example(n=1).via("covering example")',
+        '+@example(n=4).via("covering example")',
+    ]
+    b_covering = [
+        '-@example(n=8).via("covering example")',
+        '+@example(n=6).via("covering example")',
+        '+@example(n=7).via("covering example")',
+    ]
+    assert changes(patching.make_patch("failing")) == [a_failing]
+    assert changes(patching.make_patch("covering")) == [*a_covering, *b_covering]
+    assert changes(patching.make_patch("all", "test_a")) == [
+        a_covering[0],
+        a_failing,
+        a_covering[1],
+    ]
+    # @example applies to every parameter, so the patch has the examples for each
+    assert changes(patching.make_patch("all", "test_b[1]")) == b_covering
+
+    git_apply(patching.make_patch("all"))
+    (path,) = tmp_path.glob("test_*.py")
+    assert (
+        path.read_text(encoding="utf-8")
+        == PATCHES_CODE.replace(
+            """@example(n=1).via("covering example")
+@example(n=2).via("discovered failure")
+""",
+            """@example(n=2).via("discovered failure")
+@example(n=5).via("discovered failure")
+@example(n=4).via("covering example")
+""",
+        ).replace(
+            """@example(n=8).via("covering example")
+""",
+            """@example(n=6).via("covering example")
+@example(n=7).via("covering example")
+""",
+        )
+    )
+
+
+def test_combined_patch_only_recomputes_what_changed(add_examples, monkeypatch):
+    computed = []
+
+    def get_patch_for(function, examples, **kwargs):
+        computed.append(function.__name__)
+        return real_get_patch_for(function, examples, **kwargs)
+
+    add_examples("test_a", "covering", "test_a(n=4)")
+    add_examples("test_b[1]", "covering", "test_b(\n    p=1,\n    n=6,\n)")
+    real_get_patch_for = patching.get_patch_for
+    monkeypatch.setattr(patching, "get_patch_for", get_patch_for)
+
+    patching.make_patch("covering", "test_a")
+    patching.make_patch("covering")
+    assert computed == ["test_a", "test_b"]
+    add_examples("test_a", "covering", "test_a(n=5)")
+    assert "@example(n=5)" in patching.make_patch("covering")
+    assert computed == ["test_a", "test_b", "test_a"]
+
+
+def test_patches_after_the_source_changes(add_examples, tmp_path):
+    add_examples("test_a", "failing", "test_a(n=5)")
+    add_examples("test_a", "covering", "test_a(n=4)")
+    add_examples("test_c", "covering", "test_c(n=6)")
+    failing = patching.make_patch("failing")
+    covering = changes(patching.make_patch("covering"))
+    assert len(covering) == 4
+
+    git_apply(failing)
+    # we don't add the same example again
+    assert patching.make_patch("failing") is None
+    assert changes(patching.make_patch("covering")) == covering
+
+    # enough lines that each test is now where another used to be
+    (path,) = tmp_path.glob("test_*.py")
+    code = path.read_text(encoding="utf-8")
+    path.write_text("# comment\n" * 12 + code, encoding="utf-8")
+    assert changes(patching.make_patch("covering")) == covering
+    git_apply(patching.make_patch("covering"))
+    assert patching.make_patch("all") is None
+
+    path.unlink()
+    assert patching.make_patch("covering") is None
+
+
+def test_keeps_covering_examples_if_we_cannot_replace_them_all(add_examples):
+    add_examples("test_a", "covering", "test_a(n=4)", "test_a(n=<object>)")
+    assert changes(patching.make_patch("covering")) == [
+        '+@example(n=4).via("covering example")'
+    ]
+
+
+def test_patch_has_only_the_latest_example_of_each_failure(add_examples):
+    add_examples("test_a", "failing", "test_a(n=999)", "test_a(n=5)", reason="x")
+    add_examples("test_a", "failing", "test_a(n=6)", reason="y")
+    assert changes(patching.make_patch("failing")) == [
+        '+@example(n=5).via("discovered failure")',
+        '+@example(n=6).via("discovered failure")',
+    ]
+    patching.discard_fixed_failures("test_a", {"y"})
+    assert changes(patching.make_patch("failing")) == [
+        '+@example(n=6).via("discovered failure")'
+    ]
+    assert patching.available_patches() == {"test_a": ["failing"]}
+    patching.discard_fixed_failures("test_a", set())
+    assert patching.available_patches() == {}
+    assert patching.make_patch("failing") is None
+
+
+def test_combined_patch_skips_files_outside_the_working_directory(
+    add_examples, monkeypatch, tmp_path
+):
+    add_examples("test_a", "failing", "test_a(n=5)")
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")
+    assert patching.make_patch("failing") is None
+    assert patching.make_patch("failing", "test_a") is not None
 
 
 def test_start_patching_thread(monkeypatch):
@@ -503,3 +743,142 @@ def test_start_patching_thread(monkeypatch):
     patching.start_patching_thread()
     assert started.wait(WAIT)
     patching._thread.join()
+
+
+def test_finds_events_it_missed(dash):
+    dash.load()
+    db, key = dash.db, dash.key
+    assert state.missed_events(key) == []
+    test = state.TESTS[dash.nodeid]
+
+    report = dataclasses.replace(REPORT, nodeid=dash.nodeid, database_key=dash.key_str)
+    observation = dataclasses.replace(OBSERVATION, property=dash.nodeid)
+    failure = dataclasses.replace(
+        observation, status=ObservationStatus.FAILED, status_reason="reason"
+    )
+    db.reports.save(key, report)
+    db.rolling_observations.save(key, observation, discard_over=10)
+    db.corpus.save(key, (1,))
+    db.corpus_observations.save(key, (1,), observation)
+    db.failures(state=FailureState.UNSHRUNK).save(key, (2,), failure)
+    db.fatal_failures.save(key, FatalFailure(dash.nodeid, "traceback"))
+
+    missed = state.missed_events(key)
+    assert len(missed) == 5
+    assert all(state.dashboard_event(event) is not None for event in missed)
+    assert len(test.linear_reports) == 1
+    assert test.rolling_observations == test.corpus_observations == [observation]
+    assert test.failures == {"reason": (FailureState.UNSHRUNK, failure)}
+    assert test.fatal_failure is not None
+    assert state.missed_events(key) == []
+
+    # and what was deleted, or changed
+    db.fatal_failures.delete(key)
+    db.failures(state=FailureState.SHRUNK).save(key, (2,), failure)
+    db.failures(state=FailureState.UNSHRUNK).delete(key, (2,))
+    for event in state.missed_events(key):
+        state.dashboard_event(event)
+    assert test.failures == {"reason": (FailureState.SHRUNK, failure)}
+    assert test.fatal_failure is None
+    db.failures(state=FailureState.SHRUNK).delete(key, (2,))
+    for event in state.missed_events(key):
+        state.dashboard_event(event)
+    assert test.failures == {}
+    assert state.missed_events(key) == []
+
+
+def test_ignores_events_for_what_it_already_has(dash):
+    dash.load()
+    report = dataclasses.replace(REPORT, nodeid=dash.nodeid, database_key=dash.key_str)
+    observation = dataclasses.replace(OBSERVATION, property=dash.nodeid)
+    for key, value in [
+        (DatabaseEventKey.REPORT, report),
+        (DatabaseEventKey.ROLLING_OBSERVATION, observation),
+        (DatabaseEventKey.CORPUS_OBSERVATION, observation),
+    ]:
+        event = save(key, value, database_key=dash.key)
+        assert state.dashboard_event(event) is not None
+        assert state.dashboard_event(event) is None
+    # another report from the same moment is not the same report
+    later = dataclasses.replace(report, timestamp=report.timestamp + 1)
+    event = save(DatabaseEventKey.REPORT, later, database_key=dash.key)
+    assert state.dashboard_event(event) is not None
+
+
+def test_dashboard_finds_what_was_saved_while_loading(dash, monkeypatch):
+    recorder = Recorder()
+    websockets.add(websocket.OverviewWebsocket(recorder))
+    report = dataclasses.replace(REPORT, nodeid=dash.nodeid, database_key=dash.key_str)
+    load_initial_state = state.load_initial_state
+
+    def load_then_save(fuzz_target):
+        load_initial_state(fuzz_target)
+        dash.db.reports.save(dash.key, report)
+
+    monkeypatch.setattr(state, "load_initial_state", load_then_save)
+    serve(
+        dash,
+        client=lambda port: wait_for(
+            lambda: DashboardEventType.ADD_REPORTS in recorder.types, interval=0.01
+        ),
+    )
+    assert len(state.TESTS[dash.nodeid].linear_reports) == 1
+
+
+def test_only_sends_missed_events_once(dash, monkeypatch):
+    # handle_event might show an event after we find it, but before we send it
+    recorder = Recorder()
+    websockets.add(websocket.OverviewWebsocket(recorder))
+    report = dataclasses.replace(REPORT, nodeid=dash.nodeid, database_key=dash.key_str)
+    missed_events = state.missed_events
+
+    def find_then_handle(database_key):
+        dash.db.reports.save(database_key, report)
+        (event,) = missed_events(database_key)
+        assert state.dashboard_event(event) is not None
+        return [event]
+
+    monkeypatch.setattr(state, "missed_events", find_then_handle)
+    (target,) = state.COLLECTION_RESULT.fuzz_targets
+    trio.run(dashboard.load_initial_state, target)
+    assert DashboardEventType.ADD_REPORTS not in recorder.types
+    assert len(state.TESTS[dash.nodeid].linear_reports) == 1
+
+
+def test_dashboard_refreshes_without_writing(dash, monkeypatch, capsys):
+    """If the database never tells us about anything, we still find out."""
+    monkeypatch.setattr(dashboard, "REFRESH_INTERVAL", 0.05)
+    recorder = Recorder()
+    websockets.add(websocket.OverviewWebsocket(recorder))
+    report = dataclasses.replace(REPORT, nodeid=dash.nodeid, database_key=dash.key_str)
+    database = dash.db._db
+
+    def write(*args):
+        raise AssertionError("the dashboard is read-only")
+
+    missed_events = state.missed_events
+    calls = []
+
+    def missed_events_with_outage(database_key):
+        calls.append(database_key)
+        # The first call is part of loading the test. If we then fail to refresh,
+        # we carry on and try again later.
+        if len(calls) == 2:
+            raise ConnectionError
+        return missed_events(database_key)
+
+    monkeypatch.setattr(state, "missed_events", missed_events_with_outage)
+
+    def client(port):
+        wait_for(lambda: len(calls) >= 2, interval=0.01)
+        database.clear_listeners()
+        dash.db.reports.save(dash.key, report)
+        monkeypatch.setattr(database, "save", write)
+        monkeypatch.setattr(database, "delete", write)
+        wait_for(
+            lambda: DashboardEventType.ADD_REPORTS in recorder.types, interval=0.01
+        )
+
+    serve(dash, client=client)
+    assert len(state.TESTS[dash.nodeid].linear_reports) == 1
+    assert "ConnectionError" in capsys.readouterr().err

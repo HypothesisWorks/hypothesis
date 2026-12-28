@@ -12,6 +12,7 @@ We recommend starting with the :doc:`quickstart <quickstart>`. See also the refe
 
     quickstart
     operating
+    patches
     collection
     database
     behavior

@@ -39,11 +39,11 @@ Running on a distributed system
 
 This section is for running HypoFuzz on a distributed system, where distributed workers might come and go, with varying degrees of compute load.
 
-As with the single-server case, we recommend running a permanent dashboard with ``hypothesis fuzz --dashboard-only``, and running ``hypothesis fuzz --no-dashboard`` on each distributed worker.
+As with the single-server case, we recommend running a permanent dashboard with ``hypothesis fuzz --dashboard-only``, and running ``hypothesis fuzz --no-dashboard`` on each distributed worker. Workers choose what to fuzz based on what the others have saved to the database, so you can start and stop them at any time.
 
 Starting a fuzz process with hypothesis fuzz has a moderate startup cost before it begins to do useful work. It has to complete pytest collection (typically a few seconds), and then replay any covering inputs discovered by previous runs in order to reload state. Improving the cost/benefit ratio of short runs, by spreading the replay cost over a longer period, is on our roadmap.
 
-Additionally, HypoFuzz's adaptive techniques make compute allocation more efficient over the lifetime of a worker process. While short runs already do useful work, and we aim to improve the ratio by persisting estimator states, the sixtieth minute is likely to be several times more valuable than the first.
+Additionally, HypoFuzz's adaptive techniques make compute allocation more efficient over the lifetime of a worker process. While short runs already do useful work, the sixtieth minute is likely to be several times more valuable than the first.
 
 Unless you're testing interactively or using noticeably cheaper spot instances, we recommend running HypoFuzz at least "over lunch", and more typically "overnight" - restarting every 12 or 24 hours to pick up code changes.
 

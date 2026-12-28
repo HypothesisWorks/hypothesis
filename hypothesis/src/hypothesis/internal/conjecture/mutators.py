@@ -18,13 +18,18 @@ equivalent, and an edit can violate a constraint, so the result is not certain
 to replay as written. It is a perfectly acceptable choice sequence to try.
 """
 
+import math
 from random import Random
+from typing import Any, cast
 
 from hypothesis.internal.conjecture.choice import (
+    ChoiceNode,
     ChoicesHolesT,
     ChoicesT,
     ChoiceT,
     Hole,
+    StringConstraints,
+    choice_permitted,
 )
 from hypothesis.internal.conjecture.data import Spans
 
@@ -131,6 +136,28 @@ def duplicate_span(choices: ChoicesT, spans: Spans, random: Random) -> ChoicesT 
             + replacement
             + choices[end2:]
         )
+
+
+def edit_string(choices: ChoicesT, random: Random) -> ChoicesT | None:
+    """Delete, repeat, or replace one character of a string, or byte of a bytestring.
+
+    If the string was in some particular format, the result is probably almost -
+    but not quite - in that format, which is otherwise unlikely to be generated.
+    """
+    indices = [
+        i for i, c in enumerate(choices) if isinstance(c, (str, bytes)) and len(c) > 1
+    ]
+    if not indices:
+        return None
+    index = random.choice(indices)
+    # str or bytes, but mypy can't tell that slices of it are the same type
+    value: Any = choices[index]
+    # We don't know which characters are allowed here, so we only use those which
+    # are already in the string.
+    at, other = random.choices(range(len(value)), k=2)
+    new = random.choice((value[:0], value[at : at + 1] * 2, value[other : other + 1]))
+    mutant = value[:at] + new + value[at + 1 :]
+    return (*choices[:index], mutant, *choices[index + 1 :])
 
 
 def replace_span(
@@ -284,3 +311,56 @@ def edit_sequence(
     if edit == "delete":
         return choices[:start] + choices[end:]
     return choices[:end] + choices[start:]
+
+
+def _step(magnitude: int, random: Random, *, smallest: int = 0) -> float:
+    """A step in either direction, where every scale is equally likely, so that we
+    can both cover a long distance and then stop at just the right place."""
+    return random.choice((-1, 1)) * 2.0 ** random.randint(smallest, magnitude)
+
+
+def _nudge(node: ChoiceNode, random: Random) -> ChoiceT:
+    """A value which is similar to that of this node, but might not be permitted."""
+    value = node.value
+    if isinstance(value, bool):
+        return not value
+    if isinstance(value, int):
+        return value + int(_step(min(max(value.bit_length(), 4), 1000), random))
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return 0.0  # there's nothing nearby
+        return value + _step(max(math.frexp(value)[1], 4) - 1, random, smallest=-20)
+
+    at = random.randint(0, len(value))
+    edit = random.choice(("insert", "delete", "replace"))
+    end = at if edit == "insert" else at + 1
+    if isinstance(value, bytes):
+        if edit == "replace" and at < len(value) and random.random() < 0.5:
+            new = bytes([(value[at] + int(_step(7, random))) % 256])
+        else:
+            new = b"" if edit == "delete" else random.randbytes(1)
+        return value[:at] + new + value[end:]
+    intervals = cast(StringConstraints, node.constraints)["intervals"]
+    if edit == "delete" or not intervals:
+        return value[:at] + value[end:]
+    # favor simple characters, which are first
+    size = random.choice((min(len(intervals), 128), len(intervals)))
+    char = intervals.char_in_shrink_order(random.randrange(size))
+    return value[:at] + char + value[end:]
+
+
+def nudge_choices(nodes: tuple[ChoiceNode, ...], random: Random) -> ChoicesT | None:
+    """Make a small change to one choice, or occasionally to a few of them. This
+    is for climbing towards a better score, when we already have a good one."""
+    candidates = [i for i, node in enumerate(nodes) if not node.was_forced]
+    choices = [node.value for node in nodes]
+    changed = False
+    while candidates:
+        i = candidates.pop(random.randrange(len(candidates)))
+        value = _nudge(nodes[i], random)
+        if value != choices[i] and choice_permitted(value, nodes[i].constraints):
+            choices[i] = value
+            changed = True
+        if changed and random.random() < 0.7:
+            break
+    return tuple(choices) if changed else None

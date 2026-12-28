@@ -26,7 +26,7 @@ from starlette.applications import Starlette
 from hypothesis.database import ListenerEventT
 from hypothesis.extra.hypofuzz.dashboard import state
 from hypothesis.extra.hypofuzz.dashboard.api import api_routes
-from hypothesis.extra.hypofuzz.dashboard.patching import compute_pending_patches
+from hypothesis.extra.hypofuzz.dashboard.patching import check_pending_patches
 from hypothesis.extra.hypofuzz.dashboard.websocket import (
     broadcast_event,
     websocket_routes,
@@ -52,13 +52,14 @@ class InProcessDashboard:
         assert state.COLLECTION_RESULT is not None
         assert state.db is not None
 
-        for fuzz_target in state.COLLECTION_RESULT.fuzz_targets:
-            state.load_initial_state(fuzz_target)
-            state.LOADING_STATE[fuzz_target.database_key] = True
-        # the database may call its listeners from another thread
+        # The database may call its listeners from another thread. We handle events
+        # after loading everything, and ignore those for what we loaded.
         state.db._db.add_listener(
             lambda event: loop.call_soon_threadsafe(self._on_event, event)
         )
+        for fuzz_target in state.COLLECTION_RESULT.fuzz_targets:
+            state.load_initial_state(fuzz_target)
+            state.LOADING_STATE[fuzz_target.database_key] = True
 
     def _on_event(self, listener_event: ListenerEventT) -> None:
         event = state.handle_listener_event(listener_event)
@@ -97,7 +98,7 @@ class InProcessDashboard:
     async def get(self, path: str) -> str:
         """The body of the app's response to a GET request for ``path``."""
         # there's no patching thread to have done this in the background
-        compute_pending_patches()
+        check_pending_patches()
         body = []
 
         async def asgi_receive() -> MutableMapping[str, Any]:

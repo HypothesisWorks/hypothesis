@@ -88,7 +88,7 @@ class IntegersStrategy(SearchStrategy[int]):
         )
 
     def _invert(self, value: Any) -> InvertResultT:
-        if not isinstance(value, int) or isinstance(value, bool):
+        if type(value) is not int:
             return Impossible(f"{value!r} is not an integer")
         if self.start is not None and value < self.start:
             return Impossible(f"{value!r} is below min_value={self.start!r}")
@@ -223,6 +223,8 @@ class FloatStrategy(SearchStrategy[float]):
     def filter(self, condition):
         # Handle a few specific weird cases.
         if condition is math.isfinite:
+            if math.isinf(self.min_value) and self.min_value == self.max_value:
+                return nothing()
             return FloatStrategy(
                 min_value=max(self.min_value, next_up(float("-inf"))),
                 max_value=min(self.max_value, next_down(float("inf"))),
@@ -264,11 +266,7 @@ class FloatStrategy(SearchStrategy[float]):
 
         if not sign_aware_lte(min_bound, max_bound):
             return nothing()
-        if (
-            min_bound > self.min_value
-            or self.max_value > max_bound
-            or (self.allow_nan and (-math.inf < min_bound or max_bound < math.inf))
-        ):
+        if min_bound > self.min_value or self.max_value > max_bound or self.allow_nan:
             self = type(self)(
                 min_value=min_bound,
                 max_value=max_bound,

@@ -299,20 +299,16 @@ def _index_to_size(index: int, alphabet_size: int) -> int:
     #   size = math.floor(math.log(index * (alphabet_size - 1) + 1, alphabet_size))
     # which is fast, but suffers from float precision errors. As performance is
     # relatively critical here, we'll use this formula by default, but fall back to
-    # a much slower integer-only logarithm when the calculation is too close for
-    # comfort.
+    # slower integer-only arithmetic when the calculation is too close for comfort.
     total = index * (alphabet_size - 1) + 1
     size = math.log(total, alphabet_size)
 
     # if this computation is close enough that it could have been affected by
-    # floating point errors, use a much slower integer-only logarithm instead,
-    # which is guaranteed to be precise.
+    # floating point errors, the true size is either the nearest integer or one
+    # less, and we can check which with precise integer arithmetic.
     if abs(size - round(size)) < 1e-7:
-        s = 0
-        while total >= alphabet_size:
-            total //= alphabet_size
-            s += 1
-        return s
+        size = round(size)
+        return size if alphabet_size**size <= total else size - 1
     return math.floor(size)
 
 

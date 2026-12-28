@@ -260,6 +260,25 @@ def test_variable_length_tuples(t, n):
     check_can_generate_examples(from_type(type_).filter(lambda ex: len(ex) == n))
 
 
+@pytest.mark.parametrize(
+    "typ, before, repeated, after",
+    [
+        (tuple[int, *tuple[str, ...]], [int], str, []),
+        (tuple[int, *tuple[str, ...], bytes], [int], str, [bytes]),
+        (tuple[*tuple[int, str], bytes], [int, str, bytes], None, []),
+        (tuple[int, *tuple[str, *tuple[bytes, ...]]], [int, str], bytes, []),
+        (tuple[int, typing.Unpack[tuple[str, ...]]], [int], str, []),  # noqa: UP044
+        (_Tuple[int, typing.Unpack[_Tuple[str]]], [int, str], None, []),  # noqa: UP044
+    ],
+)
+def test_unpacked_tuples(typ, before, repeated, after):
+    def is_valid(ex):
+        n = len(ex) - len(before) - len(after)
+        return [type(x) for x in ex] == [*before, *[repeated] * n, *after]
+
+    assert_all_examples(from_type(typ), is_valid)
+
+
 def test_lookup_overrides_defaults():
     sentinel = object()
     with temp_registered(int, st.just(sentinel)):
@@ -1068,8 +1087,10 @@ def test_supportscast_types_support_protocol_or_are_castable(protocol, typ, data
     # check that we aren't somehow generating instances of the protocol itself
     assert value.__class__ != protocol
     # test values drawn from the protocol types either support the protocol
-    # or can be cast to typ
-    assert issubclass(type(value), protocol) or types.can_cast(typ, value)
+    # or can be cast to typ, except that integers may be too large for a complex
+    if not issubclass(type(value), protocol):
+        with contextlib.suppress(OverflowError):
+            typ(value)
 
 
 def test_can_cast():
@@ -1136,6 +1157,11 @@ class _EmptyClass:
         pass
 
 
+class _NotResolvable:
+    def __init__(self, unannotated_required) -> None:
+        pass
+
+
 @pytest.mark.parametrize(
     "typ,repr_",
     [
@@ -1149,10 +1175,26 @@ class _EmptyClass:
             st.SearchStrategy[str],
             "from_type(hypothesis.strategies.SearchStrategy[str])",
         ),
+        (
+            _NotResolvable | None,
+            "from_type(tests.cover.test_lookup._NotResolvable | None)",
+        ),
     ],
 )
 def test_repr_passthrough(typ, repr_):
     assert repr(st.from_type(typ)) == repr_
+
+
+def test_resolves_generic_pattern():
+    assert_simple_property(
+        from_type(typing.Pattern[typing.AnyStr]), lambda p: isinstance(p, re.Pattern)
+    )
+
+
+def test_resolves_LiteralString():
+    assert_simple_property(
+        from_type(typing.LiteralString), lambda s: isinstance(s, str)
+    )
 
 
 class TreeForwardRefs(typing.NamedTuple):

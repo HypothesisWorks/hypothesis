@@ -12,7 +12,7 @@ from collections import OrderedDict, abc
 from collections.abc import Sequence
 from copy import copy
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Generic, Union
 
 import numpy as np
@@ -133,6 +133,13 @@ def attach_timezone(obj, tz):
     return obj.tz_localize("UTC").tz_convert(tz)
 
 
+def integer_na_dtype(dtype):
+    """Convert the name of a nullable integer dtype, e.g. ``"Int64"``, to an
+    instance of that dtype, and return any other dtype unchanged."""
+    _get_subclasses = getattr(IntegerDtype, "__subclasses__", list)
+    return {t.name: t() for t in _get_subclasses()}.get(dtype, dtype)
+
+
 @check_function
 def elements_and_dtype(elements, dtype, source=None):
     if source is None:
@@ -193,8 +200,7 @@ def elements_and_dtype(elements, dtype, source=None):
             return tz_default_elements(tz_dtype), naive_datetime64_dtype(tz_dtype)
         return elements, tz_dtype
 
-    _get_subclasses = getattr(IntegerDtype, "__subclasses__", list)
-    dtype = {t.name: t() for t in _get_subclasses()}.get(dtype, dtype)
+    dtype = integer_na_dtype(dtype)
 
     is_na_dtype = False
     if isinstance(dtype, IntegerDtype):
@@ -204,7 +210,8 @@ def elements_and_dtype(elements, dtype, source=None):
         dtype = try_convert(np.dtype, dtype, "dtype")
 
     if elements is None:
-        elements = npst.from_dtype(dtype)
+        # Arrow-backed strings, the default in pandas 3, cannot contain surrogates
+        elements = npst.from_dtype(dtype, alphabet=st.characters(codec="utf-8"))
         if is_na_dtype:
             elements = st.none() | elements
     # as an optimization, avoid converting object dtypes, which will always
@@ -214,20 +221,46 @@ def elements_and_dtype(elements, dtype, source=None):
         def convert_element(value):
             if is_na_dtype and value is None:
                 return None
+            if dtype.kind == "U" and pandas.isna(value) is True:
+                # Numpy would convert this to e.g. the string "None"
+                return value
 
+            name = f"draw({prefix}elements)"
             try:
-                return np.array([value], dtype=dtype)[0]
+                result = np.array([value], dtype=dtype)[0]
             except (TypeError, ValueError, OverflowError):
-                name = f"draw({prefix}elements)"
                 raise InvalidArgument(
                     f"Cannot convert {name}={value!r} of type "
                     f"{type(value).__name__} to dtype {dtype.str}"
                 ) from None
 
+            if dtype.kind in "mM" and isinstance(value, (date, timedelta)):
+                # Numpy silently wraps around on overflow, by much more than a year
+                days = np.array([value], dtype=f"{dtype.kind}8[D]")[0]
+                if abs(result.astype(days.dtype) - days) > np.timedelta64(366, "D"):
+                    raise InvalidArgument(
+                        f"{name}={value!r} is out of bounds for dtype {dtype.str}. "
+                        "Consider passing min_value and max_value to your elements "
+                        "strategy, or using a dtype with a coarser unit."
+                    )
+            return result
+
         elements = elements.map(convert_element)
     assert elements is not None
 
     return elements, dtype
+
+
+NAN_KEY = object()
+
+
+def unique_key(value):
+    # NaN and NaT are not equal to themselves, but they are still duplicates.
+    try:
+        is_nan = bool(value != value)
+    except Exception:
+        is_nan = False
+    return NAN_KEY if is_nan else value
 
 
 class ValueIndexStrategy(st.SearchStrategy):
@@ -252,10 +285,11 @@ class ValueIndexStrategy(st.SearchStrategy):
             for _ in elements:
                 elt = data.draw(self.elements)
                 if self.unique:
-                    if elt in seen:
+                    key = unique_key(elt)
+                    if key in seen:
                         elements.reject()
                         continue
-                    seen.add(elt)
+                    seen.add(key)
                 result.append(elt)
 
         dtype = infer_dtype_if_necessary(
@@ -336,7 +370,10 @@ def indexes(
     tz_dtype = datetime_tz_dtype(dtype)
     localize_tz = tz_dtype is not None and elements is None
 
-    elements, dtype = elements_and_dtype(elements, dtype)
+    elements, np_dtype = elements_and_dtype(elements, dtype)
+    dtype = integer_na_dtype(dtype)
+    if not isinstance(dtype, IntegerDtype):
+        dtype = np_dtype
 
     if max_size is None:
         max_size = min_size + DEFAULT_MAX_SIZE
@@ -751,29 +788,30 @@ def data_frames(
                         if c.unique:
                             for _ in range(5):
                                 value = draw(c.elements)
-                                if value not in seen[c.name]:
-                                    seen[c.name].add(value)
+                                key = unique_key(value)
+                                if key not in seen[c.name]:
+                                    seen[c.name].add(key)
                                     break
                             else:
                                 reject()
                         else:
                             value = draw(c.elements)
 
-                        try:
-                            data[c.name].iloc[i] = value
-                        except ValueError as err:  # pragma: no cover
-                            # This just works in Pandas 1.4 and later, but gives
-                            # a confusing error on previous versions.
-                            if c.dtype is None and not isinstance(
-                                value, (float, int, str, bool, datetime, timedelta)
-                            ):
-                                raise ValueError(
-                                    f"Failed to add {value=} to column "
-                                    f"{c.name} with dtype=None.  Maybe passing "
-                                    "dtype=object would help?"
-                                ) from err
-                            # Unclear how this could happen, but users find a way...
-                            raise
+                        data[c.name].iloc[i] = value
+
+                for c in columns_without_fill:
+                    if c.dtype is None:
+                        # Now that we have all the values, infer the dtype
+                        # just as `series()` does for columns with a fill.
+                        data[c.name] = pandas.Series(
+                            data[c.name].tolist(),
+                            index=index,
+                            dtype=(
+                                None
+                                if len(index) > 0
+                                else draw(dtype_for_elements_strategy(c.elements))
+                            ),
+                        )
 
             for c in rewritten_columns:
                 if not c.fill.is_empty:

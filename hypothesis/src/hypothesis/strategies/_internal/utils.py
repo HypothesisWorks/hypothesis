@@ -11,6 +11,7 @@
 import dataclasses
 import sys
 from collections.abc import Callable
+from contextlib import suppress
 from functools import partial
 from typing import Literal, TypeAlias, TypeVar
 from weakref import WeakValueDictionary
@@ -180,38 +181,51 @@ def _to_jsonable(obj: object, *, avoid_realization: bool, seen: set[int]) -> obj
     recur = partial(
         _to_jsonable, avoid_realization=avoid_realization, seen=seen | {obj_id}
     )
-    if isinstance(obj, (list, tuple, set, frozenset)):
-        if isinstance(obj, tuple) and hasattr(obj, "_asdict"):
-            return recur(obj._asdict())  # treat namedtuples as dicts
-        return [recur(x) for x in obj]
-    if isinstance(obj, dict):
-        return {
-            k if isinstance(k, str) else pretty(k): recur(v) for k, v in obj.items()
-        }
-
-    # Hey, might as well try calling a .to_json() method - it works for Pandas!
-    # We try this before the below general-purpose handlers to give folks a
-    # chance to control this behavior on their custom classes.
+    # Objects can define arbitrary behavior for any of the operations below, but a
+    # value which we can't serialize must never fail the test.
     try:
-        return recur(obj.to_json())  # type: ignore
+        if isinstance(obj, (list, tuple, set, frozenset)):
+            if isinstance(obj, tuple) and hasattr(obj, "_asdict"):
+                return recur(obj._asdict())  # treat namedtuples as dicts
+            return [recur(x) for x in obj]
+        if isinstance(obj, dict):
+            return {
+                k if isinstance(k, str) else pretty(k): recur(v) for k, v in obj.items()
+            }
+
+        # Hey, might as well try calling a .to_json() method - it works for Pandas!
+        # We try this before the below general-purpose handlers to give folks a
+        # chance to control this behavior on their custom classes. We look it up on
+        # the type, because every attribute of a mock is another mock.
+        if hasattr(type(obj), "to_json"):
+            with suppress(Exception):
+                return recur(obj.to_json())  # type: ignore
+
+        # Special handling for dataclasses, attrs, and pydantic classes
+        fields = None
+        if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+            # Avoid dataclasses.asdict here to ensure that inner to_json overrides
+            # can get called as well
+            fields = dataclasses.fields(obj)
+        elif (attr := sys.modules.get("attr")) is not None and attr.has(type(obj)):
+            fields = attr.fields(type(obj))
+        if fields is not None:
+            # fields with init=False might not be set
+            return {
+                field.name: recur(getattr(obj, field.name))
+                for field in fields
+                if hasattr(obj, field.name)
+            }
+        if (pyd := sys.modules.get("pydantic")) and isinstance(obj, pyd.BaseModel):
+            return recur(obj.model_dump())
     except Exception:
         pass
 
-    # Special handling for dataclasses, attrs, and pydantic classes
-    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-        # Avoid dataclasses.asdict here to ensure that inner to_json overrides
-        # can get called as well
-        return {
-            field.name: recur(getattr(obj, field.name))
-            for field in dataclasses.fields(obj)
-        }
-    if (attr := sys.modules.get("attr")) is not None and attr.has(type(obj)):
-        return recur(attr.asdict(obj, recurse=False))
-    if (pyd := sys.modules.get("pydantic")) and isinstance(obj, pyd.BaseModel):
-        return recur(obj.model_dump())
-
     # If all else fails, we'll just pretty-print as a string.
-    return pretty(obj)
+    try:
+        return pretty(obj)
+    except Exception:
+        return object.__repr__(obj)
 
 
 def to_jsonable(obj: object, *, avoid_realization: bool) -> object:

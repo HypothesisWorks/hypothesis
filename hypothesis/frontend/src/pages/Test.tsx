@@ -17,6 +17,7 @@ import { useEffect, useRef, useState } from "react"
 import { Link, useParams } from "react-router-dom"
 import { Collapsible } from "src/components/Collapsible"
 import { CoverageGraph } from "src/components/graph/CoverageGraph"
+import { StabilityPill } from "src/components/StabilityPill"
 import { Table } from "src/components/Table"
 import { TestPatches } from "src/components/TestPatches"
 import { TestStatusPill } from "src/components/TestStatusPill"
@@ -25,7 +26,7 @@ import { useData } from "src/context/DataProvider"
 import { Tyche } from "src/tyche/Tyche"
 import { Failure, FatalFailure } from "src/types/dashboard"
 import { Test } from "src/types/test"
-import { fetchAvailablePatches } from "src/utils/api"
+import { fetchAvailablePatches, PatchType } from "src/utils/api"
 import { getTestStats } from "src/utils/testStats"
 import { readableNodeid, reHighlight } from "src/utils/utils"
 
@@ -112,11 +113,11 @@ export function TestPage() {
   const { nodeid } = useParams<{ nodeid: string }>()
   const { tests } = useData(nodeid)
   const containerRef = useRef<HTMLDivElement>(null)
-  const [nodeidsWithPatches, setNodeidsWithPatches] = useState<string[] | null>(null)
+  const [patches, setPatches] = useState<Map<string, PatchType[]> | null>(null)
 
   useEffect(() => {
     fetchAvailablePatches().then(data => {
-      setNodeidsWithPatches(data)
+      setPatches(data)
     })
   }, [])
 
@@ -244,7 +245,14 @@ export function TestPage() {
         <FontAwesomeIcon icon={faArrowLeft} /> All tests
       </Link>
       <div className="card">
-        <div style={{ display: "flex", alignItems: "center", gap: "0.7rem" }}>
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: "0.7rem",
+          }}
+        >
           <span
             style={{
               wordBreak: "break-all",
@@ -255,6 +263,7 @@ export function TestPage() {
             {nodeid}
           </span>
           <TestStatusPill status={test.status} />
+          <StabilityPill stability={test.stability} />
         </div>
         <div style={{ paddingTop: "1rem", paddingBottom: "1rem" }}>
           <Table
@@ -293,10 +302,10 @@ export function TestPage() {
       ))}
       {test.fatal_failure && <FatalFailureCard failure={test.fatal_failure} />}
       <Tyche test={test} />
-      {nodeidsWithPatches?.includes(nodeid) && (
+      {patches?.has(nodeid) && (
         <div className="card">
           <Collapsible title="Patches" defaultState="closed" headerClass="card__header">
-            <TestPatches nodeid={nodeid} />
+            <TestPatches key={nodeid} nodeid={nodeid} types={patches.get(nodeid)!} />
           </Collapsible>
         </div>
       )}

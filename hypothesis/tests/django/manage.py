@@ -27,16 +27,7 @@ if __name__ == "__main__":
 
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "tests.django.toys.settings")
 
-    # This triggers a deprecation warning on some older versions of Django
-    # because of its use of the imp module.
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", category=DeprecationWarning)
-        from django.core.management import execute_from_command_line
-
-    try:
-        from django.utils.deprecation import RemovedInDjango50Warning
-    except ImportError:
-        RemovedInDjango50Warning = ()
+    from django.core.management import execute_from_command_line
 
     try:
         from django.utils.deprecation import RemovedInDjango60Warning
@@ -44,6 +35,5 @@ if __name__ == "__main__":
         RemovedInDjango60Warning = ()
 
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore", category=RemovedInDjango50Warning)
         warnings.simplefilter("ignore", category=RemovedInDjango60Warning)
         execute_from_command_line(sys.argv)

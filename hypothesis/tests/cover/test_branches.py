@@ -8,10 +8,12 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import gc
 import os
 import sys
 import textwrap
 import threading
+import types
 from types import SimpleNamespace
 
 import pytest
@@ -23,6 +25,11 @@ from hypothesis.internal.compat import FREE_THREADED_CPYTHON, PYPY
 from hypothesis.internal.observability import Coverage, ObservabilityConfig
 
 from tests.common.utils import skipif_emscripten
+
+pytestmark = pytest.mark.skipif(
+    settings.get_current_profile_name() == "threading",
+    reason="only one thread can trace at a time",
+)
 
 needs_monitoring = pytest.mark.skipif(
     not branches.HAS_MONITORING, reason="needs sys.monitoring"
@@ -176,6 +183,75 @@ def test_disabled_tracer_collects_nothing():
     assert not tracer.branches
 
 
+class Finalized:
+    def __init__(self, finalizer):
+        self.cycle = self
+        self.finalizer = finalizer
+
+    def __del__(self):
+        self.finalizer()
+
+
+@pytest.fixture
+def no_automatic_gc():
+    gc.collect()
+    gc.disable()
+    yield
+    gc.enable()
+
+
+needs_gc_callbacks = pytest.mark.skipif(
+    PYPY, reason="has no gc.callbacks, or never calls them"
+)
+
+
+@needs_gc_callbacks
+@pytest.mark.usefixtures("no_automatic_gc")
+@pytest.mark.skipif(
+    not Tracer.can_trace(), reason="something else is using sys.settrace"
+)
+def test_collects_nothing_from_finalizers():
+    nested = Tracer(branches=True, lines=True)
+    finalized = []
+
+    def finalizer():
+        with nested:
+            loop(10)
+        loop(10)
+        source_to_trace(True)
+        finalized.append(True)
+
+    callbacks = list(gc.callbacks)
+    Finalized(finalizer)
+    with Tracer(branches=True, lines=True) as tracer:
+        gc.collect()
+        # ran in the finalizer too, which mustn't stop us from hearing about it
+        source_to_trace(True)
+    assert finalized
+    assert gc.callbacks == callbacks
+    if branches.HAS_MONITORING:
+        assert not nested.branches
+        assert not nested.lines.keys()
+    assert not within(tracer.branches, loop)
+    assert not tracer.lines.keys() & lines_of(loop)
+    assert within(tracer.branches, source_to_trace)
+    assert tracer.lines.keys() & lines_of(source_to_trace)
+
+
+@needs_monitoring
+@needs_gc_callbacks
+@skipif_emscripten
+@pytest.mark.usefixtures("no_automatic_gc")
+def test_gc_in_another_thread_does_not_stop_us_collecting():
+    seen = []
+    Finalized(lambda: seen.append((branches._collecting, branches._paused)))
+    with Tracer(branches=True) as tracer:
+        thread = threading.Thread(target=gc.collect)
+        thread.start()
+        thread.join()
+    assert seen == [(tracer.branches, None)]
+
+
 def test_falls_back_to_tracing_lines_without_monitoring(monkeypatch):
     monkeypatch.setattr(branches, "HAS_MONITORING", False)
     previous = sys.gettrace()
@@ -286,6 +362,70 @@ def test_code_loses_the_events_which_nobody_wants():
     assert lines_of(loop) <= tracer.lines.keys()
     assert within(tracer.branches, loop)
     assert local_events() == sys.monitoring.events.LINE | branches._BRANCH_EVENT_SET
+    branches.stop_listening_to_lines()
+    # a fuzzer wants branches from the next run too
+    assert local_events() == branches._BRANCH_EVENT_SET
+    with Tracer(lines=True) as tracer:
+        loop(10)
+        branches.stop_listening_to_lines()  # does nothing while we're tracing
+        source_to_trace(True)
+    assert lines_of(loop) <= tracer.lines.keys()
+    assert lines_of(source_to_trace) & tracer.lines.keys()
+    branches.stop_listening_to_lines()
+    assert not local_events()
+
+
+@needs_monitoring
+@pytest.mark.parametrize("stop", [branches.stop_listening_to_lines, branches.uninstall])
+def test_equal_code_objects_each_lose_their_events(stop):
+    def first():
+        return 1
+
+    second = types.FunctionType(first.__code__.replace(), {})
+    assert first.__code__ == second.__code__
+    assert first.__code__ is not second.__code__
+    with Tracer(lines=True):
+        first()
+        second()
+    assert line_events(first.__code__)
+    assert line_events(second.__code__)
+    stop()
+    assert not line_events(first.__code__)
+    assert not line_events(second.__code__)
+
+
+@needs_monitoring
+@pytest.mark.skipif(PYPY, reason="no INSTRUCTION events")
+def test_other_tools_get_every_instruction_event():
+    # CrossHair intercepts calls with these events. It restarts events too, so
+    # that it would hear about any which we left behind.
+    code = loop.__code__
+    monitoring = sys.monitoring
+    tool = monitoring.DEBUGGER_ID
+    seen = []
+
+    def instructions():
+        seen.clear()
+        monitoring.restart_events()
+        loop(3)
+        return list(seen)
+
+    branches.uninstall()
+    monitoring.use_tool_id(tool, "test")
+    try:
+        monitoring.register_callback(
+            tool, monitoring.events.INSTRUCTION, lambda _, offset: seen.append(offset)
+        )
+        monitoring.set_local_events(tool, code, monitoring.events.INSTRUCTION)
+        expected = instructions()
+        assert expected
+        with Tracer(lines=True, all_files=True):
+            assert instructions() == expected
+        assert instructions() == expected
+    finally:
+        monitoring.set_local_events(tool, code, 0)
+        monitoring.register_callback(tool, monitoring.events.INSTRUCTION, None)
+        monitoring.free_tool_id(tool)
 
 
 @needs_monitoring

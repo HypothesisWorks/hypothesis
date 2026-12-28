@@ -40,6 +40,8 @@ def e(a, **kwargs):
         e(nps.array_shapes, min_dims=33),
         e(nps.array_shapes, max_dims=33),
         e(nps.arrays, dtype=float, shape=(0.5,)),
+        e(nps.arrays, dtype=float, shape=-1),
+        e(nps.arrays, dtype=float, shape=(2, -1)),
         e(nps.arrays, dtype=numpy.void, shape=1),
         e(nps.arrays, dtype=float, shape=1, fill=3),
         e(nps.arrays, dtype="U", shape=1, elements=st.just("abc\0\0")),
@@ -271,6 +273,8 @@ def e(a, **kwargs):
         e(nps.integer_array_indices, shape="a"),
         e(nps.integer_array_indices, shape=(2,), result_shape=(2, 2)),
         e(nps.integer_array_indices, shape=(2,), dtype=float),
+        e(nps.integer_array_indices, shape=(300, 2), dtype="int8"),
+        e(nps.integer_array_indices, shape=(2, 257), dtype="uint8"),
     ],
 )
 def test_raise_invalid_argument(function, kwargs):

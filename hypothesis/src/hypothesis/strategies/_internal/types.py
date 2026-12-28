@@ -32,8 +32,9 @@ import zoneinfo
 from collections.abc import Iterator
 from contextvars import ContextVar
 from functools import partial
+from itertools import chain
 from pathlib import PurePath
-from types import FunctionType, GenericAlias, UnionType
+from types import FunctionType, GenericAlias, NotImplementedType, UnionType
 from typing import TYPE_CHECKING, Any, NewType, cast, get_args, get_origin
 
 from hypothesis import strategies as st
@@ -63,14 +64,6 @@ try:
 except ImportError:
     typing_extensions = cast(Any, None)
 
-try:
-    from typing import _AnnotatedAlias  # type: ignore
-except ImportError:
-    try:
-        from typing_extensions import _AnnotatedAlias
-    except ImportError:
-        _AnnotatedAlias = ()
-
 TypeAliasTypes: tuple = ()
 try:
     TypeAliasTypes += (typing.TypeAliasType,)
@@ -96,6 +89,12 @@ except AttributeError:
 TypeVarTupleTypes: tuple = (typing.TypeVarTuple,)
 try:
     TypeVarTupleTypes += (typing_extensions.TypeVarTuple,)
+except AttributeError:
+    pass  # `typing_extensions` might not be installed
+
+UnpackTypes: tuple = (typing.Unpack,)
+try:
+    UnpackTypes += (typing_extensions.Unpack,)
 except AttributeError:
     pass  # `typing_extensions` might not be installed
 
@@ -140,16 +139,6 @@ try:
     LiteralStringTypes += (typing_extensions.LiteralString,)
 except AttributeError:
     pass  # `typing_extensions` might not be installed
-
-
-# We need this function to use `get_origin` on 3.8 for types added later:
-# in typing-extensions, so we prefer this function over regular `get_origin`
-# when unwrapping `TypedDict`'s annotations.
-try:
-    extended_get_origin = typing_extensions.get_origin
-except AttributeError:
-    # `typing_extensions` might not be installed, in this case - fallback:
-    extended_get_origin = get_origin
 
 
 # Used on `TypeVar` objects with no default:
@@ -390,7 +379,7 @@ def is_typing_literal(thing: object) -> bool:
 
 def is_annotated_type(thing: object) -> bool:
     return (
-        isinstance(thing, _AnnotatedAlias)
+        isinstance(thing, typing._AnnotatedAlias)  # type: ignore
         and getattr(thing, "__args__", None) is not None
     )
 
@@ -469,6 +458,41 @@ def _annotated_types_alias_name(alias):
     return None
 
 
+def _is_not_nan(value: decimal.Decimal) -> bool:
+    return not value.is_nan()
+
+
+def _bounded_strategy(base_type, bounds):
+    while (is_newtype := isinstance(base_type, NewType)) or is_a_type_alias_type(
+        base_type
+    ):
+        if base_type in _global_type_lookup:
+            break
+        base_type = base_type.__supertype__ if is_newtype else base_type.__value__
+    if base_type is decimal.Decimal:
+        # Unlike for floats, ordering comparisons with a Decimal NaN are an error
+        strategy = _bounded_decimals(bounds)
+    else:
+        strategy = st.from_type(base_type)
+    for bound in bounds:
+        strategy = strategy.filter(bound)
+    return strategy
+
+
+def _bounded_decimals(bounds):
+    if _global_type_lookup[decimal.Decimal] is not _default_decimals:
+        return st.from_type(decimal.Decimal).filter(_is_not_nan)
+    # decimals() does not rewrite filters, so pass the bounds as arguments. We still
+    # need the filters to exclude the endpoints for Gt and Lt.
+    lower = [b.args[0] for b in bounds if b.func in (operator.lt, operator.le)]
+    upper = [b.args[0] for b in bounds if b.func in (operator.gt, operator.ge)]
+    return st.decimals(
+        min_value=max(lower, default=None),
+        max_value=min(upper, default=None),
+        allow_nan=False,
+    )
+
+
 def find_annotated_strategy(annotated_type):
     metadata = getattr(annotated_type, "__metadata__", ())
 
@@ -514,7 +538,8 @@ def find_annotated_strategy(annotated_type):
         if isinstance(arg, st.SearchStrategy):
             return arg
 
-    filter_conditions = []
+    bounds = []
+    predicates = []
     unsupported = []
     constraints_map = get_constraints_filter_map()
     at = sys.modules.get("annotated_types")
@@ -524,7 +549,8 @@ def find_annotated_strategy(annotated_type):
         if isinstance(constraint, st.SearchStrategy):
             return constraint
         if convert := constraints_map.get(type(constraint)):
-            filter_conditions.append(convert(constraint))
+            is_predicate = isinstance(constraint, at.Predicate)
+            (predicates if is_predicate else bounds).append(convert(constraint))
         elif (
             at
             and isinstance(constraint, at.Timezone)
@@ -543,10 +569,13 @@ def find_annotated_strategy(annotated_type):
         assert base_type in (datetime.datetime, datetime.time)
         fn = st.times if base_type is datetime.time else st.datetimes
         base_strategy = fn(timezones=timezones_strategy)
+        predicates = bounds + predicates
+    elif bounds:
+        base_strategy = _bounded_strategy(base_type, bounds)
     else:
         base_strategy = st.from_type(base_type)
-    for filter_condition in filter_conditions:
-        base_strategy = base_strategy.filter(filter_condition)
+    for predicate in predicates:
+        base_strategy = base_strategy.filter(predicate)
 
     return base_strategy
 
@@ -610,16 +639,7 @@ def from_typing_type(thing):
     if get_origin(thing) == typing.Final:
         return st.one_of([st.from_type(t) for t in thing.__args__])
     if is_typing_literal(thing):
-        args_dfs_stack = list(thing.__args__)
-        literals = []
-        while args_dfs_stack:
-            arg = args_dfs_stack.pop()
-            if is_typing_literal(arg):  # pragma: no cover
-                # Python 3.10+ flattens for us when constructing Literal objects
-                args_dfs_stack.extend(reversed(arg.__args__))
-            else:
-                literals.append(arg)
-        return st.sampled_from(literals)
+        return st.sampled_from(thing.__args__)
     if is_annotated_type(thing):
         return find_annotated_strategy(thing)
 
@@ -653,8 +673,7 @@ def from_typing_type(thing):
     # Drop some unusual cases for simplicity, including tuples or its
     # subclasses (e.g. namedtuple)
     if len(mapping) > 1:
-        _Environ = getattr(os, "_Environ", None)
-        mapping.pop(_Environ, None)
+        mapping.pop(os._Environ, None)
 
     tuple_types = [
         t
@@ -836,18 +855,15 @@ utc_offsets = st.builds(
 #
 # Strategy Callables may return NotImplemented, which should be treated in the
 # same way as if the type was not registered.
-#
-# Note that NotImplemented cannot be typed in Python 3.8 because there's no type
-# exposed for it, and NotImplemented itself is typed as Any so that it can be
-# returned without being listed in a function signature:
-# https://github.com/python/mypy/issues/6710#issuecomment-485580032
 if sys.version_info < (3, 12):
     _RegistryKeyT: typing.TypeAlias = type
 else:
     _RegistryKeyT: typing.TypeAlias = type | typing.TypeAliasType
 
+_default_decimals = st.decimals()
 _global_type_lookup: dict[
-    _RegistryKeyT, st.SearchStrategy | typing.Callable[[type], st.SearchStrategy]
+    _RegistryKeyT,
+    st.SearchStrategy | typing.Callable[[type], st.SearchStrategy | NotImplementedType],
 ] = {
     type(None): st.none(),
     bool: st.booleans(),
@@ -855,7 +871,7 @@ _global_type_lookup: dict[
     float: st.floats(),
     complex: st.complex_numbers(),
     fractions.Fraction: st.fractions(),
-    decimal.Decimal: st.decimals(),
+    decimal.Decimal: _default_decimals,
     str: st.text(),
     bytes: st.binary(),
     datetime.datetime: st.datetimes(),
@@ -1109,11 +1125,30 @@ def resolve_List(thing):
     return st.lists(st.from_type(thing.__args__[0]))
 
 
+def _is_unpacked(thing):
+    # `*tuple[...]` sets `__unpacked__`, while `Unpack[...]` is its own origin
+    return getattr(thing, "__unpacked__", False) or get_origin(thing) in UnpackTypes
+
+
+def _tuple_part(thing):
+    if get_origin(thing) in UnpackTypes:
+        return st.from_type(get_args(thing)[0])
+    part = st.from_type(thing)
+    return part if _is_unpacked(thing) else st.tuples(part)
+
+
+def _join_tuples(parts):
+    return tuple(chain.from_iterable(parts))
+
+
 @register("Tuple", st.builds(tuple))
 def resolve_Tuple(thing):
     elem_types = getattr(thing, "__args__", None) or ()
     if len(elem_types) == 2 and elem_types[-1] is Ellipsis:
         return st.lists(st.from_type(elem_types[0])).map(tuple)
+    if any(map(_is_unpacked, elem_types)):
+        # e.g. tuple[int, *tuple[str, ...]], see PEP 646
+        return st.tuples(*map(_tuple_part, elem_types)).map(_join_tuples)
     return st.tuples(*map(st.from_type, elem_types))
 
 
@@ -1217,9 +1252,7 @@ def resolve_OrderedDict(thing):
 
 @register(typing.Pattern, st.builds(re.compile, st.sampled_from(["", b""])))
 def resolve_Pattern(thing):
-    if isinstance(thing.__args__[0], typing.TypeVar):  # pragma: no cover
-        # FIXME: this was covered on Python 3.8, but isn't on 3.10 - we should
-        # work out why not and write some extra tests to help avoid regressions.
+    if isinstance(thing.__args__[0], typing.TypeVar):
         return st.builds(re.compile, st.sampled_from(["", b""]))
     return st.just(re.compile(thing.__args__[0]()))
 
@@ -1271,11 +1304,6 @@ def resolve_Callable(thing):
         return st.functions()
 
     *args_types, return_type = thing.__args__
-
-    # Note that a list can only appear in __args__ under Python 3.9 with the
-    # collections.abc version; see https://bugs.python.org/issue42195
-    if len(args_types) == 1 and isinstance(args_types[0], list):
-        args_types = tuple(args_types[0])  # pragma: no cover
 
     pep612 = ConcatenateTypes + ParamSpecTypes
     for arg in args_types:

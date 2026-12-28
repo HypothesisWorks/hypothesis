@@ -45,3 +45,11 @@ def undef_name(array):
 
 
 # TODO: test function for insertion-order logic, once I get that set up.
+
+
+class BlankLines:
+    @given(st.integers())
+    def mth(self, n):
+        """Indented method with a blank line in its body."""
+
+        assert isinstance(n, int)

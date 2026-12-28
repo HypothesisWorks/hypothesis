@@ -12,8 +12,9 @@ import functools
 import random
 import sys
 from collections import defaultdict, namedtuple
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -212,6 +213,51 @@ def test_jsonable_to_json_nested():
     obj = Outer(Inner(42))
     assert to_jsonable(obj, avoid_realization=False) == {"inner": "custom"}
     assert to_jsonable(obj, avoid_realization=True) == "<symbolic>"
+
+
+@dataclass
+class HasUnsetField:
+    a: int
+    b: int = field(init=False)
+
+
+class BadRepr:
+    def __repr__(self):
+        raise ValueError
+
+
+class BadToJson(HasUnsetField):
+    def to_json(self):
+        raise ValueError
+
+
+class BadIter(list):
+    def __iter__(self):
+        raise ValueError
+
+
+@pytest.mark.parametrize(
+    "obj, value",
+    [
+        (HasUnsetField(1), {"a": 1}),
+        (BadToJson(1), {"a": 1}),
+    ],
+)
+def test_jsonable_falls_back_if_serialization_fails(obj, value):
+    assert to_jsonable(obj, avoid_realization=False) == value
+
+
+@pytest.mark.parametrize("obj", [BadRepr(), {BadRepr(): 1}, BadIter()])
+def test_jsonable_bad_repr(obj):
+    assert to_jsonable(obj, avoid_realization=False) == object.__repr__(obj)
+
+
+@pytest.mark.parametrize("cls", [Mock, MagicMock])
+def test_jsonable_mock(cls):
+    # Mocks have every attribute, including an infinite chain of .to_json() methods
+    obj = cls()
+    assert isinstance(to_jsonable(obj, avoid_realization=False), str)
+    assert "to_json" not in str(obj.mock_calls)
 
 
 recursive_list = []

@@ -31,9 +31,11 @@ from hypothesis.internal.reflection import get_pretty_function_description
 from hypothesis.strategies._internal.collections import ListStrategy
 from hypothesis.strategies._internal.lazy import unwrap_strategies
 from hypothesis.strategies._internal.strategies import (
+    FilteredStrategy,
     OneOfStrategy,
     SampledFromStrategy,
     SearchStrategy,
+    filter_not_satisfied,
 )
 from hypothesis.vendor.pretty import pretty
 
@@ -200,7 +202,7 @@ class OneCharStringStrategy(SearchStrategy[str]):
         return data.draw_string(self.intervals, min_size=1, max_size=1)
 
     def _invert(self, value: Any) -> InvertResultT:
-        if not isinstance(value, str) or len(value) != 1:
+        if type(value) is not str or len(value) != 1:
             return Impossible(f"{value!r} is not a single character")
         if ord(value) not in self.intervals:
             return Impossible(f"{value!r} is not in {self.intervals!r}")
@@ -232,6 +234,8 @@ _nonempty_and_content_names = (
 
 
 class TextStrategy(ListStrategy[str]):
+    _rewrite_pattern_filters = True
+
     def do_draw(self, data):
         # if our element strategy is OneCharStringStrategy, we can skip the
         # ListStrategy draw and jump right to data.draw_string.
@@ -251,7 +255,7 @@ class TextStrategy(ListStrategy[str]):
         return "".join(super().do_draw(data))
 
     def _invert(self, value: Any) -> InvertResultT:
-        if not isinstance(value, str):
+        if type(value) is not str:
             return Impossible(f"{value!r} is not a string")
         elems = unwrap_strategies(self.element_strategy)
         if not isinstance(elems, OneCharStringStrategy):
@@ -321,6 +325,32 @@ class TextStrategy(ListStrategy[str]):
         return super().filter(condition)
 
 
+class SizedPatternStrategy(SearchStrategy):
+    """Generates strings which match a pattern, and are of a certain size.
+
+    from_regex() might rarely generate strings of the right size, and strings of
+    the right size might rarely match the pattern, so we try each in turn.
+    """
+
+    def __init__(self, by_pattern: FilteredStrategy, by_size: FilteredStrategy):
+        super().__init__()
+        self.by_pattern = by_pattern
+        self.by_size = by_size
+
+    def __repr__(self) -> str:
+        return repr(self.by_size)
+
+    def do_validate(self) -> None:
+        self.by_pattern.validate()
+        self.by_size.validate()
+
+    def do_draw(self, data):
+        result = self.by_pattern.do_filtered_draw(data)
+        if result is filter_not_satisfied:
+            return data.draw(self.by_size)
+        return result
+
+
 def _string_filter_rewrite(self, kind, condition):
     if condition in (kind.lower, kind.title, kind.upper):
         k = kind.__name__
@@ -332,7 +362,8 @@ def _string_filter_rewrite(self, kind, condition):
         )
 
     if (
-        (
+        self._rewrite_pattern_filters
+        and (
             kind is bytes
             or isinstance(
                 unwrap_strategies(self.element_strategy), OneCharStringStrategy
@@ -350,10 +381,20 @@ def _string_filter_rewrite(self, kind, condition):
                 match=condition.__name__ == "match",
                 alphabet=self.element_strategy if kind is str else None,
             )
+            size_filters = []
             if self.min_size > 0:
-                s = s.filter(partial(min_len, self.min_size))
+                size_filters.append(partial(min_len, self.min_size))
             if self.max_size is not None:
-                s = s.filter(partial(max_len, self.max_size))
+                size_filters.append(partial(max_len, self.max_size))
+            if size_filters:
+                unrewritten = copy.copy(self)
+                unrewritten._rewrite_pattern_filters = False
+                # We need to unwrap `s`, or validating the FilteredStrategy would
+                # move the conditions into it, and then we could never fall back.
+                return SizedPatternStrategy(
+                    FilteredStrategy(unwrap_strategies(s), tuple(size_filters)),
+                    unrewritten.filter(condition),
+                )
             return s
         elif condition.__name__ in ("finditer", "scanner"):
             # PyPy implements `finditer` as an alias to their `scanner` method
@@ -365,13 +406,14 @@ def _string_filter_rewrite(self, kind, condition):
             )
             return self
         elif condition.__name__ == "split":
+            # Splitting always returns at least one string, even if it's empty.
             warnings.warn(
                 f"You applied {pretty(condition)} as a filter, but this allows "
-                f"any nonempty string!  Did you mean .search ?",
+                f"any string at all!  Did you mean .search ?",
                 HypothesisWarning,
                 stacklevel=3,
             )
-            return self.filter(bool)
+            return self
 
     # We use ListStrategy filter logic for the conditions that *only* imply
     # the string is nonempty.  Here, we increment the min_size but still apply
@@ -438,6 +480,8 @@ def _identifier_characters() -> tuple[IntervalSet, IntervalSet]:
 
 
 class BytesStrategy(SearchStrategy):
+    _rewrite_pattern_filters = True
+
     def __init__(self, min_size: int, max_size: int | None):
         super().__init__()
         self.min_size = min_size
@@ -449,7 +493,7 @@ class BytesStrategy(SearchStrategy):
         return data.draw_bytes(self.min_size, self.max_size)
 
     def _invert(self, value: Any) -> InvertResultT:
-        if not isinstance(value, bytes):
+        if type(value) is not bytes:
             return Impossible(f"{value!r} is not bytes")
         if not (self.min_size <= len(value) <= self.max_size):
             return Impossible(

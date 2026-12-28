@@ -141,7 +141,7 @@ def from_attrs_attribute(
         sample = st.sampled_from(list(ordered_intersection(in_collections)))
         strat = default | null | sample
     else:
-        strat = default | null | types_to_strategy(attrib, validator_types)
+        strat = default | null | types_to_strategy(attrib, validator_types, target)
 
     # Better to give a meaningful error here than an opaque "could not draw"
     # when we try to get a value but have lost track of where this was created.
@@ -153,7 +153,9 @@ def from_attrs_attribute(
     return strat
 
 
-def types_to_strategy(attrib: Attribute, types: Collection[Any]) -> SearchStrategy:
+def types_to_strategy(
+    attrib: Attribute, types: Collection[Any], target: type[AttrsInstance]
+) -> SearchStrategy:
     """Find all the type metadata for this attribute, reconcile it, and infer a
     strategy from the mess."""
     # If we know types from the validator(s), that's sufficient.
@@ -178,12 +180,14 @@ def types_to_strategy(attrib: Attribute, types: Collection[Any]) -> SearchStrate
 
     # Otherwise, try the `type` attribute as a fallback, and finally try
     # the type hints on a converter (desperate!) before giving up.
-    if is_a_type(getattr(attrib, "type", None)):
-        assert attrib.type is not None
-        # The convoluted test is because variable annotations may be stored
-        # in string form; attrs doesn't evaluate them and we don't handle them.
+    typ = attrib.type
+    if isinstance(typ, str):
+        # attrs doesn't evaluate string annotations.
         # See PEP 526, PEP 563, and Hypothesis issue #1004 for details.
-        return st.from_type(attrib.type)
+        typ = get_type_hints(target).get(attrib.name)
+    if is_a_type(typ):
+        assert typ is not None
+        return st.from_type(typ)
 
     converter = getattr(attrib, "converter", None)
     if isinstance(converter, type):

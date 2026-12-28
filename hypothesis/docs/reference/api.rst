@@ -59,7 +59,7 @@ no strategy was passed to |st.builds|, |st.from_type| is used to fill them in. Y
 
     # is equivalent to
     @given(a=..., b=...)
-    def test(a, b):
+    def test(a: int, b: str):
         pass
 
 Limitations

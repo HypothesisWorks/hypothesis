@@ -10,7 +10,7 @@
 
 import math
 from collections import defaultdict, namedtuple
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass
 from functools import partial
 from inspect import Parameter, Signature, signature
 from typing import ForwardRef, Union
@@ -153,3 +153,32 @@ class ImmutableError:
 
 def test_add_note_fails_gracefully_on_frozen_instance():
     add_note(ImmutableError("msg"), "some note")
+
+
+class HasUnresolvableHints:
+    a: int
+    b: "NotDefined"  # noqa: F821
+    c: "math.NotDefined"
+    d: "'not valid syntax'"  # noqa: F722
+    defaultdict: "defaultdict" = None
+
+    def __init__(self, a: "int", b: "NotDefined" = None, c: "str" = ""):  # noqa: F821
+        pass
+
+
+def test_get_type_hints_skips_only_unresolvable_names():
+    assert get_type_hints(HasUnresolvableHints) == {
+        "a": int,
+        "c": str,
+        "defaultdict": defaultdict,
+    }
+    assert get_type_hints(HasUnresolvableHints.__init__) == {"a": int, "c": str}
+
+
+@dataclass
+class HasInitVar:
+    x: InitVar[int]
+
+
+def test_get_type_hints_unwraps_initvar():
+    assert get_type_hints(HasInitVar)["x"] is int

@@ -1,7 +1,7 @@
 Test collection
 ===============
 
-Before HypoFuzz starts fuzzing by assigning tests to workers, it first needs to know what tests are available. HypoFuzz does so by running a test collection step.
+Before a HypoFuzz worker starts fuzzing, it first needs to know what tests are available. HypoFuzz does so by running a test collection step.
 
 How HypoFuzz collects tests
 ---------------------------
@@ -47,7 +47,7 @@ If you would like to skip a test under HypoFuzz while keeping it part of your no
     from hypothesis import given, strategies as st
     from hypothesis.extra.hypofuzz import in_hypofuzz_run
 
-    @pytest.mark.skipif(in_hypofuzz_run())
+    @pytest.mark.skipif(in_hypofuzz_run(), reason="not useful to fuzz")
     @given(st.integers())
     def test_will_not_be_fuzzed(n):
         pass

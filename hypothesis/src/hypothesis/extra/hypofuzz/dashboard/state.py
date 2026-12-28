@@ -32,8 +32,7 @@ from hypothesis.extra.hypofuzz.dashboard.models import (
 )
 from hypothesis.extra.hypofuzz.dashboard.patching import (
     add_patch,
-    covering_patch,
-    failing_patch,
+    discard_fixed_failures,
 )
 from hypothesis.extra.hypofuzz.dashboard.test import Test
 from hypothesis.extra.hypofuzz.database import (
@@ -85,7 +84,7 @@ def _add_patch(
     ]
     assert len(target) == 1
     add_patch(
-        test_function=target[0].test_fn,
+        test_function=target[0].wrapped_test,
         nodeid=nodeid,
         observation=observation,
         observation_type=observation_type,
@@ -100,7 +99,7 @@ def dashboard_event(db_event: DatabaseEvent) -> DashboardEventT | None:
 
         if db_event.key is DatabaseEventKey.REPORT:
             assert isinstance(value, Report)
-            if value.nodeid not in TESTS:
+            if value.nodeid not in TESTS or TESTS[value.nodeid].has_report(value):
                 return None
 
             TESTS[value.nodeid].add_report(value)
@@ -108,6 +107,7 @@ def dashboard_event(db_event: DatabaseEvent) -> DashboardEventT | None:
                 nodeid=value.nodeid,
                 worker_uuid=value.worker_uuid,
                 reports=[dashboard_report(value)],
+                stability=TESTS[value.nodeid].stability,
             )
         elif db_event.key in [
             DatabaseEventKey.FAILURE_SHRUNK_OBSERVATION,
@@ -139,6 +139,8 @@ def dashboard_event(db_event: DatabaseEvent) -> DashboardEventT | None:
                 return None
 
             observations = TESTS[value.property].rolling_observations
+            if value in observations:
+                return None
             # TODO store rolling_observationas as a proper logn sortedlist,
             # probably requires refactoring Test to be a proper class (not a
             # dataclass)
@@ -156,6 +158,8 @@ def dashboard_event(db_event: DatabaseEvent) -> DashboardEventT | None:
                 return None
 
             nodeid = value.property
+            if value in TESTS[nodeid].corpus_observations:
+                return None
             TESTS[nodeid].corpus_observations.append(value)
             _add_patch(nodeid, value, "covering")
             event = AddObservationsEvent(
@@ -189,6 +193,7 @@ def dashboard_event(db_event: DatabaseEvent) -> DashboardEventT | None:
             assert test.database_key_bytes == db_event.database_key
             failure_observations = get_failures(db_event.database_key)
             test.failures = failure_observations
+            discard_fixed_failures(test.nodeid, failure_observations)
             event = SetFailuresEvent(
                 nodeid=test.nodeid, failures=dashboard_failures(failure_observations)
             )
@@ -228,6 +233,72 @@ def handle_listener_event(listener_event: ListenerEventT) -> DashboardEventT | N
         return None
 
     return dashboard_event(db_event)
+
+
+def missed_events(database_key: bytes) -> list[DatabaseEvent]:
+    """Events for whatever is in the database but not in our state. The database
+    doesn't promise to tell us about every change, and we ignore those to a test
+    while we're loading it."""
+    assert db is not None
+    test = TESTS_BY_KEY[database_key]
+    events: list[DatabaseEvent] = []
+
+    def add(key: DatabaseEventKey, value: Any) -> None:
+        events.append(
+            DatabaseEvent(type="save", database_key=database_key, key=key, value=value)
+        )
+
+    for report in sorted(db.reports.fetch(database_key), key=lambda r: r.elapsed_time):
+        if not test.has_report(report):
+            add(DatabaseEventKey.REPORT, report)
+
+    rolling = list(test.rolling_observations)
+    # we only keep the latest of these
+    oldest = min((o.run_start for o in rolling), default=0) if len(rolling) > 299 else 0
+    for observation in db.rolling_observations.fetch(database_key):
+        if observation.run_start >= oldest and observation not in rolling:
+            add(DatabaseEventKey.ROLLING_OBSERVATION, observation)
+
+    covering = list(test.corpus_observations)
+    for choices in db.corpus.fetch(database_key, as_bytes=True):
+        found = db.corpus_observations.fetch(database_key, choices)
+        if found is not None and found not in covering:
+            add(DatabaseEventKey.CORPUS_OBSERVATION, found)
+
+    failures = get_failures(database_key)
+    known = dict(test.failures)
+    for reason, (failure_state, observation) in failures.items():
+        if known.get(reason) != (failure_state, observation):
+            add(
+                (
+                    DatabaseEventKey.FAILURE_SHRUNK_OBSERVATION
+                    if failure_state is FailureState.SHRUNK
+                    else DatabaseEventKey.FAILURE_UNSHRUNK_OBSERVATION
+                ),
+                observation,
+            )
+    if known.keys() - failures.keys():
+        # deleting any failure makes us look at all of them again
+        events.append(
+            DatabaseEvent(
+                type="delete",
+                database_key=database_key,
+                key=DatabaseEventKey.FAILURE_SHRUNK_OBSERVATION,
+                value=None,
+            )
+        )
+
+    fatal_failure = db.fatal_failures.fetch(database_key)
+    if fatal_failure != test.fatal_failure:
+        events.append(
+            DatabaseEvent(
+                type="delete" if fatal_failure is None else "save",
+                database_key=database_key,
+                key=DatabaseEventKey.FAILURE_FATAL,
+                value=fatal_failure,
+            )
+        )
+    return events
 
 
 def get_failures(
@@ -314,17 +385,6 @@ def load_initial_state(fuzz_target: FuzzTarget) -> None:
     )
     TESTS[fuzz_target.nodeid] = test
     TESTS_BY_KEY[fuzz_target.database_key] = test
-
-
-def patches() -> dict[str, dict[str, str | None]]:
-    assert COLLECTION_RESULT is not None
-    return {
-        target.nodeid: {
-            "failing": failing_patch(target.nodeid),
-            "covering": covering_patch(target.nodeid),
-        }
-        for target in COLLECTION_RESULT.fuzz_targets
-    }
 
 
 def collection_status() -> list[dict[str, Any]]:

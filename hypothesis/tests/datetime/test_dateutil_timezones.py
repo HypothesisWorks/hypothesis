@@ -21,6 +21,7 @@ from hypothesis.strategies._internal.datetime import (
     _SCAN_HI,
     _SCAN_LO,
     _instant,
+    _interesting_instants,
     _probe_transitions,
     _tz_state,
     datetime_does_not_exist,
@@ -131,6 +132,31 @@ def test_dateutil_exists_our_not_exists_are_inverse(value):
     assert datetime_does_not_exist(value) == (not tz.datetime_exists(value))
 
 
+def test_generates_imaginary_datetimes():
+    new_york = tz.gettz("America/New_York")
+    find_any(datetimes(timezones=just(new_york)), datetime_does_not_exist)
+
+
+@pytest.mark.parametrize("fold", [0, 1])
+def test_generates_ambiguous_datetimes_in_both_folds(fold):
+    new_york = tz.gettz("America/New_York")
+    find_any(
+        datetimes(timezones=just(new_york)),
+        lambda x: x.fold == fold and tz.datetime_ambiguous(x),
+    )
+
+
+def test_probed_transitions_are_cached_for_unhashable_timezones():
+    new_york = tz.gettz("America/New_York")
+    with pytest.raises(TypeError):
+        hash(new_york)
+    window = (dt.datetime(2007, 1, 1), dt.datetime(2008, 1, 1))
+    instants, _ = _interesting_instants(new_york, *window)
+    # 2007-03-11 02:00 EST sprang forward to 03:00 EDT, i.e. 07:00 UTC
+    assert dt.datetime(2007, 3, 11, 7) in instants
+    assert _interesting_instants(new_york, *window)[0] is instants
+
+
 def test_datetimes_can_exclude_imaginary():
     find_any(
         datetimes(**DAY_WITH_IMAGINARY_HOUR_KWARGS, allow_imaginary=True),
@@ -158,7 +184,7 @@ def test_non_imaginary_datetimes_at_boundary(val):
 
 
 def _tz_state_via_utc(instant, tzinfo):
-    aware = instant.replace(tzinfo=dt.timezone.utc).astimezone(tzinfo)
+    aware = instant.replace(tzinfo=dt.UTC).astimezone(tzinfo)
     return (aware.utcoffset(), aware.dst(), aware.tzname())
 
 

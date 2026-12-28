@@ -31,7 +31,7 @@ from hypothesis.database import (
     choices_to_bytes,
 )
 from hypothesis.errors import FailedHealthCheck, FlakyStrategyDefinition
-from hypothesis.internal.compat import PYPY, int_from_bytes
+from hypothesis.internal.compat import PYPY
 from hypothesis.internal.conjecture import engine as engine_module
 from hypothesis.internal.conjecture.choice import Hole
 from hypothesis.internal.conjecture.data import ConjectureData, Overrun, Status
@@ -217,7 +217,7 @@ def test_draw_to_overrun():
 
 def test_can_navigate_to_a_valid_example():
     def f(data):
-        i = int_from_bytes(data.draw_bytes(2, 2))
+        i = int.from_bytes(data.draw_bytes(2, 2), "big")
         data.draw_bytes(i, i)
         data.mark_interesting(interesting_origin())
 

@@ -12,6 +12,7 @@ import sys
 
 import pytest
 
+from hypothesis import settings
 from hypothesis.internal.branches import HAS_MONITORING, Tracer
 from hypothesis.internal.compat import PYPY
 
@@ -25,9 +26,16 @@ noop = None
 # The way to read the branch format for these tests is:
 #  ((source_line, source_column), (destination_line, destination_column))
 
-pytestmark = pytest.mark.skipif(
-    not HAS_MONITORING or PYPY, reason="these are the branches of CPython's bytecode"
-)
+pytestmark = [
+    pytest.mark.skipif(
+        not HAS_MONITORING or PYPY,
+        reason="these are the branches of CPython's bytecode",
+    ),
+    pytest.mark.skipif(
+        settings.get_current_profile_name() == "threading",
+        reason="only one thread can trace at a time",
+    ),
+]
 
 
 class Collector:

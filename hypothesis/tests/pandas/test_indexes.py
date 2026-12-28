@@ -17,9 +17,13 @@ import pytest
 from hypothesis import HealthCheck, given, reject, settings, strategies as st
 from hypothesis.errors import Unsatisfiable
 from hypothesis.extra import numpy as npst, pandas as pdst
-from hypothesis.extra.pandas.impl import PANDAS_GE_21
+from hypothesis.extra.pandas.impl import PANDAS_GE_21, IntegerDtype
 
-from tests.common.debug import assert_all_examples, check_can_generate_examples
+from tests.common.debug import (
+    assert_all_examples,
+    check_can_generate_examples,
+    find_any,
+)
 from tests.pandas.helpers import supported_by_pandas
 
 
@@ -57,6 +61,39 @@ def test_unique_indexes_of_small_values(ix):
 def test_unique_indexes_of_many_small_values(ix):
     assert len(ix) == 2
     assert len(set(ix)) == len(ix)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"dtype": float},
+        {"dtype": "datetime64[ns]"},
+        {"dtype": "timedelta64[ns]"},
+        {"elements": st.floats()},
+        {"elements": st.floats(width=32).map(np.float32)},
+        {"elements": st.sampled_from([pandas.NA, 1, 2]), "dtype": object},
+    ],
+)
+def test_unique_indexes_have_at_most_one_missing_value(kwargs):
+    assert_all_examples(pdst.indexes(**kwargs), lambda ix: ix.is_unique)
+
+
+@pytest.mark.skipif(
+    not IntegerDtype, reason="Nullable types not available in this version of Pandas"
+)
+@pytest.mark.parametrize(
+    "dtype", ["Int8", pandas.Int8Dtype() if IntegerDtype else None]
+)
+def test_pandas_nullable_types(dtype):
+    assert_all_examples(
+        pdst.indexes(dtype=dtype), lambda ix: ix.dtype == pandas.Int8Dtype()
+    )
+    assert_all_examples(
+        pdst.indexes(dtype=dtype, elements=st.integers(0, 9), min_size=1),
+        lambda ix: ix.dtype == pandas.Int8Dtype() and not ix.isna().any(),
+    )
+    find_any(pdst.indexes(dtype=dtype), lambda ix: ix.isna().any())
+    find_any(pdst.indexes(dtype=dtype), lambda ix: len(ix) > 1 and not ix.isna().any())
 
 
 @given(pdst.indexes(dtype="int8", name=st.just("test_name")))
@@ -101,9 +138,11 @@ def test_basic_range_indexes(ix):
 @settings(suppress_health_check=[HealthCheck.too_slow])
 @given(st.data())
 def test_generate_arbitrary_indices(data):
-    min_size = data.draw(st.integers(0, 10), "min_size")
-    max_size = data.draw(st.none() | st.integers(min_size, min_size + 10), "max_size")
-    unique = data.draw(st.booleans(), "unique")
+    min_size = data.draw(st.integers(0, 10), label="min_size")
+    max_size = data.draw(
+        st.none() | st.integers(min_size, min_size + 10), label="max_size"
+    )
+    unique = data.draw(st.booleans(), label="unique")
     dtype = data.draw(
         st.one_of(
             npst.boolean_dtypes(),
@@ -112,9 +151,9 @@ def test_generate_arbitrary_indices(data):
             npst.datetime64_dtypes(endianness="="),
             npst.timedelta64_dtypes(endianness="="),
         ).filter(supported_by_pandas),
-        "dtype",
+        label="dtype",
     )
-    pass_elements = data.draw(st.booleans(), "pass_elements")
+    pass_elements = data.draw(st.booleans(), label="pass_elements")
 
     converted_dtype = pandas.Index([], dtype=dtype).dtype
 

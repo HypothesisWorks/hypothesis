@@ -116,8 +116,7 @@ class HypothesisFixPositionalKeywonlyArgs(VisitorBasedCodemodCommand):
 
         st.fractions(0, 1, 9) -> st.fractions(0, 1, max_denominator=9)
 
-    Applies to a majority of our public API, since keyword-only parameters are
-    great but we couldn't use them until after we dropped support for Python 2.
+    Applies to a majority of our public API.
     """
 
     DESCRIPTION = "Fix positional arguments for newly keyword-only parameters."
@@ -266,8 +265,8 @@ class HypothesisFixCharactersArguments(VisitorBasedCodemodCommand):
         st.characters(whitelist_characters=...) -> st.characters(include_characters=...)
         st.characters(blacklist_characters=...) -> st.characters(exclude_characters=...)
 
-    Additionally, we drop `exclude_categories=` if `categories=` is present,
-    because this argument is always redundant (or an error).
+    Additionally, we drop `exclude_categories=` if `categories=` is present
+    and not None, because this argument is always redundant (or an error).
     """
 
     DESCRIPTION = "Fix deprecated white/blacklist arguments to characters."
@@ -299,7 +298,13 @@ class HypothesisFixCharactersArguments(VisitorBasedCodemodCommand):
                 arg = arg.with_changes(keyword=cst.Name(kw))
             newargs.append(arg)
         # Drop redundant exclude_categories, which is now an error
-        if any(m.matches(arg, m.Arg(keyword=m.Name("categories"))) for arg in newargs):
+        # ...unless `categories=None`, which leaves it as the only restriction.
+        categories = m.Arg(keyword=m.Name("categories"), value=~m.Name("None"))
+        if any(m.matches(arg, categories) for arg in newargs):
             ex = m.Arg(keyword=m.Name("exclude_categories"))
+            last = newargs[-1]
             newargs = [a for a in newargs if m.matches(a, ~ex)]
+            if newargs[-1] is not last:
+                # We dropped the final argument, so the new one gets its comma.
+                newargs[-1] = newargs[-1].with_changes(comma=last.comma)
         return updated_node.with_changes(args=newargs)

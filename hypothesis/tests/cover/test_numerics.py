@@ -14,7 +14,9 @@ from math import copysign, inf
 import pytest
 
 from hypothesis import HealthCheck, assume, given, reject, settings
+from hypothesis.control import BuildContext
 from hypothesis.errors import InvalidArgument
+from hypothesis.internal.conjecture.data import ConjectureData
 from hypothesis.internal.floats import next_down, next_up
 from hypothesis.strategies import (
     booleans,
@@ -115,6 +117,34 @@ def test_fuzz_decimals_bounds(data):
         assert val <= high
     if places is not None:
         assert val.as_tuple().exponent == -places
+
+
+@pytest.mark.parametrize(
+    "kwargs, choices, expected",
+    [
+        ({"min_value": "0.333", "max_value": "0.334"}, (3, 1000), "0.3333"),
+        ({"min_value": "-0.334", "max_value": "-0.333"}, (3, -1000), "-0.3333"),
+        (
+            {"min_value": "0.3333333333", "max_value": "0.3333333334"},
+            (3, 10**10),
+            "0.3333333333333333",
+        ),
+        ({"min_value": "0.3333333333"}, (0, 3, 10**10), "0.3333333333333333"),
+        ({"max_value": "0.6666666667"}, (0, 3, 2 * 10**10), "0.6666666666666667"),
+        # We don't use more digits than we need to
+        ({"min_value": "0.3", "max_value": "0.4"}, (3, 10), "0.33"),
+        ({"min_value": "0.3", "max_value": "0.4"}, (10, 35), "0.35"),
+    ],
+)
+def test_decimals_stay_in_bounds_when_division_is_inexact(kwargs, choices, expected):
+    # These choices draw a fraction such as 1/3, which has to be rounded to
+    # convert it to a decimal - and that mustn't take us out of bounds.
+    data = ConjectureData.for_choices(choices)
+    with BuildContext(data, wrapped_test=None):
+        value = data.draw(decimals(**kwargs))
+    assert data.choices == choices
+    assert value == decimal.Decimal(expected)
+    assert str(value) == expected
 
 
 def test_all_decimals_can_be_exact_floats():

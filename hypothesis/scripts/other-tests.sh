@@ -52,8 +52,11 @@ $PYTEST tests/test_annotated_types.py
 uv pip uninstall annotated-types
 
 $INSTALL ".[lark]"
-uv pip install "$(grep -m 1 -oE 'lark>=([0-9.]+)' ../hypothesis/pyproject.toml | tr '>' =)"
-$PYTEST -Wignore tests/lark/
+if [ "$(python -c 'import sys; print(sys.version_info[:2] < (3, 15))')" = "True" ] ; then
+  # lark < 1.1.3 imports sre_parse, which was removed in Python 3.15
+  uv pip install "$(grep -m 1 -oE 'lark>=([0-9.]+)' ../hypothesis/pyproject.toml | tr '>' =)"
+  $PYTEST -Wignore tests/lark/
+fi
 $INSTALL lark
 $PYTEST tests/lark/
 uv pip uninstall lark

@@ -8,7 +8,7 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
-from hypothesis import strategies as st
+from hypothesis import settings, strategies as st
 
 from tests.common.debug import minimal
 
@@ -27,8 +27,11 @@ def test_non_trivial_json():
 
     assert minimal(json) is None
     assert minimal(json, lambda x: isinstance(x, list) and x) == [None]
+    # We find this about once per 200 examples, so the default budget is too small
     assert minimal(
-        json, lambda x: isinstance(x, dict) and isinstance(x.get(""), list)
+        json,
+        lambda x: isinstance(x, dict) and isinstance(x.get(""), list),
+        settings=settings(max_examples=5000),
     ) == {"": []}
 
 

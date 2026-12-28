@@ -131,8 +131,6 @@ async function load(request: Extract<Request, { type: "load" }>) {
     DATABASE_PATH,
     (operation: string, key: Uint8Array, value: Uint8Array) =>
       channel.postMessage([operation, key, value]),
-    role.kind === "worker" ? role.index : 0,
-    role.kind === "worker" ? role.of : 0,
   )
   if (!started) {
     return

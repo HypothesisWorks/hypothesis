@@ -91,12 +91,12 @@ class PreconditionMachine(RuleBasedStateMachine):
     @rule(num=integers())
     @precondition(lambda self: self.num != 0)
     def div_by_precondition_after(self, num):
-        self.num = num / self.num
+        self.num = num // self.num
 
     @precondition(lambda self: self.num != 0)
     @rule(num=integers())
     def div_by_precondition_before(self, num):
-        self.num = num / self.num
+        self.num = num // self.num
 
 
 TestPrecondition = PreconditionMachine.TestCase
@@ -1836,13 +1836,12 @@ def test_one_of_bundle_and_other_strategy_draws_from_either():
     class Machine(RuleBasedStateMachine):
         things = Bundle("things")
 
-        @rule(target=things)
-        def add(self):
-            return "from bundle"
-
-        @rule(x=things | just("alternative"))
-        def use(self, x):
+        # A single rule, because swarm testing could disable one of two rules in
+        # every example. The bundle is empty on the first step and not afterwards.
+        @rule(target=things, x=things | just("alternative"))
+        def step(self, x):
             seen.add(x)
+            return "from bundle"
 
     run_state_machine_as_test(Machine, settings=Settings(max_examples=50))
     assert seen == {"from bundle", "alternative"}
@@ -1865,3 +1864,106 @@ def test_deadline_applies_to_rules_and_invariants(decorator):
 
     with pytest.raises(DeadlineExceeded):
         run_state_machine_as_test(Slow, settings=Settings(deadline=500, max_examples=5))
+
+
+def test_subclass_inherits_settings_from_decorated_machine():
+    @Settings(stateful_step_count=5)
+    class Parent(RuleBasedStateMachine):
+        @rule()
+        def r(self):
+            pass
+
+    class Child(Parent):
+        pass
+
+    class Grandchild(Child):
+        pass
+
+    assert Child.TestCase.settings.stateful_step_count == 5
+    assert Grandchild.TestCase.settings.stateful_step_count == 5
+
+    # assigning settings to a subclass does not affect its parents
+    Child.TestCase.settings = Settings(stateful_step_count=6)
+    assert Parent.TestCase.settings.stateful_step_count == 5
+    assert Child.TestCase.settings.stateful_step_count == 6
+    assert Grandchild.TestCase.settings.stateful_step_count == 6
+
+
+def test_subclass_inherits_settings_assigned_to_test_case():
+    class Parent(RuleBasedStateMachine):
+        @rule()
+        def r(self):
+            pass
+
+    class Child(Parent):
+        pass
+
+    # even if the subclass TestCase already exists
+    assert Child.TestCase.settings.stateful_step_count != 5
+    Parent.TestCase.settings = Settings(stateful_step_count=5)
+    assert Child.TestCase.settings.stateful_step_count == 5
+    assert RuleBasedStateMachine.TestCase.settings.stateful_step_count != 5
+
+
+def test_can_decorate_subclass_of_decorated_machine_with_settings():
+    @Settings(stateful_step_count=5)
+    class Parent(RuleBasedStateMachine):
+        @rule()
+        def r(self):
+            pass
+
+    @Settings(stateful_step_count=6)
+    class Child(Parent):
+        pass
+
+    assert Parent.TestCase.settings.stateful_step_count == 5
+    assert Child.TestCase.settings.stateful_step_count == 6
+
+    with pytest.raises(InvalidArgument, match="decorator twice"):
+        Settings()(Child)
+    with pytest.raises(InvalidArgument, match="decorator twice"):
+        Settings()(Parent)
+
+
+def test_subclass_test_case_runs_the_subclass():
+    ran = []
+
+    @Settings(stateful_step_count=1, max_examples=1, database=None)
+    class Parent(RuleBasedStateMachine):
+        @rule()
+        def r(self):
+            ran.append(type(self))
+
+    class Child(Parent):
+        pass
+
+    Child.TestCase().runTest()
+    assert set(ran) == {Child}
+
+
+@skipif_threading  # loads a settings profile
+@pytest.mark.parametrize("decorate_parent", [False, True])
+def test_uses_settings_profile_loaded_after_parent_test_case(decorate_parent):
+    class Parent(RuleBasedStateMachine):
+        @rule()
+        def r(self):
+            pass
+
+    class Child(Parent):
+        pass
+
+    class Unrelated(RuleBasedStateMachine):
+        pass
+
+    if decorate_parent:
+        Settings(max_examples=5)(Parent)
+    assert Parent.TestCase.settings.max_examples != 7
+
+    initial_profile = Settings.get_current_profile_name()
+    Settings.register_profile("seven_examples", max_examples=7)
+    try:
+        Settings.load_profile("seven_examples")
+        assert Child.TestCase.settings.max_examples == (5 if decorate_parent else 7)
+        assert Unrelated.TestCase.settings.max_examples == 7
+    finally:
+        Settings.load_profile(initial_profile)

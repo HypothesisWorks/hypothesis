@@ -17,7 +17,6 @@ import pytest
 
 from hypothesis import HealthCheck, Phase, assume, given, settings, strategies as st
 from hypothesis.errors import HypothesisWarning, InvalidArgument
-from hypothesis.internal.compat import PYPY
 from hypothesis.strategies._internal.regex import (
     SPACE_CHARS,
     UNICODE_DIGIT_CATEGORIES,
@@ -328,10 +327,6 @@ def test_groupref_not_shared_between_regex():
     )
 
 
-@pytest.mark.skipif(
-    PYPY,  # Skip for now so we can test the rest
-    reason=r"Triggers bugs in poor handling of unicode in re for these implementations",
-)
 @given(st.data())
 def test_group_ref_is_not_shared_between_identical_regex(data):
     pattern = re.compile("^(.+)\\1\\Z", re.UNICODE)
@@ -596,6 +591,26 @@ def test_zero_minimum_repeats_incompatible_with_alphabet():
     )
 
 
+@pytest.mark.parametrize(
+    "pattern, alphabet, expected",
+    [
+        (r"(a)?(?(1)b|c)", "ab", "ab"),
+        (r"(a)?(?(1)b|c)", "c", "c"),
+        (r"(a)?(?(1)b)", "c", ""),
+        (r"(a)?(?(1)b|c)|d", "d", "d"),
+    ],
+)
+def test_conditional_with_alphabet(pattern, alphabet, expected):
+    strategy = st.from_regex(pattern, alphabet=alphabet, fullmatch=True)
+    find_any(strategy, lambda s: s == expected)
+    assert_all_examples(strategy, lambda s: s == expected)
+
+
+def test_conditional_with_no_compatible_branch():
+    with pytest.raises(InvalidArgument, match="specified alphabet"):
+        st.from_regex(r"(a)?(?(1)b|c)", alphabet="a", fullmatch=True).validate()
+
+
 def test_inline_flags_do_not_leak_out_of_an_incompatible_subpattern():
     # `(?i:Ā)` is incompatible with the alphabet, but the group's flags must not leak
     # onto the following `k`.
@@ -721,3 +736,37 @@ def test_negated_class_of_only_categories_with_ignorecase(pattern):
     assert_all_examples(
         base_regex_strategy(pattern, alphabet=st.characters()), pattern.fullmatch
     )
+
+
+def test_ignorecase_class_with_multi_character_swapcase():
+    # A character class matches exactly one character, but swapcase() doesn't
+    # always return one: "İ".swapcase() is "i" plus a combining dot above.
+    assert len("İ".swapcase()) == 2
+    pattern = re.compile("[İa]", re.IGNORECASE)
+    assert_all_examples(
+        st.from_regex(pattern, alphabet="aİ"), lambda s: set(s) <= set("aİ")
+    )
+    assert_all_examples(
+        base_regex_strategy(pattern, alphabet=st.characters()), pattern.fullmatch
+    )
+    find_any(base_regex_strategy(pattern, alphabet=st.characters()), "i".__eq__)
+
+
+@pytest.mark.parametrize(
+    "pattern, expected",
+    [
+        (rb"[^\x00-\xff]?a", b"a"),
+        (rb"[^\x00-\xff]*a", b"a"),
+        (rb"[^\x00-\xff]|a", b"a"),
+        (rb"a(?:[^\x00-\xff]b)?", b"a"),
+        (rb"(?s)[^\w\W]{0,3}a", b"a"),
+    ],
+)
+def test_bytes_class_matching_nothing_can_be_skipped(pattern, expected):
+    assert_all_examples(st.from_regex(pattern, fullmatch=True), expected.__eq__)
+
+
+@pytest.mark.parametrize("pattern", [rb"[^\x00-\xff]", rb"a[^\x00-\xff]+", rb"[^\w\W]"])
+def test_bytes_class_matching_nothing_is_an_error_if_required(pattern):
+    with pytest.raises(InvalidArgument, match="does not match any byte"):
+        check_can_generate_examples(st.from_regex(pattern))

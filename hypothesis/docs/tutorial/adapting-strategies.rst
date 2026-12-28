@@ -81,7 +81,7 @@ Here's an example of a test where we want to filter out two different types of i
 
     from hypothesis import assume, given, strategies as st
 
-    @given(st.integers(), st.integers())
+    @given(st.integers(-5, 5), st.integers(-5, 5))
     def test_floor_division_lossless_when_b_divides_a(a, b):
         # we want to assume that:
         # * b is nonzero, and
@@ -94,7 +94,7 @@ We could start by using |assume| for both:
 
     from hypothesis import assume, given, strategies as st
 
-    @given(st.integers(), st.integers())
+    @given(st.integers(-5, 5), st.integers(-5, 5))
     def test_floor_division_lossless_when_b_divides_a(a, b):
         assume(b != 0)
         assume(a % b == 0)
@@ -106,7 +106,7 @@ And then notice that the ``b != 0`` condition can be moved into the strategy def
 
     from hypothesis import assume, given, strategies as st
 
-    @given(st.integers(), st.integers().filter(lambda n: n != 0))
+    @given(st.integers(-5, 5), st.integers(-5, 5).filter(lambda n: n != 0))
     def test_floor_division_lossless_when_b_divides_a(a, b):
         assume(a % b == 0)
         assert (a // b) * b == a

@@ -94,15 +94,14 @@ One easy way for this to occur is if a strategy depends on external state. For e
 
     @st.composite
     def unique_ints(draw):
-        while (n := draw(st.integers())) in seen:
-            pass
+        n = draw(st.integers().filter(lambda n: n not in seen))
         seen.add(n)
         return n
 
     @given(unique_ints(), unique_ints())
     def test_ints(x, y): ...
 
-By using ``seen``, this test is relying on outside state! In the first test case where |st.integers| generates ``0``, ``unique_ints`` draws only one integer. But if in the next test case |st.integers| generates ``0``, ``unique_ints`` has to draw two integers because ``0`` is already in ``seen``. This means data generation is not deterministic.
+By using ``seen``, this test is relying on outside state! In the first test case where |st.integers| generates ``0``, ``unique_ints`` draws only one integer. But if in the next test case |st.integers| generates ``0``, ``unique_ints`` has to draw another integer because ``0`` is already in ``seen``. This means data generation is not deterministic.
 
 As a result, running ``test_ints()`` will raise |FlakyStrategyDefinition|. The solution is to refactor the strategy to not depend on external state. One way to do this is using |st.shared|:
 
@@ -111,7 +110,6 @@ As a result, running ``test_ints()`` will raise |FlakyStrategyDefinition|. The s
     @st.composite
     def unique_ints(draw):
         seen_this_test = draw(st.shared(st.builds(set), key="seen_ints"))
-        while (n := draw(st.integers())) in seen_this_test:
-            pass
+        n = draw(st.integers().filter(lambda n: n not in seen_this_test))
         seen_this_test.add(n)
         return n

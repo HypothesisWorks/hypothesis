@@ -579,3 +579,14 @@ def test_results_are_in_the_range_of_each_distribution(rnd):
     assert 0 < rnd.paretovariate(-2.0) <= 1
     assert 0 <= rnd.expovariate(1.0) < math.inf
     assert -math.inf < rnd.expovariate(-1.0) <= 0
+
+
+def test_reports_and_shrinks_errors_from_invalid_calls():
+    @settings(database=None)
+    @given(st.randoms(use_true_random=False), st.integers(0, 100))
+    def inner(rnd, n):
+        rnd.randrange(0, 50 - n)
+
+    with pytest.raises(ValueError) as err:
+        inner()
+    assert "n=50" in "\n".join(err.value.__notes__)

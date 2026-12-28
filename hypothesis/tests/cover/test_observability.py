@@ -911,6 +911,17 @@ def test_observability_config_union():
         a | 42
 
 
+def test_observability_config_accepts_list_of_callbacks():
+    from_list = ObservabilityConfig(callbacks=[print])
+    from_tuple = ObservabilityConfig(callbacks=(print,))
+    assert from_list == from_tuple
+    assert hash(from_list) == hash(from_tuple)
+
+    default = ObservabilityConfig()
+    assert (from_list | default).callbacks == (print, deliver_to_file)
+    assert (default | from_list).callbacks == (deliver_to_file, print)
+
+
 @skipif_threading
 @pytest.mark.parametrize("all_threads", [False, True])
 def test_deliver_observation_deduplicates_config_callbacks(all_threads):
@@ -1261,3 +1272,24 @@ def test_failing_explicit_example_is_reported_as_failed():
     assert failed.status_reason.startswith("AssertionError at ")
     assert "assert x != 2" in failed.metadata.traceback
     assert failed.metadata.reproduction_decorator is None
+
+
+class BadRepr:
+    def __repr__(self):
+        raise ValueError
+
+
+def test_bad_repr_does_not_fail_the_test():
+    @given(st.sampled_from([BadRepr(), BadRepr()]))
+    def f(x):
+        pass
+
+    with capture_observations() as observations:
+        f()
+
+    test_cases = [tc for tc in observations if tc.type == "test_case"]
+    assert {tc.status for tc in test_cases} == {"passed"}
+    expected = {"f(...)"}
+    if settings.get_current_profile_name() == "crosshair":
+        expected.add("f(\n    x=<symbolic>,\n)")
+    assert {tc.representation for tc in test_cases} == expected

@@ -13,6 +13,7 @@ obviously belong anywhere else. If you spot a better home for
 anything that lives here, please move it."""
 
 import array
+import atexit
 import gc
 import itertools
 import sys
@@ -479,6 +480,13 @@ _gc_cumulative_time: float = 0
 _perf_counter = time.perf_counter
 
 
+def remove_gc_callback(
+    callback: Callable[[Literal["start", "stop"], dict[str, int]], None],
+) -> None:
+    if callback in gc.callbacks:
+        gc.callbacks.remove(callback)
+
+
 def gc_cumulative_time() -> float:
     global _gc_initialized
 
@@ -487,7 +495,20 @@ def gc_cumulative_time() -> float:
     # runs, by the thread which initiated the gc.
 
     if not _gc_initialized:
-        if hasattr(gc, "callbacks"):
+        if hasattr(gc, "hooks"):  # pragma: no cover
+            # PyPy, which might also have gc.callbacks but never calls them
+            def hook(stats: Any) -> None:
+                global _gc_cumulative_time
+                try:
+                    _gc_cumulative_time += stats.duration
+                except RecursionError:
+                    pass
+
+            if gc.hooks.on_gc_minor is None:
+                gc.hooks.on_gc_minor = hook
+            if gc.hooks.on_gc_collect_step is None:
+                gc.hooks.on_gc_collect_step = hook
+        elif hasattr(gc, "callbacks"):  # pragma: no branch
             # CPython
             def gc_callback(
                 phase: Literal["start", "stop"], info: dict[str, int]
@@ -511,19 +532,10 @@ def gc_cumulative_time() -> float:
                     return
 
             gc.callbacks.insert(0, gc_callback)
-        elif hasattr(gc, "hooks"):  # pragma: no cover  # pypy only
-            # PyPy
-            def hook(stats: Any) -> None:
-                global _gc_cumulative_time
-                try:
-                    _gc_cumulative_time += stats.duration
-                except RecursionError:
-                    pass
-
-            if gc.hooks.on_gc_minor is None:
-                gc.hooks.on_gc_minor = hook
-            if gc.hooks.on_gc_collect_step is None:
-                gc.hooks.on_gc_collect_step = hook
+            # Remove our callback at interpreter exit so gc.callbacks does not
+            # keep junkdrawer's globals (including pytest's AssertionRewritingHook
+            # __loader__ and its reference to Config/Session) alive past shutdown.
+            atexit.register(remove_gc_callback, gc_callback)
 
         _gc_initialized = True
 

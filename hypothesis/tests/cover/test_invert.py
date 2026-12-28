@@ -11,6 +11,7 @@
 import contextlib
 import dataclasses
 import datetime as dt
+import enum
 import functools
 import math
 import zoneinfo
@@ -38,7 +39,9 @@ from hypothesis.internal.floats import sign_aware_lte
 from hypothesis.internal.invertstring import string_template
 from hypothesis.lowlevel import weighted_booleans
 from hypothesis.strategies._internal.lazy import LazyStrategy, unwrap_strategies
-from hypothesis.strategies._internal.strategies import one_of
+from hypothesis.strategies._internal.strategies import SearchStrategy, one_of
+
+from tests.common.debug import minimal
 
 pytestmark = pytest.mark.skipif(
     settings().backend == "crosshair", reason="cannot _invert symbolic values"
@@ -209,6 +212,20 @@ _NY = zoneinfo.ZoneInfo("America/New_York")
 _UTC = zoneinfo.ZoneInfo("UTC")
 
 
+class _Mode(enum.StrEnum):
+    READ = "r"
+    APPEND = "a"
+
+
+class _Status(enum.IntEnum):
+    OK = 200
+    TEAPOT = 418
+
+
+class _Bytes(bytes):
+    pass
+
+
 class _RaisesOnEq:
     def __eq__(self, other):
         raise RuntimeError("broken __eq__")
@@ -265,6 +282,20 @@ def test_aware_datetimes_roundtrip_both_folds():
         value = dt.datetime(2020, 11, 1, 1, 30, tzinfo=_NY, fold=fold)
         assert strategy._invert(value) == (False, 2020, 11, 1, 1, 30, 0, 0, fold)
         assert_roundtrip(strategy, value)
+
+
+def test_aware_datetimes_roundtrip_across_a_bound_inside_a_fold():
+    # The window of wall times is widened to cover the whole of a fold which
+    # a bound is inside, where both folds have moments inside the bounds.
+    strategy = st.datetimes(
+        dt.datetime(2020, 10, 30, 12, tzinfo=_NY),
+        dt.datetime(2020, 11, 1, 1, 15, fold=1, tzinfo=_NY),
+        timezones=st.just(_NY),
+    )
+    assert_roundtrip(strategy, dt.datetime(2020, 11, 1, 1, 30, tzinfo=_NY))
+    assert_roundtrip(strategy, dt.datetime(2020, 11, 1, 1, 15, fold=1, tzinfo=_NY))
+    out_of_bounds = dt.datetime(2020, 11, 1, 1, 30, fold=1, tzinfo=_NY)
+    assert isinstance(strategy._invert(out_of_bounds), Impossible)
 
 
 def test_aware_datetimes_utc_frame_encodes_utc_wall_time():
@@ -380,6 +411,123 @@ def test_builds_dataclass(data):
     check_roundtrip_many(st.builds(_Pair, *args, **kwargs), data)
 
 
+@dataclasses.dataclass
+class _KwOnlyMiddle:
+    a: int
+    b: int = dataclasses.field(kw_only=True, default=0)
+    c: int = 0
+
+
+@dataclasses.dataclass
+class _Defaults:
+    a: int
+    fixed: int = dataclasses.field(init=False, default=7)
+    b: int = 0
+    tags: list = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass
+class _Derived:
+    a: int
+    double: int = dataclasses.field(init=False)
+    b: int = 0
+
+    def __post_init__(self):
+        self.double = self.a * 2
+
+
+@dataclasses.dataclass
+class _WithInitVar:
+    a: int
+    scale: dataclasses.InitVar[int]
+    b: int
+
+    def __post_init__(self, scale):
+        self.a *= scale
+
+
+@dataclasses.dataclass(init=False, slots=False, frozen=False)
+class _CustomInit:
+    a: int
+    b: int
+
+    def __init__(self, b, a):
+        self.a = a
+        self.b = b
+
+
+class _InheritsInit(_KwOnlyMiddle):
+    pass
+
+
+class _OverridesInit(_KwOnlyMiddle):
+    def __init__(self, c, a):
+        super().__init__(a, c)
+
+
+def _refixed(value):
+    value.fixed = 8
+    return value
+
+
+def _untagged(value):
+    del value.tags
+    return value
+
+
+_ints = st.integers()
+
+
+@pytest.mark.parametrize(
+    "strategy, value, expected",
+    [
+        (st.builds(_KwOnlyMiddle, _ints, _ints), _KwOnlyMiddle(1, 2), (1, 2)),
+        (st.builds(_KwOnlyMiddle, _ints, b=_ints), _KwOnlyMiddle(1, b=2), (1, 2)),
+        (
+            st.builds(_KwOnlyMiddle, _ints, c=_ints, b=_ints),
+            _KwOnlyMiddle(1, 2, b=3),
+            (1, 2, 3),
+        ),
+        (st.builds(_InheritsInit, _ints, _ints), _InheritsInit(1, 2), (1, 2)),
+        (st.builds(_Defaults, _ints, _ints), _Defaults(1, 2), (1, 2)),
+        (st.builds(_Defaults, _ints), _Defaults(1), (1,)),
+        (
+            st.builds(_Defaults, _ints, tags=st.lists(_ints)),
+            _Defaults(1),
+            (1, False),
+        ),
+    ],
+)
+def test_builds_dataclass_follows_the_init_signature(strategy, value, expected):
+    assert strategy._invert(value) == expected
+    assert_roundtrip(strategy, value)
+
+
+@pytest.mark.parametrize(
+    "strategy, value",
+    [
+        # fields which no argument covers, and which don't have their default
+        (st.builds(_KwOnlyMiddle, _ints), _KwOnlyMiddle(1, 2)),
+        (st.builds(_KwOnlyMiddle, _ints), _KwOnlyMiddle(1, b=2)),
+        (st.builds(_Defaults, _ints), _Defaults(1, tags=[1])),
+        (st.builds(_Defaults, _ints), _refixed(_Defaults(1))),
+        (st.builds(_Defaults, _ints), _untagged(_Defaults(1))),
+        # ... or have no default to check, being set some other way
+        (st.builds(_Derived, _ints, _ints), _Derived(1, 2)),
+        # arguments which are not fields, or do not fit the signature
+        (st.builds(_WithInitVar, _ints, _ints, _ints), _WithInitVar(1, 2, 3)),
+        (st.builds(_KwOnlyMiddle, _ints, _ints, _ints), _KwOnlyMiddle(1, 2)),
+        (st.builds(_KwOnlyMiddle, _ints, a=_ints), _KwOnlyMiddle(1)),
+        (st.builds(_KwOnlyMiddle, _ints, d=_ints), _KwOnlyMiddle(1)),
+        # an __init__ which dataclasses did not write
+        (st.builds(_CustomInit, _ints, _ints), _CustomInit(1, 2)),
+        (st.builds(_OverridesInit, _ints, _ints), _OverridesInit(1, 2)),
+    ],
+)
+def test_builds_dataclass_declines_when_unsure_of_the_fields(strategy, value):
+    assert _is_single_hole(unwrap_strategies(strategy)._invert(value))
+
+
 @given(st.data())
 def test_unique_lists(data):
     check_roundtrip_many(st.lists(st.integers(), unique=True), data)
@@ -389,6 +537,15 @@ def test_unique_lists(data):
 def test_unique_sampled_lists(data):
     elements = data.draw(st.lists(st.integers(), min_size=1, unique=True))
     check_roundtrip_many(st.lists(st.sampled_from(elements), unique=True), data)
+
+
+@given(st.data())
+def test_unique_sampled_lists_of_ranges(data):
+    steps = st.sampled_from([-3, -2, -1, 1, 2, 3])
+    bounds = st.integers(-10, 10)
+    elements = data.draw(st.builds(range, bounds, bounds, steps).filter(len))
+    check_roundtrip_many(st.lists(st.sampled_from(elements), unique=True), data)
+    check_roundtrip_many(st.sampled_from(elements), data)
 
 
 @given(st.data())
@@ -512,32 +669,32 @@ def test_roundtrip_explicit(strategy, value):
             dt.date(2025, 1, 1),
         ),
         (st.times(), "not a time"),
-        (st.times(), dt.time(12, 0, tzinfo=dt.timezone.utc)),
+        (st.times(), dt.time(12, 0, tzinfo=dt.UTC)),
         (st.times(min_value=dt.time(12, 0)), dt.time(6, 0)),
         (st.datetimes(), "not a datetime"),
-        (st.datetimes(), dt.datetime(2020, 6, 1, tzinfo=dt.timezone.utc)),
+        (st.datetimes(), dt.datetime(2020, 6, 1, tzinfo=dt.UTC)),
         (st.datetimes(max_value=dt.datetime(2020, 1, 1)), dt.datetime(2025, 1, 1)),
         # a naive value into an aware-bounded strategy
         (
             st.datetimes(
-                min_value=dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc),
-                timezones=st.just(dt.timezone.utc),
+                min_value=dt.datetime(2020, 1, 1, tzinfo=dt.UTC),
+                timezones=st.just(dt.UTC),
             ),
             dt.datetime(2020, 6, 1),
         ),
         # an instant outside the aware bounds
         (
             st.datetimes(
-                max_value=dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc),
-                timezones=st.just(dt.timezone.utc),
+                max_value=dt.datetime(2020, 1, 1, tzinfo=dt.UTC),
+                timezones=st.just(dt.UTC),
             ),
-            dt.datetime(2025, 1, 1, tzinfo=dt.timezone.utc),
+            dt.datetime(2025, 1, 1, tzinfo=dt.UTC),
         ),
         # a timezone the timezones strategy cannot produce
         (
             st.datetimes(
-                min_value=dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc),
-                timezones=st.just(dt.timezone.utc),
+                min_value=dt.datetime(2020, 1, 1, tzinfo=dt.UTC),
+                timezones=st.just(dt.UTC),
             ),
             dt.datetime(2020, 6, 1, tzinfo=dt.timezone(dt.timedelta(hours=1))),
         ),
@@ -561,15 +718,34 @@ def test_roundtrip_explicit(strategy, value):
             ),
             dt.datetime(2024, 3, 10, 2, 30, tzinfo=_NY),
         ),
-        # inside the instant bounds, but outside the wall-clock drawing window
+        # an imaginary value at a moment inside the instant bounds, but with
+        # a wall time outside the wall-clock drawing window
         (
             st.datetimes(
-                dt.datetime(2020, 10, 30, 12, tzinfo=_NY),
-                dt.datetime(2020, 11, 1, 1, 15, fold=1, tzinfo=_NY),
+                dt.datetime(2024, 3, 10, 3, 10, tzinfo=_NY),
+                dt.datetime(2024, 3, 12, tzinfo=_NY),
                 timezones=st.just(_NY),
             ),
-            dt.datetime(2020, 11, 1, 1, 30, tzinfo=_NY),
+            dt.datetime(2024, 3, 10, 2, 30, tzinfo=_NY),
         ),
+        # a redundant fold=1 on an unambiguous time, which is only generated
+        # when drawing wall times - and with a bound inside a fold less than
+        # a day from the other, we draw in UTC and convert instead.
+        (
+            st.datetimes(
+                dt.datetime(2020, 11, 1, 0, 30, tzinfo=_NY),
+                dt.datetime(2020, 11, 1, 1, 30, tzinfo=_NY),
+                timezones=st.just(_NY),
+            ),
+            dt.datetime(2020, 11, 1, 0, 45, fold=1, tzinfo=_NY),
+        ),
+        # subclasses of the choice types are not produced by these strategies,
+        # and are not themselves valid choices
+        (st.integers(), _Status.OK),
+        (st.text(), _Mode.APPEND),
+        (st.text(st.sampled_from("ar")), _Mode.APPEND),
+        (st.characters(), _Mode.APPEND),
+        (st.binary(), _Bytes(b"a")),
         (st.timedeltas(), "not a timedelta"),
         (st.timedeltas(max_value=dt.timedelta(days=1)), dt.timedelta(days=10)),
         (st.just(42), 41),
@@ -659,12 +835,12 @@ def test_aware_datetimes_with_unrepresentable_bound_cannot_invert():
     # every wall time representable in UTC-00:30 is after this strategy's
     # maximum instant, so no drawing window exists in that timezone
     strategy = st.datetimes(
-        dt.datetime(1, 1, 1, 0, 0, tzinfo=dt.timezone.utc),
-        dt.datetime(1, 1, 1, 0, 20, tzinfo=dt.timezone.utc),
-        timezones=st.just(dt.timezone.utc),
+        dt.datetime(1, 1, 1, 0, 0, tzinfo=dt.UTC),
+        dt.datetime(1, 1, 1, 0, 20, tzinfo=dt.UTC),
+        timezones=st.just(dt.UTC),
     ).wrapped_strategy
     tz = dt.timezone(-dt.timedelta(minutes=30))
-    value = dt.datetime(1, 1, 1, 0, 10, tzinfo=dt.timezone.utc)
+    value = dt.datetime(1, 1, 1, 0, 10, tzinfo=dt.UTC)
     assert isinstance(
         strategy._invert_aware_fields(value, tz, imaginary=False), Impossible
     )
@@ -819,6 +995,117 @@ def test_type_confusions_are_distinguished_at_top_level():
     assert st.sampled_from([2, math.nan])._invert(math.nan) == (1,)
 
 
+@dataclasses.dataclass
+class _Response:
+    status: int
+
+
+@pytest.mark.parametrize(
+    "strategy, value",
+    [
+        (st.text() | st.sampled_from(_Mode), _Mode.APPEND),
+        (st.characters() | st.sampled_from(_Mode), _Mode.APPEND),
+        (st.binary() | st.just(_Bytes(b"a")), _Bytes(b"a")),
+        (st.integers() | st.sampled_from(_Status), _Status.TEAPOT),
+        (
+            st.builds(_Response, st.integers(100, 599))
+            | st.builds(_Response, st.sampled_from(_Status)),
+            _Response(_Status.TEAPOT),
+        ),
+    ],
+    ids=repr,
+)
+def test_shrinks_subclasses_of_choice_types(strategy, value):
+    assert equal_values(minimal(strategy, lambda x: equal_values(x, value)), value)
+
+
+class _InvertsToNonChoices(SearchStrategy):
+    def do_draw(self, data):
+        return data.draw_integer(0, 10)
+
+    def _invert(self, value):
+        return (value,)
+
+
+def test_non_choices_from_invert_are_not_spliced_into_the_prefix():
+    data = ConjectureData.for_choices((ValueHole(_Status.OK),))
+    with BuildContext(data, wrapped_test=lambda: None):
+        assert data.draw(_InvertsToNonChoices()) == 0
+    assert data.misaligned_at is not None
+
+
+# len() must fit in a 32-bit ssize_t
+_HUGE = range(10, 10**9, 3)
+
+
+def test_sampled_from_inverts_huge_ranges_without_scanning():
+    strategy = st.sampled_from(_HUGE)
+    assert strategy._invert(_HUGE[-1]) == (len(_HUGE) - 1,)
+    assert_roundtrip(strategy, _HUGE[10**8])
+    for value in (11, 9, 10**9, True, 10.0, "10"):
+        assert isinstance(strategy._invert(value), Impossible)
+
+
+def test_sampled_from_range_distinguishes_types():
+    strategy = st.sampled_from(range(5))
+    assert strategy._invert(1) == (1,)
+    assert isinstance(strategy._invert(True), Impossible)
+    assert isinstance(strategy._invert(1.0), Impossible)
+
+
+def test_sampled_from_bounds_its_scan_of_transformed_elements():
+    calls = []
+    strategy = unwrap_strategies(st.sampled_from(_HUGE)).map(
+        lambda x: calls.append(x) or -x
+    )
+    assert strategy._invert(-13) == (1,)
+    calls.clear()
+    assert _is_single_hole(strategy._invert(1))
+    assert len(calls) == strategy._MAX_FILTER_CALLS
+
+
+def test_sampled_from_bounds_its_scan_of_long_sequences():
+    strategy = unwrap_strategies(st.sampled_from(["a"] * 20_000 + ["b"]))
+    assert strategy._invert("a") == (0,)
+    assert _is_single_hole(strategy._invert("b"))
+
+
+def test_unique_sampled_lists_invert_huge_ranges_without_scanning():
+    strategy = st.lists(st.sampled_from(_HUGE), unique=True)
+    value = [_HUGE[5], _HUGE[-1], _HUGE[2], _HUGE[10**8], _HUGE[3]]
+    assert_roundtrip(strategy, value)
+    assert_roundtrip(st.lists(st.sampled_from(range(10)), unique=True), [9, 0, 5, 4])
+    for bad in ([11], [10, True], [10.0]):
+        assert isinstance(strategy._invert(bad), Impossible)
+    # the same element under a key which does not notice the repeat
+    by_impure_key = st.lists(
+        st.sampled_from(_HUGE), unique_by=lambda x, c=[0]: c.append(0) or len(c)
+    )
+    assert isinstance(by_impure_key._invert([10, 10]), Impossible)
+
+
+def test_unique_sampled_lists_bound_their_scan_of_transformed_elements():
+    calls = []
+    elements = unwrap_strategies(st.sampled_from(_HUGE)).map(
+        lambda x: calls.append(x) or -x
+    )
+    strategy = st.lists(elements, unique=True)
+    assert_roundtrip(strategy, [-16, -10])
+    calls.clear()
+    assert _is_single_hole(strategy._invert([1]))
+    assert len(calls) == elements._MAX_FILTER_CALLS
+
+
+def test_shrinks_through_a_huge_sampled_range():
+    assert (
+        minimal(
+            st.none() | st.sampled_from(range(10**9)),
+            lambda x: x is not None and x >= 10**8,
+        )
+        == 10**8
+    )
+
+
 def test_nested_values_compare_elementwise_in_lists_and_tuples():
     # distinct nan objects, so container == cannot succeed via identity
     assert st.just([float("nan")])._invert([float("nan")]) == ()
@@ -857,6 +1144,41 @@ def test_self_referential_strategies_do_not_recurse_forever():
     y = st.deferred(lambda: y.filter(lambda v: True) | st.integers())
     assert y._invert(5)[-1] == 5
     assert_roundtrip(y, 5)
+
+
+def test_self_referential_strategies_invert_nested_values():
+    # The guard is against re-inverting the same value, not against inverting
+    # a part of it.
+    x = st.deferred(lambda: st.integers() | st.lists(x))
+    assert x._invert(1) == (0, 1)
+    assert x._invert([1]) == (1, True, 0, 1, False)
+    assert_roundtrip(x, [[], [2, [3, []]], 4])
+    assert isinstance(x._invert([1, "a"]), Impossible)
+
+
+def test_self_referential_strategies_bound_the_work_of_ambiguous_branches():
+    # Both lists() branches recurse into every element, doubling the work at
+    # each level of nesting - so without a bound, this would never finish.
+    x = st.deferred(lambda: st.integers() | st.lists(x) | st.lists(x, min_size=1))
+    value = [1]
+    for _ in range(50):
+        value = [value]
+    assert x._invert(value) == (1, True) * 50 + (1, True, 0, 1) + (False,) * 51
+    assert_roundtrip(x, [[[1]]])
+
+
+class _InvertsACopy(SearchStrategy):
+    def __init__(self, strategy):
+        super().__init__()
+        self.strategy = strategy
+
+    def _invert(self, value):
+        return self.strategy._invert(list(value))
+
+
+def test_self_referential_strategies_do_not_recurse_forever_on_copies():
+    x = st.deferred(lambda: st.integers() | _InvertsACopy(x))
+    assert any(isinstance(c, ValueHole) for c in x._invert([1]))
 
 
 def test_lazy_strategy_delegates_invert():
@@ -1083,6 +1405,35 @@ def test_hole_budget_aborts_through_impure_filters():
     finally:
         _hole_budget.remaining = None
     assert not isinstance(excinfo.value, ImpureInversion)
+
+
+def test_drawing_from_a_strategy_while_inverting_is_impure():
+    data = ConjectureData.for_choices((1,))
+    with BuildContext(data, wrapped_test=lambda: None):
+        with _inverting(data), pytest.raises(ImpureInversion):
+            data.draw(st.integers())
+        assert data.draw(st.integers()) == 1
+
+
+@pytest.mark.parametrize(
+    "impure_draw",
+    [lambda d: d.draw_integer(0, 3), lambda d: d.draw(st.integers(0, 3))],
+    ids=["draw_integer", "draw"],
+)
+def test_impure_claims_replay_to_the_drawn_value(impure_draw):
+    # A predicate which draws - whether a choice or from a strategy - must not
+    # claim the hole in the middle of our own attempt to.
+    data = ConjectureData(prefix=(ValueHole("ab"), 0, 0), random=Random(0))
+    strategy = st.integers(0, 5) | st.text(min_size=1).filter(
+        lambda s: impure_draw(data) < 3
+    )
+    with BuildContext(data, wrapped_test=lambda: None):
+        value = data.draw(strategy)
+    assert not data._inverting
+    assert data.misaligned_at is not None
+    replay = ConjectureData.for_choices(data.choices)
+    with BuildContext(replay, wrapped_test=lambda: None):
+        assert replay.draw(strategy) == value
 
 
 _IMPURE = {

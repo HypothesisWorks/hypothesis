@@ -20,7 +20,6 @@ from types import CodeType, FunctionType, MethodType
 from typing import TYPE_CHECKING, TypeVar
 
 from hypothesis.errors import InvalidArgument
-from hypothesis.internal.compat import int_from_bytes
 from hypothesis.internal.floats import next_up
 from hypothesis.internal.lambda_sources import _function_key
 
@@ -34,7 +33,7 @@ LABEL_MASK = 2**64 - 1
 
 def calc_label_from_name(name: str) -> int:
     hashed = hashlib.sha384(name.encode()).digest()
-    return int_from_bytes(hashed[:8])
+    return int.from_bytes(hashed[:8], "big")
 
 
 def calc_label_from_callable(f: Callable) -> int:

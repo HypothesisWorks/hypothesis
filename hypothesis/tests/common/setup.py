@@ -26,21 +26,6 @@ from hypothesis.internal.coverage import IN_COVERAGE_TESTS
 def run():
     filterwarnings("error")
     filterwarnings("ignore", category=ImportWarning)
-    filterwarnings("ignore", category=FutureWarning, module="pandas._version")
-
-    # See https://github.com/numpy/numpy/pull/432; still a thing as of 2022.
-    filterwarnings("ignore", message="numpy.dtype size changed")
-    filterwarnings("ignore", message="numpy.ufunc size changed")
-
-    # See https://github.com/HypothesisWorks/hypothesis/issues/1674
-    filterwarnings(
-        "ignore",
-        message=(
-            "The virtualenv distutils package at .+ appears to be in the "
-            "same location as the system distutils?"
-        ),
-        category=UserWarning,
-    )
 
     # We do a smoke test here before we mess around with settings.
     for setting_name in settings_module.all_settings:

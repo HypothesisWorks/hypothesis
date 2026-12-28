@@ -82,6 +82,7 @@ if TYPE_CHECKING:
     # closure type returned by `RuleBasedStateMachine._to_test_case`
     class _StateMachineTestCase(unittest.TestCase):
         settings: ClassVar[Settings]
+        _default_settings: ClassVar[Settings]
 
         def runTest(self) -> None: ...
 
@@ -125,6 +126,19 @@ class TestCaseProperty:  # pragma: no cover
 
     def __delete__(self, obj: Never) -> Never:
         raise AttributeError("Cannot delete TestCase")
+
+
+class InheritedDefaultSettings:
+    """Resolves to the default settings of the TestCase it is accessed on, so that
+    each state machine uses the settings profile which was active when its own
+    TestCase was created, but any settings assigned to a parent are inherited."""
+
+    def __get__(
+        self,
+        obj: "_StateMachineTestCase | None",
+        typ: type["_StateMachineTestCase"],
+    ) -> Settings:
+        return typ._default_settings
 
 
 def get_state_machine_test(
@@ -562,18 +576,32 @@ class RuleBasedStateMachine(metaclass=StateMachineMeta):
         except KeyError:
             pass
 
-        class StateMachineTestCase(unittest.TestCase):
-            settings = Settings(deadline=None, suppress_health_check=list(HealthCheck))
+        def runTest(self):
+            run_state_machine_as_test(cls, settings=self.settings)
 
-            def runTest(self):
-                run_state_machine_as_test(cls, settings=self.settings)
+        runTest.is_hypothesis_test = True  # type: ignore[attr-defined]
+        runTest._hypothesis_state_machine_class = cls  # type: ignore[attr-defined]
 
-            runTest.is_hypothesis_test = True  # type: ignore[attr-defined]
-            runTest._hypothesis_state_machine_class = cls  # type: ignore[attr-defined]
-
-        StateMachineTestCase.__name__ = cls.__name__ + ".TestCase"
-        StateMachineTestCase.__qualname__ = cls.__qualname__ + ".TestCase"
-        cls._test_case = cast("type[_StateMachineTestCase]", StateMachineTestCase)
+        # Mirror the inheritance of the state machines, so that subclasses
+        # inherit any settings assigned to or decorated onto their parents.
+        bases = tuple(
+            base._to_test_case()
+            for base in cls.__bases__
+            if issubclass(base, RuleBasedStateMachine)
+        )
+        namespace: dict[str, Any] = {
+            "runTest": runTest,
+            "_default_settings": Settings(
+                deadline=None, suppress_health_check=list(HealthCheck)
+            ),
+        }
+        if not bases:
+            namespace["settings"] = InheritedDefaultSettings()
+        test_case = type(
+            cls.__name__ + ".TestCase", bases or (unittest.TestCase,), namespace
+        )
+        test_case.__qualname__ = cls.__qualname__ + ".TestCase"
+        cls._test_case = cast("type[_StateMachineTestCase]", test_case)
         return cls._test_case
 
 

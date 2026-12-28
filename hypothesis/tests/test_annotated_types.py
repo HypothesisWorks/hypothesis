@@ -13,7 +13,8 @@ import re
 import subprocess
 import sys
 import zoneinfo
-from typing import Annotated, NotRequired, TypedDict, TypeVar
+from decimal import Decimal
+from typing import Annotated, NewType, NotRequired, TypedDict, TypeVar
 
 import pytest
 
@@ -29,6 +30,7 @@ from tests.common.debug import (
     assert_simple_property,
     check_can_generate_examples,
 )
+from tests.common.utils import temp_registered
 
 try:
     import annotated_types as at
@@ -94,7 +96,7 @@ def test_annotated_type_int(annotated_type, expected_strategy_repr):
             "Europe/London",
             lambda value: value.tzinfo == zoneinfo.ZoneInfo("Europe/London"),
         ),
-        (dt.timezone.utc, lambda value: value.tzinfo is dt.timezone.utc),
+        (dt.UTC, lambda value: value.tzinfo is dt.UTC),
     ],
 )
 def test_timezone_constraint(type_, tz, predicate):
@@ -109,7 +111,7 @@ def test_invalid_timezone_value():
 
 
 def test_timezone_constraint_combines_with_others():
-    epoch = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+    epoch = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
     strategy = st.from_type(Annotated[dt.datetime, at.Timezone(...), at.Ge(epoch)])
     assert_all_examples(
         strategy, lambda value: value.tzinfo is not None and value >= epoch
@@ -231,3 +233,30 @@ assert typing.get_args(d.NaiveDatetime)[1] == annotated_types.Timezone(None)
 assert typing.get_args(d.AwareDatetime)[1] == annotated_types.Timezone(...)
 """
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+@pytest.mark.parametrize(
+    "type_,predicate",
+    [
+        (Annotated[Decimal, at.Gt(0)], lambda x: x > 0),
+        (Annotated[Decimal, at.Interval(ge=0, lt=1)], lambda x: 0 <= x < 1),
+        (Annotated[NewType("Price", Decimal), at.Gt(0)], lambda x: x > 0),
+    ],
+)
+def test_decimal_bounds(type_, predicate):
+    assert_all_examples(st.from_type(type_), predicate)
+
+
+def test_decimal_bounds_use_registered_strategy():
+    with temp_registered(
+        Decimal, st.sampled_from([Decimal("nan"), *map(Decimal, "123")])
+    ):
+        s = st.from_type(Annotated[Decimal, at.Gt(1)])
+        assert_all_examples(s, lambda x: x in (2, 3))
+
+
+def test_bounds_use_strategy_registered_for_newtype():
+    Price = NewType("Price", Decimal)
+    with temp_registered(Price, st.sampled_from([Decimal(1), Decimal(2)])):
+        s = st.from_type(Annotated[Price, at.Gt(1)])
+        assert_all_examples(s, lambda x: x == 2)

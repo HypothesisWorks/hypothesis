@@ -41,8 +41,8 @@ def test_builds_uses_signature_attribute(val):
 
 class ModelForFromType(Model):
     def __init__(self, **kwargs):
-        assert set(kwargs) == {"a", "b", "x", "y"}
-        self.b = kwargs["b"]
+        assert set(kwargs) - {"b"} == {"a", "x", "y"}
+        self.b = kwargs.get("b")
         assert self.b is None or isinstance(self.b, list)
 
 

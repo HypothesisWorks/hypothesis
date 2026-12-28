@@ -49,7 +49,7 @@ ensure-uv
 # - 3.14.4 stays as 3.14.4
 # - 3.13t / 3.13t-dev -> 3.13+freethreaded
 # - 3.13.5t -> 3.13.5+freethreaded
-# - pypy3.10-7.3.19 -> pypy@3.10 (uv tracks pypy by python version)
+# - pypy3.11-3.11.17 -> pypy@3.11 (uv tracks pypy by python version)
 translate_version() {
     local v="$1"
     if [[ "$v" =~ ^pypy([0-9]+)\.([0-9]+) ]]; then

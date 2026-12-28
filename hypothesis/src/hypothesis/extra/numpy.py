@@ -11,8 +11,8 @@
 import importlib
 import math
 from collections.abc import Mapping, Sequence
+from datetime import date, timedelta
 from typing import (
-    TYPE_CHECKING,
     Any,
     Literal,
     TypeVar,
@@ -24,6 +24,7 @@ from typing import (
 )
 
 import numpy as np
+from numpy.typing import ArrayLike, DTypeLike, NDArray
 
 from hypothesis import strategies as st
 from hypothesis.errors import HypothesisException, InvalidArgument
@@ -45,6 +46,7 @@ from hypothesis.extra._array_helpers import (
     order_check,
     valid_tuple_axes as _valid_tuple_axes,
 )
+from hypothesis.internal.conjecture.utils import identity
 from hypothesis.internal.coverage import check_function
 from hypothesis.internal.reflection import proxies
 from hypothesis.internal.validation import check_type
@@ -71,12 +73,6 @@ def _try_import(mod_name: str, attr_name: str) -> Any:
         return None
 
 
-if TYPE_CHECKING:
-    from numpy.typing import DTypeLike, NDArray
-else:
-    NDArray = _try_import("numpy.typing", "NDArray")
-
-ArrayLike = _try_import("numpy.typing", "ArrayLike")
 _NestedSequence = _try_import("numpy._typing._nested_sequence", "_NestedSequence")
 _SupportsArray = _try_import("numpy._typing._array_like", "_SupportsArray")
 
@@ -105,9 +101,6 @@ __all__ = [
 ]
 
 TIME_RESOLUTIONS = ("Y", "M", "D", "h", "m", "s", "ms", "us", "ns", "ps", "fs", "as")
-
-# See https://github.com/HypothesisWorks/hypothesis/pull/3394 and linked discussion.
-NP_FIXED_UNICODE = tuple(int(x) for x in np.__version__.split(".")[:2]) >= (1, 19)
 
 
 def _reject_dtype_class(dtype: object) -> None:
@@ -223,7 +216,7 @@ def from_dtype(
     elif dtype.kind == "U":
         # Encoded in UTF-32 (four bytes/codepoint) and null-terminated
         max_size = (dtype.itemsize or 0) // 4 or None
-        if NP_FIXED_UNICODE and "alphabet" not in kwargs:
+        if "alphabet" not in kwargs:
             kwargs["alphabet"] = st.characters()
         result = st.text(**compat_kw("alphabet", "min_size", max_size=max_size)).filter(
             lambda b: b[-1:] != "\0"
@@ -257,7 +250,9 @@ def from_dtype(
 
 
 class ArrayStrategy(st.SearchStrategy):
-    def __init__(self, element_strategy, shape, dtype, fill, unique):
+    def __init__(
+        self, element_strategy, shape, dtype, fill, unique, *, cast_elements=False
+    ):
         super().__init__()
         self.shape = tuple(shape)
         self.fill = fill
@@ -265,6 +260,8 @@ class ArrayStrategy(st.SearchStrategy):
         self.dtype = dtype
         self.element_strategy = element_strategy
         self.unique = unique
+        # True if `arrays()` removed a cast to our dtype from the element strategy.
+        self._cast_elements = cast_elements
         self._check_elements = dtype.kind not in ("O", "V")
 
     def __repr__(self):
@@ -304,19 +301,40 @@ class ArrayStrategy(st.SearchStrategy):
                 f"{result.dtype!r}"
             ) from err
 
+        if elem_changed and self.dtype.kind in "mM":
+            # Dates, datetimes, and timedeltas may never equal a value with another
+            # unit, and other comparisons can overflow, so convert to the same type.
+            if isinstance(val, timedelta):
+                stored = stored.astype("timedelta64[us]").item()
+                elem_changed = val != stored
+            elif isinstance(val, date):
+                stored = stored.astype(np.datetime64(val).dtype)
+                elem_changed = np.datetime64(val) != stored
+
+        strategy = self.fill if fill else self.element_strategy
+        if elem_changed and self._cast_elements and strategy is self.element_strategy:
+            # The user explicitly cast their elements to our dtype, so we only
+            # check that the value they would have provided is unchanged.
+            cast = self.dtype.type(val)
+            elem_changed = cast != stored and cast == cast
+
         if elem_changed:
-            strategy = self.fill if fill else self.element_strategy
             if self.dtype.kind == "f":  # pragma: no cover
                 # This logic doesn't trigger in our coverage tests under Numpy 1.24+,
                 # with built-in checks for overflow, but we keep it for good error
                 # messages and compatibility with older versions of Numpy.
                 try:
-                    is_subnormal = 0 < abs(val) < np.finfo(self.dtype).tiny
+                    finfo = np.finfo(self.dtype)
+                    # A representable subnormal can only become zero if flushed.
+                    smallest_subnormal = float(finfo.tiny) * float(finfo.eps)
+                    is_flushed = (
+                        smallest_subnormal <= abs(val) < finfo.tiny and result[idx] == 0
+                    )
                 except Exception:
                     # val may be a non-float that does not support the
                     # operations __lt__ and __abs__
-                    is_subnormal = False
-                if is_subnormal:
+                    is_flushed = False
+                if is_flushed:
                     raise InvalidArgument(
                         f"Generated subnormal float {val} from strategy "
                         f"{strategy} resulted in {result[idx]!r}, probably "
@@ -324,12 +342,16 @@ class ArrayStrategy(st.SearchStrategy):
                         "compiler options. Consider passing "
                         "allow_subnormal=False."
                     )
+            hint = ""
+            if self.dtype.kind in "fc":
+                hint = ", for example passing the `width` argument to `floats()`"
+            elif self.dtype.kind in "mM":
+                hint = ", or one with bounds which the dtype can represent"
             raise InvalidArgument(
                 f"Generated array element {val!r} from {strategy!r} cannot be "
                 f"represented as dtype {self.dtype!r} - instead it becomes "
                 f"{result[idx]!r} (type {type(result[idx])!r}).  Consider using "
-                "a more precise strategy, for example passing the `width` argument "
-                "to `floats()`."
+                f"a more precise strategy{hint}."
             )
 
     def do_draw(self, data):
@@ -356,11 +378,13 @@ class ArrayStrategy(st.SearchStrategy):
             # generate a fully dense array with a freshly drawn value for each
             # entry.
             if self.unique:
+                # If we removed a cast, it might be lossy, so check uniqueness
+                # of the values that our elements would have had after it.
                 elems = st.lists(
                     self.element_strategy,
                     min_size=self.array_size,
                     max_size=self.array_size,
-                    unique=True,
+                    unique_by=self.dtype.type if self._cast_elements else identity,
                 )
                 for i, v in enumerate(data.draw(elems)):
                     self.set_element(v, result, i)
@@ -612,10 +636,13 @@ def arrays(
     # If there's a redundant cast to the requested dtype, remove it.  This unlocks
     # optimizations such as fast unique sampled_from, and saves some time directly too.
     unwrapped = unwrap_strategies(elements)
-    if isinstance(unwrapped, MappedStrategy) and unwrapped.pack == dtype.type:
+    cast_elements = (
+        isinstance(unwrapped, MappedStrategy) and unwrapped.pack == dtype.type
+    )
+    if cast_elements:
         elements = unwrapped.mapped_strategy
         if getattr(unwrapped, "force_has_reusable_values", False):
-            elements.force_has_reusable_values = True  # type: ignore
+            elements.force_has_reusable_values = True
     if isinstance(shape, int):
         shape = (shape,)
     shape = tuple(shape)
@@ -624,8 +651,15 @@ def arrays(
         "Array shape must be integer in each dimension, provided shape was {}",
         shape,
     )
+    check_argument(
+        all(s >= 0 for s in shape),
+        "Array shape must be non-negative in each dimension, provided shape was {}",
+        shape,
+    )
     fill = fill_for(elements=elements, unique=unique, fill=fill)
-    return ArrayStrategy(elements, shape, dtype, fill, unique)
+    return ArrayStrategy(
+        elements, shape, dtype, fill, unique, cast_elements=cast_elements
+    )
 
 
 @defines_strategy()
@@ -1341,6 +1375,10 @@ def integer_array_indices(
     check_argument(
         np.issubdtype(dtype, np.integer), f"{dtype=} must be an integer dtype"
     )
+    check_argument(
+        max(shape) - 1 <= np.iinfo(dtype).max,  # type: ignore
+        f"{dtype=} cannot represent every index into an array of {shape=}",
+    )
     signed = np.issubdtype(dtype, np.signedinteger)
 
     def array_for(index_shape, size):
@@ -1355,35 +1393,51 @@ def integer_array_indices(
     )
 
 
-def _unpack_dtype(dtype):
-    dtype_args = getattr(dtype, "__args__", ())
-    if dtype_args and not is_a_union(dtype):
-        assert len(dtype_args) == 1
-        if isinstance(dtype_args[0], TypeVar):
-            # numpy.dtype[+ScalarType]
-            assert dtype_args[0].__bound__ == np.generic
-            dtype = Any
+# Numpy's abstract scalar types cannot be converted to a dtype.
+_ABSTRACT_SCALAR_DTYPES: dict[Any, st.SearchStrategy[np.dtype]] = {
+    np.generic: scalar_dtypes(),
+    np.number: (
+        integer_dtypes()
+        | unsigned_integer_dtypes()
+        | floating_dtypes()
+        | complex_number_dtypes()
+    ),
+    np.integer: integer_dtypes() | unsigned_integer_dtypes(),
+    np.signedinteger: integer_dtypes(),
+    np.unsignedinteger: unsigned_integer_dtypes(),
+    np.inexact: floating_dtypes() | complex_number_dtypes(),
+    np.floating: floating_dtypes(),
+    np.complexfloating: complex_number_dtypes(),
+}
+
+
+def _dtypes_from_annotation(thing):
+    # Returns a dtype, union, or strategy; whichever makes for the nicest repr.
+    if get_origin(thing) is np.dtype:
+        (thing,) = get_args(thing)
+    if isinstance(thing, TypeVar):
+        if thing.__constraints__:
+            thing = Union[thing.__constraints__]  # noqa: UP007
         else:
-            # plain dtype
-            dtype = dtype_args[0]
-    return dtype
-
-
-def _dtype_from_args(args):
-    if len(args) <= 1:
-        # Zero args: ndarray, _SupportsArray
-        # One arg: ndarray[type], _SupportsArray[type]
-        dtype = _unpack_dtype(args[0]) if args else Any
-    else:
-        # Two args: ndarray[shape, type], NDArray[*]
-        assert len(args) == 2
-        dtype = _unpack_dtype(args[1])
-
-    if dtype is Any:
+            thing = thing.__bound__ or Any
+    if is_a_union(thing):
+        dtypes = [_dtypes_from_annotation(t) for t in get_args(thing)]
+        if all(isinstance(d, np.dtype) for d in dtypes):
+            return thing
+        return st.one_of(st.just(d) if isinstance(d, np.dtype) else d for d in dtypes)
+    if thing is Any:
         return scalar_dtypes()
-    elif is_a_union(dtype):
-        return dtype
-    return np.dtype(dtype)
+    thing = get_origin(thing) or thing  # e.g. np.floating[Any] -> np.floating
+    if thing in _ABSTRACT_SCALAR_DTYPES:
+        return _ABSTRACT_SCALAR_DTYPES[thing]
+    return np.dtype(thing)
+
+
+def _shapes_from_annotation(thing):
+    sides = get_args(thing)
+    if get_origin(thing) is tuple and all(side is int for side in sides):
+        return array_shapes(min_dims=len(sides), max_dims=len(sides))
+    return array_shapes(max_dims=2)
 
 
 def _from_type(thing: type[Ex]) -> st.SearchStrategy[Ex] | None:
@@ -1427,7 +1481,7 @@ def _from_type(thing: type[Ex]) -> st.SearchStrategy[Ex] | None:
             nested_dtypes(),
         )
 
-    if thing == ArrayLike:
+    if thing == ArrayLike:  # type: ignore[comparison-overlap]
         # We override the default type resolution to ensure the "coercible to
         # array" contract is honoured. See
         # https://github.com/HypothesisWorks/hypothesis/pull/3670#issuecomment-1578140422.
@@ -1451,6 +1505,10 @@ def _from_type(thing: type[Ex]) -> st.SearchStrategy[Ex] | None:
             st.recursive(st.lists(base_strats_ascii), extend=st.tuples),
             st.recursive(st.from_type(np.ndarray), extend=st.tuples),
         )
+
+    scalar_type = get_origin(thing) or thing
+    if scalar_type in _ABSTRACT_SCALAR_DTYPES:
+        return _ABSTRACT_SCALAR_DTYPES[scalar_type].flatmap(from_dtype)
 
     if isinstance(thing, type) and issubclass(thing, np.generic):
         dtype = np.dtype(thing)
@@ -1480,8 +1538,13 @@ def _from_type(thing: type[Ex]) -> st.SearchStrategy[Ex] | None:
     # note: get_origin(np.typing.NDArray[np.int64]) is np.ndarray in numpy < 2.5.0,
     # but is np.typing.NDArray in numpy >= 2.5.0. Support both here.
     if origin in [np.typing.NDArray, np.ndarray, _SupportsArray]:
-        dtype = _dtype_from_args(args)
-        return arrays(dtype, array_shapes(max_dims=2))  # type: ignore[return-value]
+        # The args may be (), (dtype,), or for ndarray only (shape,) or (shape, dtype)
+        if len(args) == 1:
+            args = (*args, Any) if get_origin(args[0]) is tuple else (Any, *args)
+        shape, dtype = args or (Any, Any)
+        return arrays(  # type: ignore[return-value]
+            _dtypes_from_annotation(dtype), _shapes_from_annotation(shape)
+        )
 
     # We didn't find a type to resolve, continue
     return None

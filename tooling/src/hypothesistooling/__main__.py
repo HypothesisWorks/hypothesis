@@ -466,7 +466,7 @@ def update_python_versions():
         check=True,
     ).stdout.decode()
     # Each line starts with something like `cpython-3.14.4-linux-aarch64-gnu`
-    # or `cpython-3.14.4+freethreaded-linux-aarch64-gnu` or `pypy-3.10.16-…`.
+    # or `cpython-3.14.4+freethreaded-linux-aarch64-gnu` or `pypy-3.11.15-…`.
     # We pull out the `(impl, version)` bit at the head.
     versions = []
     for line in result.splitlines():
@@ -997,11 +997,10 @@ standard_tox_task("pytest74")
 standard_tox_task("pytest84")
 standard_tox_task("pytest9")
 
-dj_version = max(ci_version_python, "3.12")
 for n in DJANGO_VERSIONS:
-    standard_tox_task(f"django{n.replace('.', '')}", py=dj_version)
+    standard_tox_task(f"django{n.replace('.', '')}")
 # we also test no-contrib on the latest django version
-standard_tox_task("django-nocontrib", py=dj_version)
+standard_tox_task("django-nocontrib")
 
 # test each pandas version with the latest python version they support
 standard_tox_task("py311-pandas15", py="3.11")
@@ -1019,7 +1018,7 @@ for kind in ("rest", "nocover"):
 
 standard_tox_task("threading")
 standard_tox_task("py311-oldestnumpy", py="3.11")
-standard_tox_task("numpy-nightly", py="3.12")
+standard_tox_task("numpy-nightly")
 
 standard_tox_task("coverage")
 standard_tox_task("conjecture-coverage")

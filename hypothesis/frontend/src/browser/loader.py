@@ -358,9 +358,9 @@ NO_TESTS = (
 )
 
 
-async def start(role, source, report, fail, database_path, post, index, n_workers):
-    """Start the dashboard for the project described by ``source``, or the
-    fuzz worker ``index`` of ``n_workers``.
+async def start(role, source, report, fail, database_path, post):
+    """Start the dashboard for the project described by ``source``, or a
+    fuzz worker.
 
     Returns it, and the function to call with each change which another
     worker makes to the database. Returns None, after calling ``fail``, if
@@ -375,7 +375,7 @@ async def start(role, source, report, fail, database_path, post, index, n_worker
             if role == "dashboard":
                 started = await start_dashboard(pytest_args)
             else:
-                started = start_worker(pytest_args, index, n_workers)
+                started = start_worker(pytest_args)
         except SystemExit as e:
             raise LoadError(e.code if isinstance(e.code, str) else NO_TESTS) from None
     except LoadError as e:
@@ -392,19 +392,11 @@ async def start_dashboard(pytest_args):
     return dashboard
 
 
-def start_worker(pytest_args, index, n_workers):
+def start_worker(pytest_args):
     from hypothesis.extra.hypofuzz import detection
-    from hypothesis.extra.hypofuzz.hypofuzz import FuzzWorker, assign_nodeids
+    from hypothesis.extra.hypofuzz.hypofuzz import FuzzWorker
 
     detection._in_hypofuzz_run = True
-    worker = FuzzWorker(
-        pytest_args=pytest_args,
-        shared_state={"hub_state": {}, "worker_state": {"nodeids": {}}},
-    )
+    worker = FuzzWorker(pytest_args=pytest_args)
     worker.setup()
-    # Every worker collects the same tests, so they agree on how to share
-    # them out without a hub to tell them.
-    worker.shared_state["hub_state"]["nodeids"] = assign_nodeids(
-        list(worker.collected_targets), n_workers=n_workers
-    )[index]
     return worker

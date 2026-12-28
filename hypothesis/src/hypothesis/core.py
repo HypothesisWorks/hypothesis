@@ -73,12 +73,11 @@ from hypothesis.errors import (
     Unsatisfiable,
     UnsatisfiedAssumption,
 )
-from hypothesis.internal.branches import TOOL_ID, Tracer
+from hypothesis.internal.branches import TOOL_ID, Tracer, stop_listening_to_lines
 from hypothesis.internal.compat import (
     add_note,
     bad_django_TestCase,
     get_type_hints,
-    int_from_bytes,
 )
 from hypothesis.internal.conjecture.choice import ChoiceT
 from hypothesis.internal.conjecture.data import ConjectureData, Status
@@ -748,7 +747,7 @@ def get_random_for_wrapped_test(test, wrapped_test):
                 HypothesisWarning,
                 stacklevel=3,
             )
-        return Random(int_from_bytes(function_digest(test)))
+        return Random(int.from_bytes(function_digest(test), "big"))
 
     if global_force_seed is not None:
         return Random(global_force_seed)
@@ -1154,21 +1153,25 @@ class StateForActualGivenExecution:
 
             if data.observability:
                 printer = RepresentationPrinter(context=context)
-                printer.repr_call(
-                    test.__name__,
-                    args,
-                    kwargs,
-                    force_split=True,
-                    arg_labels=arglabels,
-                    leading_comment=(
-                        "# " + context.data.span_comments[None]
-                        if None in context.data.span_comments
-                        else None
-                    ),
-                    avoid_realization=data.provider.avoid_realization,
-                    known_safe_to_repr=self.known_safe_to_repr,
-                )
-                self._string_repr = printer.getvalue()
+                # An invalid repr should only fail the test if we need it to report
+                # a failure, not merely to observe a passing one.
+                self._string_repr = f"{test.__name__}(...)"
+                with contextlib.suppress(Exception):
+                    printer.repr_call(
+                        test.__name__,
+                        args,
+                        kwargs,
+                        force_split=True,
+                        arg_labels=arglabels,
+                        leading_comment=(
+                            "# " + context.data.span_comments[None]
+                            if None in context.data.span_comments
+                            else None
+                        ),
+                        avoid_realization=data.provider.avoid_realization,
+                        known_safe_to_repr=self.known_safe_to_repr,
+                    )
+                    self._string_repr = printer.getvalue()
 
             try:
                 return test(*args, **kwargs)
@@ -1367,8 +1370,14 @@ class StateForActualGivenExecution:
                 # to test their backends. If an error occurs there, it is probably
                 # from their backend, and we would like to treat it as a standard
                 # error, not a hypothesis-internal error.
+                #
+                # Similarly, the test can call methods of our Random instances with
+                # invalid arguments, e.g. `random.choice([])`.
                 and not filepath.endswith(
-                    f"internal{os.sep}conjecture{os.sep}provider_conformance.py"
+                    (
+                        f"internal{os.sep}conjecture{os.sep}provider_conformance.py",
+                        f"strategies{os.sep}_internal{os.sep}random.py",
+                    )
                 )
             ):
                 raise
@@ -2153,7 +2162,7 @@ def given(
 
         # only raise if the same thread uses two different executors, not if two
         # different threads use different executors.
-        thread_local = ThreadLocal(prev_self=lambda: not_set)
+        thread_local = ThreadLocal(prev_executor=lambda: not_set)
         # maps thread_id to whether that thread overlaps in execution with any
         # other thread in this @given. We use this to detect whether an @given is
         # being run from multiple different threads at once, which informs
@@ -2236,14 +2245,16 @@ def given(
 
                 nonlocal thread_local
                 # Check selfy really is self (not e.g. a mock) before we health-check
-                cur_self = (
-                    stuff.selfy
+                # Compare types, because test runners create a new instance of the
+                # class each time they run (or re-run) the same test.
+                cur_executor = (
+                    type(stuff.selfy)
                     if getattr(type(stuff.selfy), test.__name__, None) is wrapped_test
                     else None
                 )
-                if thread_local.prev_self is not_set:
-                    thread_local.prev_self = cur_self
-                elif cur_self is not thread_local.prev_self:
+                if thread_local.prev_executor is not_set:
+                    thread_local.prev_executor = cur_executor
+                elif cur_executor is not thread_local.prev_executor:
                     fail_health_check(
                         settings,
                         f"The method {test.__qualname__} was called from multiple "
@@ -2418,6 +2429,7 @@ def given(
                 if not (ran_explicit_examples or state.ever_executed):
                     raise SKIP_BECAUSE_NO_TEST_CASES
             finally:
+                stop_listening_to_lines()
                 with thread_overlap_lock:
                     del thread_overlap[threadid]
 

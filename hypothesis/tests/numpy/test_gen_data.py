@@ -8,6 +8,7 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import datetime as dt
 import sys
 from functools import reduce
 from itertools import zip_longest
@@ -1104,7 +1105,10 @@ def test_advanced_integer_index_minimizes_as_documented(
     deadline=None, max_examples=10, suppress_health_check=[HealthCheck.nested_given]
 )
 @given(
-    shape=nps.array_shapes(min_dims=1, max_dims=2, min_side=1, max_side=3),
+    # finding an exact pattern of more distinct elements could take minutes
+    shape=nps.array_shapes(min_dims=1, max_dims=2, min_side=1, max_side=3).filter(
+        lambda shape: np.prod(shape) <= 4
+    ),
     data=st.data(),
 )
 def test_advanced_integer_index_can_generate_any_pattern(shape, data):
@@ -1376,3 +1380,88 @@ def test_elements_kwargs_are_used_for_time_dtypes_without_units(dtype):
         nps.arrays(dtype, 5, elements={"allow_nan": False}),
         lambda arr: not np.isnat(arr).any(),
     )
+
+
+@pytest.mark.parametrize(
+    "dtype, elements",
+    [
+        (np.float32, st.floats(0, 1)),
+        (np.float16, st.floats(0, 1)),
+        (np.complex64, st.complex_numbers(max_magnitude=1)),
+        (np.float64, st.integers(2**53 + 1, 2**60)),
+    ],
+)
+def test_explicitly_cast_elements_are_not_an_error(dtype, elements):
+    check_can_generate_examples(nps.arrays(dtype, 3, elements=elements.map(dtype)))
+
+
+@given(
+    nps.arrays(
+        "float32",
+        10,
+        elements=st.floats(1, 1 + 1e-5).map(np.float32),
+        fill=st.nothing(),
+        unique=True,
+    )
+)
+def test_unique_arrays_of_cast_elements_are_unique(arr):
+    assert len(set(arr.tolist())) == 10
+
+
+ROWS = st.lists(st.integers(0, 3), min_size=3, max_size=3)
+
+
+@pytest.mark.parametrize(
+    "lists, pack, predicate",
+    [
+        (st.lists(ROWS), np.asarray, lambda x: len(x) == 3 and x.shape == (3, 3)),
+        (
+            st.lists(ROWS, min_size=1),
+            np.rec.fromarrays,
+            lambda x: len(x) == 3 and len(x.dtype) == 2,
+        ),
+    ],
+)
+def test_len_filter_on_lists_mapped_to_arrays(lists, pack, predicate):
+    # Not every array-creation function preserves the length of the list,
+    # so we can't always rewrite a filter on the length of the array.
+    find_any(lists.map(pack).filter(predicate))
+
+
+@pytest.mark.parametrize("unit", ["us", "ns"])
+@pytest.mark.parametrize(
+    "kind, elements",
+    [
+        ("datetime64", st.dates(dt.date(1700, 1, 1), dt.date(2200, 1, 1))),
+        ("datetime64", st.datetimes(dt.datetime(1700, 1, 1), dt.datetime(2200, 1, 1))),
+        ("timedelta64", st.timedeltas(dt.timedelta(-90_000), dt.timedelta(90_000))),
+    ],
+)
+def test_can_use_datetime_module_elements(unit, kind, elements):
+    dtype = np.dtype(f"{kind}[{unit}]")
+    check_can_generate_examples(nps.arrays(dtype, 3, elements=elements))
+
+
+@pytest.mark.parametrize(
+    "dtype, elements",
+    [
+        ("datetime64[ns]", st.dates(min_value=dt.date(2300, 1, 1))),
+        ("datetime64[ns]", st.datetimes(min_value=dt.datetime(2300, 1, 1))),
+        (
+            "datetime64[ns]",
+            st.dates(min_value=dt.date(2300, 1, 1)).map(np.datetime64),
+        ),
+        ("datetime64[s]", st.just(dt.datetime(2000, 1, 1, microsecond=1))),
+        ("timedelta64[us]", st.just(dt.timedelta.max)),
+        ("timedelta64[s]", st.just(dt.timedelta(microseconds=1))),
+    ],
+)
+def test_unrepresentable_datetime_module_elements_are_an_error(dtype, elements):
+    with pytest.raises(InvalidArgument, match="cannot be represented as dtype"):
+        check_can_generate_examples(nps.arrays(dtype, 1, elements=elements))
+
+
+def test_numpy_timedelta_elements_which_lose_precision_are_an_error():
+    elements = st.just(np.timedelta64(1500, "ms"))
+    with pytest.raises(InvalidArgument, match="cannot be represented"):
+        check_can_generate_examples(nps.arrays("m8[s]", 1, elements=elements))

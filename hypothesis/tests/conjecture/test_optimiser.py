@@ -17,7 +17,11 @@ from hypothesis import HealthCheck, assume, example, given, settings
 from hypothesis.internal.conjecture.choice import ChoiceNode
 from hypothesis.internal.conjecture.data import Status
 from hypothesis.internal.conjecture.datatree import compute_max_children
-from hypothesis.internal.conjecture.engine import ConjectureRunner, RunIsComplete
+from hypothesis.internal.conjecture.engine import (
+    MAX_VALID_WITHOUT_IMPROVEMENT,
+    ConjectureRunner,
+    RunIsComplete,
+)
 from hypothesis.internal.intervalsets import IntervalSet
 
 from tests.conjecture.common import (
@@ -408,3 +412,21 @@ def test_patching_up_examples_keeps_what_precedes_them():
         pass
 
     assert runner.misaligned_count == 0
+
+
+def test_gives_up_on_a_local_maximum():
+    def test(data):
+        # Leaving the maximum draws random choices, so is always something new.
+        away = data.draw_boolean()
+        if away:
+            data.draw_integer(0, 2**64 - 1)
+        data.target_observations["m"] = not away
+
+    runner = ConjectureRunner(
+        test, settings=settings(runner_settings, max_examples=10**5), random=Random(0)
+    )
+    runner.cached_test_function((False,))
+    runner.optimise_targets()
+
+    assert runner.best_observed_targets["m"] == 1
+    assert runner.valid_test_cases <= MAX_VALID_WITHOUT_IMPROVEMENT + 100

@@ -72,14 +72,7 @@ def test_pyright_passes_on_basic_test(tmp_path: Path, python_version: str):
     assert _get_pyright_errors(file) == []
 
 
-@pytest.mark.parametrize(
-    "python_version",
-    [
-        # FIXME: temporary workaround, see hypothesis/pull/4136
-        pytest.param(v, marks=[pytest.mark.xfail(strict=False)] * (v == "3.13"))
-        for v in PYTHON_VERSIONS
-    ],
-)
+@pytest.mark.parametrize("python_version", PYTHON_VERSIONS)
 def test_given_only_allows_strategies(tmp_path: Path, python_version: str):
     file = tmp_path / "test.py"
     file.write_text(
@@ -397,6 +390,19 @@ def test_register_random_protocol(tmp_path: Path):
     )
     _write_config(tmp_path, {"reportUnnecessaryTypeIgnoreComment": True})
     assert _get_pyright_errors(file) == []
+
+
+def test_iterating_over_health_checks_revealed_type(tmp_path: Path):
+    file = tmp_path / "test.py"
+    file.write_text(
+        textwrap.dedent("""
+            from hypothesis import HealthCheck
+            reveal_type(list(HealthCheck))
+            """),
+        encoding="utf-8",
+    )
+    _write_config(tmp_path)
+    assert get_pyright_analysed_type(file) == "list[HealthCheck]"
 
 
 # ---------- Helpers for running pyright ---------- #

@@ -234,7 +234,8 @@ else:
 
     def _refactor(func, fname):
         try:
-            oldcode = Path(fname).read_text(encoding="utf-8")
+            # as bytes, to preserve the newlines
+            oldcode = Path(fname).read_bytes().decode()
         except (OSError, UnicodeError) as err:
             # Permissions or encoding issue, or file deleted, etc.
             return f"skipping {fname!r} due to {err}"
@@ -255,7 +256,7 @@ else:
             raise
 
         if newcode != oldcode:
-            Path(fname).write_text(newcode, encoding="utf-8")
+            Path(fname).write_bytes(newcode.encode())
 
     @main.command()  # type: ignore  # Click adds the .command attribute
     @click.argument("path", type=str, required=True, nargs=-1)
@@ -288,14 +289,14 @@ else:
                     "Cannot specify multiple paths when reading from stdin!"
                 )
             print("Codemodding from stdin", file=sys.stderr)
-            print(codemods.refactor(sys.stdin.read()))
+            sys.stdout.write(codemods.refactor(sys.stdin.read()))
             return 0
 
         # Find all the files to refactor, and then codemod them
         files = gather_files(path)
         errors = set()
         if len(files) <= 1:
-            errors.add(_refactor(codemods.refactor, *files))
+            errors.update(_refactor(codemods.refactor, f) for f in files)
         else:
             with Pool() as pool:
                 for msg in pool.imap_unordered(
@@ -305,7 +306,7 @@ else:
         errors.discard(None)
         for msg in errors:
             print(msg, file=sys.stderr)
-        return 1 if errors else 0
+        sys.exit(bool(errors))
 
     @main.command()  # type: ignore  # Click adds the .command attribute
     @click.argument("func", type=obj_name, required=True, nargs=-1)

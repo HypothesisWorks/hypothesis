@@ -138,6 +138,17 @@ class Test:
         #     total_elapsed_time += reports[-1].elapsed_time
         # assert self.elapsed_time == total_elapsed_time
 
+    def has_report(self, report: Report) -> bool:
+        reports = self.reports_by_worker.get(report.worker_uuid, [])
+        index = fast_bisect_right(
+            reports, report.elapsed_time, key=lambda r: r.elapsed_time
+        )
+        while index and reports[index - 1].elapsed_time == report.elapsed_time:
+            index -= 1
+            if reports[index].timestamp == report.timestamp:
+                return True
+        return False
+
     def add_report(self, report: Report) -> None:
         last_worker_report = None
         reports_index = 0
@@ -148,10 +159,15 @@ class Test:
             # Any guaranteed-monotonic attribute will work here (either
             # elapsed_time or status_counts). Use elapsed_time.
             #
+            # We break ties by timestamp, since switching phase saves a report
+            # without having run anything since the last one.
+            #
             # we expect reports to *usually* arrive in-order. If a report does
             # arrive in order, then we have last_worker_report = reports[-1].
             reports_index = fast_bisect_right(
-                reports, report.elapsed_time, key=lambda r: r.elapsed_time
+                reports,
+                (report.elapsed_time, report.timestamp),
+                key=lambda r: (r.elapsed_time, r.timestamp),
             )
             last_worker_report = (
                 reports[reports_index - 1] if reports_index != 0 else None
@@ -241,9 +257,6 @@ class Test:
 
     @property
     def stability(self) -> float | None:
-        if not self.rolling_observations:
-            return None
-
         # not that we do not compute stability as
         # count_stable / len(self.rolling_observations), because we want to avoid
         # counting observations with unknown stability against the overall stability.
@@ -256,13 +269,13 @@ class Test:
             for observation in self.rolling_observations
         )
 
-        # Every observation has UNKNOWN stability (the remaining Stability
-        # variant), so there is no signal to compute a ratio from. Returning
-        # a 0/0 ZeroDivisionError here used to tear down the dashboard
-        # websocket every time the UI polled (Zac-HD/hypofuzz#245).
+        # Too few observations with known stability would be misleading.
         total = count_stable + count_unstable
-        if total == 0:
+        if total < 20:
             return None
+        # A single unstable observation might just have filled a cache.
+        if count_unstable == 1:
+            return 1.0
 
         return count_stable / total
 

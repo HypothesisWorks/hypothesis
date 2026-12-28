@@ -12,9 +12,10 @@ import os
 import sys
 import threading
 import warnings
-from collections import abc, defaultdict
+from collections import Counter, OrderedDict, abc, defaultdict, deque
 from collections.abc import Callable, Sequence
-from functools import lru_cache
+from functools import lru_cache, partial
+from itertools import islice
 from random import shuffle
 from threading import RLock
 from types import FrameType
@@ -48,15 +49,17 @@ from hypothesis.internal.conjecture.choice import (
     InvertResultT,
     ValueHole,
 )
-from hypothesis.internal.conjecture.data import ConjectureData
+from hypothesis.internal.conjecture.data import MAX_DEPTH, ConjectureData
 from hypothesis.internal.conjecture.junkdrawer import equal_values
 from hypothesis.internal.conjecture.utils import (
     calc_label_from_cls,
     calc_label_from_name,
     combine_labels,
+    identity,
 )
 from hypothesis.internal.coverage import check_function
 from hypothesis.internal.escalation import is_hypothesis_file
+from hypothesis.internal.filtering import min_len
 from hypothesis.internal.invertstring import string_template
 from hypothesis.internal.reflection import (
     get_pretty_function_description,
@@ -793,8 +796,14 @@ class SampledFromStrategy(SearchStrategy[Ex]):
         # equals value.  Our transformations might depend on external state and
         # give us a wrong answer here; that's fine, since inversion is allowed
         # to be fallible.
-        unknown = False
-        for i, element in enumerate(self.elements):
+        if isinstance(self.elements, range) and not self._transformations:
+            # equal_values requires identical types, so only an int can match
+            if type(value) is int and value in self.elements:
+                return (self.elements.index(value),)
+            return Impossible(f"{value!r} is not produced by {self!r}")
+        # Like do_filtered_draw, we give up rather than scan very many elements.
+        unknown = len(self.elements) > self._MAX_FILTER_CALLS
+        for i, element in enumerate(islice(self.elements, self._MAX_FILTER_CALLS)):
             try:
                 result, impure = self._invert_transform(element)
                 matches = equal_values(result, value)
@@ -887,9 +896,11 @@ class SampledFromStrategy(SearchStrategy[Ex]):
         return filter_not_satisfied
 
 
-# The ids of OneOfStrategy instances an inversion is currently walking
-# through, per thread. See OneOfStrategy._invert.
+# The (id(strategy), id(value)) pairs of the OneOfStrategy inversions currently
+# in progress, and how often they have re-entered a strategy, per thread. See
+# OneOfStrategy._invert.
 _inverting_one_ofs = threading.local()
+_MAX_REENTRANT_INVERSIONS = 1000
 
 
 class OneOfStrategy(SearchStrategy[Ex]):
@@ -995,16 +1006,27 @@ class OneOfStrategy(SearchStrategy[Ex]):
         # branch's inversion of the same value back to this one_of, so guard
         # against re-entry rather than recursing forever. Unlike a structural
         # recursion into a subvalue - which terminates because values are
-        # finite - a same-value cycle can make no progress.
+        # finite - a same-value cycle can make no progress. A cycle through
+        # fresh copies of the value is instead stopped by the depth limit,
+        # which no value we drew can have exceeded; and re-entries are
+        # budgeted, because each branch which recurses multiplies the work.
         if len(self.element_strategies) == 1:
             return self.element_strategies[0]._invert(value)
 
-        active = getattr(_inverting_one_ofs, "ids", None)
-        if active is None:
-            active = _inverting_one_ofs.ids = set()
-        if id(self) in active:
-            return self._hole(value, f"recursive inversion of {self!r}")
-        active.add(id(self))
+        state = _inverting_one_ofs
+        if not getattr(state, "active", None):
+            state.active, state.reentries = set(), 0
+        active = state.active
+        key = (id(self), id(value))
+        if any(strategy_id == id(self) for strategy_id, _ in active):
+            state.reentries += 1
+            if (
+                key in active
+                or len(active) >= MAX_DEPTH
+                or state.reentries > _MAX_REENTRANT_INVERSIONS
+            ):
+                return self._hole(value, f"recursive inversion of {self!r}")
+        active.add(key)
         try:
             best: tuple[ChoiceT | ValueHole, ...] | None = None
             partials: list[tuple[ChoiceT | ValueHole, ...]] = []
@@ -1030,7 +1052,7 @@ class OneOfStrategy(SearchStrategy[Ex]):
                     # than scanning - possibly recursively - for it.)
                     break
         finally:
-            active.discard(id(self))
+            active.discard(key)
         if best is not None:
             return best
         cause = f"{value!r} is not produced by any branch of {self!r}"
@@ -1304,20 +1326,31 @@ class MappedStrategy(SearchStrategy[MappedTo], Generic[MappedFrom, MappedTo]):
         # Includes a special case so that we can rewrite filters on collection
         # lengths, when most collections are `st.lists(...).map(the_type)`.
         ListStrategy = _list_strategy_type()
-        if not isinstance(self.mapped_strategy, ListStrategy) or not (
-            (isinstance(self.pack, type) and issubclass(self.pack, abc.Collection))
-            or self.pack in _collection_ish_functions()
+        inner = self.mapped_strategy
+        if (
+            not isinstance(inner, ListStrategy)
+            or (same_len := _packing_preserves_len(inner, self.pack)) is None
         ):
             return super().filter(condition)
 
         # Check whether our inner list strategy can rewrite this filter condition.
-        # If not, discard the result and _only_ apply a new outer filter.
-        new = ListStrategy.filter(self.mapped_strategy, condition)
-        if getattr(new, "filtered_strategy", None) is self.mapped_strategy:
+        # If so we get a resized list, perhaps with a filter for the condition -
+        # which we discard, because our condition applies to the packed value.
+        new = ListStrategy.filter(inner, condition)
+        new = getattr(new, "filtered_strategy", new)
+        if not same_len and new is not inner:
+            # Packing might drop duplicates, so a collection of at least n elements
+            # needs a list of at least n elements, but an upper bound on the size
+            # of the collection says nothing about the size of the list.
+            min_size = new.min_size
+            new = inner
+            if min_size > inner.min_size:
+                new = ListStrategy.filter(inner, partial(min_len, min_size))
+        if new is inner:
             return super().filter(condition)  # didn't rewrite
 
         # Apply a new outer filter even though we rewrote the inner strategy,
-        # because some collections can change the list length (dict, set, etc).
+        # because the condition might check more than just the length.
         return FilteredStrategy(
             type(self)(new, self.pack),
             conditions=(condition,),
@@ -1332,12 +1365,31 @@ def _list_strategy_type() -> Any:
     return ListStrategy
 
 
+def _packing_preserves_len(strategy: Any, pack: Any) -> bool | None:
+    """Return True if ``len(pack(xs)) == len(xs)`` for every list ``xs`` from
+    this ListStrategy, False if the result might be shorter because pack drops
+    duplicates, or None if we don't know how the lengths are related.
+    """
+    if pack in (tuple, list, bytes, bytearray, deque, *_collection_ish_functions()):
+        return True
+    if not (isinstance(pack, type) and issubclass(pack, (abc.Set, abc.Mapping))):
+        return None
+    # A unique list always has keys=(identity,) if the elements are distinct,
+    # and tuple_suffixes if those elements are tuples with distinct first items.
+    if pack in (set, frozenset, Counter):
+        return getattr(strategy, "keys", None) == (identity,)
+    if pack in (dict, OrderedDict):
+        return getattr(strategy, "tuple_suffixes", None) is not None
+    return False
+
+
 def _collection_ish_functions() -> Sequence[Any]:
     funcs = [sorted]
     if np := sys.modules.get("numpy"):
         # c.f. https://numpy.org/doc/stable/reference/routines.array-creation.html
         # Probably only `np.array` and `np.asarray` will be used in practice,
         # but why should that stop us when we've already gone this far?
+        # We omit asmatrix, diag, and rec.fromarrays, which can change the length.
         funcs += [
             np.empty_like,
             np.eye,
@@ -1348,12 +1400,9 @@ def _collection_ish_functions() -> Sequence[Any]:
             np.asarray,
             np.asanyarray,
             np.ascontiguousarray,
-            np.asmatrix,
             np.copy,
             np.rec.array,
-            np.rec.fromarrays,
             np.rec.fromrecords,
-            np.diag,
             # bonus undocumented functions from tab-completion:
             np.asarray_chkfinite,
             np.asfortranarray,

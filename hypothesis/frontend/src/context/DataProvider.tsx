@@ -57,7 +57,6 @@ type TestsAction =
         nodeid: string
         failures: Map<string, Failure>
         fatal_failure: FatalFailure | null
-        stability: number | null
       }[]
     }
   | {
@@ -65,6 +64,7 @@ type TestsAction =
       nodeid: string
       worker_uuid: string
       reports: Report[]
+      stability: number | null
     }
   | {
       type: DashboardEventType.ADD_FAILURES
@@ -155,30 +155,24 @@ function testsReducer(
 
     case DashboardEventType.ADD_TESTS: {
       const { tests } = action
-      for (const {
-        database_key,
-        nodeid,
-        failures,
-        fatal_failure,
-        stability,
-      } of tests) {
+      for (const { database_key, nodeid, failures, fatal_failure } of tests) {
         const test = getOrCreateTest(nodeid)
         test.database_key = database_key
         failures.forEach((failure, interesting_origin) => {
           test.failures.set(interesting_origin, failure)
         })
         test.fatal_failure = fatal_failure
-        test.stability = stability
       }
       return newState
     }
 
     case DashboardEventType.ADD_REPORTS: {
-      const { nodeid, worker_uuid, reports } = action
+      const { nodeid, worker_uuid, reports, stability } = action
       const test = getOrCreateTest(nodeid)
       for (const report of reports) {
         test.add_report(worker_uuid, report)
       }
+      test.stability = stability
       return newState
     }
 
@@ -317,7 +311,6 @@ export function DataProvider({ children }: DataProviderProps) {
                       ]),
                     ),
                     fatal_failure: testData.fatal_failure,
-                    stability: testData.stability,
                   },
                 ],
               })
@@ -332,6 +325,7 @@ export function DataProvider({ children }: DataProviderProps) {
                   reports: (reports as any[]).map(report =>
                     Report.fromJson(worker_uuid, report),
                   ),
+                  stability: testData.stability,
                 })
               }
 
@@ -435,7 +429,6 @@ export function DataProvider({ children }: DataProviderProps) {
                   ]),
                 ),
                 fatal_failure: test.fatal_failure,
-                stability: test.stability,
               })),
             })
             break
@@ -449,6 +442,7 @@ export function DataProvider({ children }: DataProviderProps) {
               reports: (data.reports as any[]).map(report =>
                 Report.fromJson(data.worker_uuid, report),
               ),
+              stability: data.stability,
             })
             break
           }

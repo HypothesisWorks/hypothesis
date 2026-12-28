@@ -106,7 +106,6 @@ class AddTestsTest(TypedDict):
     nodeid: str
     failures: dict[str, DashboardFailure]
     fatal_failure: DashboardFatalFailure | None
-    stability: float | None
 
 
 @dataclass
@@ -121,6 +120,8 @@ class AddReportsEvent(DashboardEvent):
     nodeid: str
     worker_uuid: str
     reports: list[DashboardReport]
+    # changes with rolling observations, but the overview page doesn't get those
+    stability: float | None
 
 
 @dataclass

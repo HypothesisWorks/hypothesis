@@ -73,3 +73,30 @@ def test_never_listens_to_the_lines_of_all_code(monkeypatch):
     # under one registration, which we keep
     assert registered == [TOOL_ID]
     assert sys.monitoring.get_tool(TOOL_ID) == branches.TOOL_NAME
+
+
+@skipif_threading
+def test_stops_listening_to_lines_when_the_run_ends():
+    def line_events():
+        return sys.monitoring.get_local_events(TOOL_ID, target.__code__)
+
+    def target(x):
+        listening.add(line_events())
+        return x
+
+    listening = set()
+
+    @settings(database=None)
+    @given(st.integers())
+    def f(x):
+        assert target(x) < 5
+
+    with pytest.raises(AssertionError):
+        f()
+
+    assert sys.monitoring.events.LINE in listening
+    assert not line_events()
+    # nor do we start again, if another tool restarts our events
+    sys.monitoring.restart_events()
+    target(1)
+    assert not line_events()

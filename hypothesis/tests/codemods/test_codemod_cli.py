@@ -67,10 +67,16 @@ def test_codemod_multiple_files(tmp_path):
         assert f.read_text(encoding="utf-8") == AFTER
 
 
+def test_codemod_directory_without_python_files(tmp_path):
+    (tmp_path / "notes.txt").write_text(BEFORE, encoding="utf-8")
+    result = run("hypothesis codemod .", cwd=tmp_path)
+    assert result.returncode == 0
+
+
 def test_codemod_from_stdin():
     result = run("hypothesis codemod -", input=BEFORE)
     assert result.returncode == 0
-    assert result.stdout.rstrip() == AFTER.rstrip()
+    assert result.stdout == AFTER
 
 
 def test_codemod_stdin_rejects_additional_paths(tmp_path):
@@ -84,7 +90,16 @@ def test_codemod_reports_skipped_files_to_stderr(tmp_path):
     fname = tmp_path / "broken.py"
     fname.write_text("import hypothesis\ndef f(:\n", encoding="utf-8")
     result = run(f"hypothesis codemod {fname.name}", cwd=tmp_path)
+    assert result.returncode == 1
     assert f"skipping {str(fname.name)!r} due to" in result.stderr
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_refactor_preserves_newlines(tmp_path, newline):
+    fname = tmp_path / "mycode.py"
+    fname.write_bytes(BEFORE.replace("\n", newline).encode())
+    assert cli._refactor(codemods.refactor, str(fname)) is None
+    assert fname.read_bytes() == AFTER.replace("\n", newline).encode()
 
 
 def test_refactor_reports_missing_file(tmp_path):

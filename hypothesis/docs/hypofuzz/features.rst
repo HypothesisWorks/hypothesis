@@ -17,12 +17,51 @@ to cover each branch in your code.  This adaptive approach is one of HypoFuzz's
 advantages over other fuzzing workflows - and the reason you can apply it to
 a whole test suite at a time.
 
+Each worker decides for itself which test to fuzz next, given how quickly
+every worker has been discovering coverage in each test, how long it would take
+to catch up with what they found, and which tests others are fuzzing now.
+Workers share this only through the Hypothesis database, so it makes no
+difference whether they were started together, or are on the same machine.
+
 
 HypoFuzz dashboard
 ------------------
 
 The HypoFuzz dashboard shows the current state of the fuzzing campaign overall, with a sub-page for each test
 to show more information.
+
+
+.. _hypofuzz-stability:
+
+Coverage stability
+~~~~~~~~~~~~~~~~~~
+
+HypoFuzz works best if running the same input again gives the same
+:doc:`behaviors <behavior>`.  The dashboard shows the *stability* of each test:
+the percentage of inputs for which this is true, among a sample of recently
+generated inputs which we ran a second time.
+
+- **100%**, shown as a checkmark, is stable.  We ignore a single unstable input,
+  which might just have filled a cache.
+- **85% to 99%** is "Unstable".  HypoFuzz still works, but less efficiently.
+- **Below 85%** is "Very unstable", and HypoFuzz might struggle to make progress.
+
+We show a dash until we have checked at least 20 inputs.
+
+Stability is about *coverage*, while :doc:`flakiness </tutorial/flaky>` is about
+the *outcome*.  Stability is mostly a matter of efficiency, because HypoFuzz only
+believes that an input has a new behavior if it has the same behaviors twice; but
+flakiness means that your test is broken.
+
+They often have the same causes though: anything which affects your code, but is
+not part of the input.  For stability, that includes lazy initialization and caches
+such as :func:`python:functools.lru_cache`.  Clear caches and reset other state
+inside the test function, because function-scoped fixtures are not run again for
+each input.
+
+To narrow down the cause, open the page for that test and select "Rolling"
+observations.  Click on "unstable" in the "Stability" chart to show only those
+inputs, and look for what they have in common under "Test cases".
 
 
 Fuzzer details
@@ -65,6 +104,10 @@ and more to come.
 
 Mutation logic
 ~~~~~~~~~~~~~~
+
+For each input, HypoFuzz chooses between mutating an input from the corpus and
+generating a new one from scratch, according to how quickly each has recently been
+discovering new behaviors of that test.
 
 The mutation logic is minimum-viable at the moment.  It works shockingly well,
 thanks to Hypothesis' input structure, but substantial improvements are on the

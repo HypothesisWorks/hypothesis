@@ -44,10 +44,12 @@ from inspect import (
     isclass,
     iscoroutinefunction,
     isgeneratorfunction,
+    signature,
 )
 from re import Pattern
 from types import EllipsisType, FunctionType, GenericAlias
 from typing import (
+    TYPE_CHECKING,
     Annotated,
     Any,
     Concatenate,
@@ -87,6 +89,7 @@ from hypothesis.internal.charmap import (
     categories as all_categories,
 )
 from hypothesis.internal.compat import (
+    add_note,
     ceil,
     floor,
     get_type_hints,
@@ -576,12 +579,12 @@ def fixed_dictionaries(
     """Generates a dictionary of the same type as mapping with a fixed set of
     keys mapping to strategies. ``mapping`` must be a dict subclass.
 
-    Generated values have all keys present in mapping, in iteration order,
-    with the corresponding values drawn from mapping[key].
+    Generated values have all keys present in mapping, with the corresponding
+    values drawn from mapping[key].
 
     If ``optional`` is passed, the generated value *may or may not* contain each
     key from ``optional`` and a value drawn from the corresponding strategy.
-    Generated values may contain optional keys in an arbitrary order.
+    Generated values may contain their keys in an arbitrary order.
 
     Examples from this strategy shrink by shrinking each individual value in
     the generated dictionary, and omitting optional key-value pairs.
@@ -1082,6 +1085,17 @@ def random_module() -> SearchStrategy[RandomSeeder]:
     return shared(RandomModule(), key="hypothesis.strategies.random_module()")
 
 
+class OmitArgument:
+    """Drawn in place of an argument which BuildsStrategy should not pass on, so
+    that the target uses its default value."""
+
+    def __repr__(self) -> str:
+        return "<default>"  # not valid code, so the ghostwriter won't use it
+
+
+omit_argument = OmitArgument()
+
+
 class BuildsStrategy(SearchStrategy[Ex]):
     def __init__(
         self,
@@ -1116,8 +1130,10 @@ class BuildsStrategy(SearchStrategy[Ex]):
         kwargs = {}
         for k, v in self.kwargs.items():
             with data.track_arg_label(k) as arg_label:
-                kwargs[k] = data.draw(v)
-            arg_labels |= arg_label
+                value = data.draw(v)
+            if value is not omit_argument:
+                kwargs[k] = value
+                arg_labels |= arg_label
 
         try:
             obj = self.target(*args, **kwargs)
@@ -1142,12 +1158,11 @@ class BuildsStrategy(SearchStrategy[Ex]):
                         f"of builds({self.target!r})"
                     ) from err
             if getattr(self.target, "__no_type_check__", None) is True:
-                # Note: could use PEP-678 __notes__ here.  Migrate over once we're
-                # using an `exceptiongroup` backport with support for that.
-                raise TypeError(
+                add_note(
+                    err,
                     "This might be because the @no_type_check decorator prevented "
-                    "Hypothesis from inferring a strategy for some required arguments."
-                ) from err
+                    "Hypothesis from inferring a strategy for some required arguments.",
+                )
             raise
 
         context.record_call(
@@ -1167,15 +1182,13 @@ class BuildsStrategy(SearchStrategy[Ex]):
                 pass
             return self._hole(value, f"{self!r} did not produce {value!r}")
         if isinstance(self.target, type) and dataclasses.is_dataclass(self.target):
-            # builds(MyDataclass, ...) is inspectable: positional args map to
-            # fields in declaration order, kwargs map to fields by name.
+            # builds(MyDataclass, ...) is inspectable: each argument is stored
+            # as the field of the same name.
             if not isinstance(value, self.target):
                 return Impossible(f"{value!r} is not an instance of {self.target!r}")
-            field_names = [f.name for f in dataclasses.fields(self.target)]
-            pairs = [
-                *zip(field_names, self.args, strict=False),
-                *self.kwargs.items(),
-            ]
+            pairs = self._field_strategies(value)
+            if pairs is None:
+                return self._hole(value, f"cannot tell how {self!r} sets its fields")
             choices: list[ChoiceT | ValueHole] = []
             for name, strategy in pairs:
                 sub = strategy._invert(getattr(value, name))
@@ -1187,6 +1200,42 @@ class BuildsStrategy(SearchStrategy[Ex]):
             return tuple(choices)
         # There are other special cases we could add here, in time.
         return self._hole(value, f"cannot invert {self!r} (value={value!r})")
+
+    def _field_strategies(self, value: Any) -> list[tuple[str, SearchStrategy]] | None:
+        # The field each of our strategies is drawn for, in draw order - or
+        # None if we can't be sure of that, or that every other field of value
+        # has the default it would be left with.
+        assert isinstance(self.target, type)
+        owner = next(c for c in self.target.__mro__ if "__init__" in vars(c))
+        params = vars(owner).get("__dataclass_params__")
+        if params is None or not params.init:
+            # not the __init__ which dataclasses generates
+            return None
+        fields = {f.name: f for f in dataclasses.fields(self.target)}
+        sig = signature(vars(owner)["__init__"])
+        _, *names = sig.parameters
+        if not fields.keys() >= set(names):
+            # an InitVar, which __post_init__ may do anything with
+            return None
+        try:
+            sig.bind(None, *self.args, **self.kwargs)
+        except TypeError:
+            return None
+        pairs = [*zip(names, self.args, strict=False), *self.kwargs.items()]
+        try:
+            for name in fields.keys() - dict(pairs).keys():
+                field = fields[name]
+                if field.default is not dataclasses.MISSING:
+                    default = field.default
+                elif field.default_factory is not dataclasses.MISSING:
+                    default = field.default_factory()
+                else:
+                    return None
+                if not equal_values(getattr(value, name), default):
+                    return None
+        except Exception:
+            return None
+        return pairs
 
     def do_validate(self) -> None:
         tuples(*self.args).validate()
@@ -1353,9 +1402,12 @@ def _from_type_deferred(thing: type[Ex]) -> SearchStrategy[Ex]:
     # underlying strategy wherever possible, as a form of user education, but
     # would prefer to fall back to the default "from_type(...)" repr instead of
     # "deferred(...)" for recursive types or invalid arguments.
+    from hypothesis.strategies._internal.types import is_a_union
+
     try:
         thing_repr = nicerepr(thing)
-        if hasattr(thing, "__module__"):
+        # The repr of a union already includes the module of each member.
+        if hasattr(thing, "__module__") and not is_a_union(thing):
             module_prefix = f"{thing.__module__}."
             if not thing_repr.startswith(module_prefix):
                 thing_repr = module_prefix + thing_repr
@@ -1462,8 +1514,6 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
         args = sorted(thing.__args__, key=types.type_sorting_key)  # type: ignore
         return one_of([_from_type(t) for t in args])
     if thing in types.LiteralStringTypes:
-        # We can't really cover this because it needs either
-        # typing-extensions or python3.11+ typing.
         # `LiteralString` from runtime's point of view is just a string.
         # Fallback to regular text.
         return text()  # type: ignore
@@ -1519,14 +1569,10 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
             if strategy is not NotImplemented:
                 return strategy
     except TypeError:
-        # This was originally due to a bizarre divergence in behaviour on Python 3.9.0:
-        # typing.Callable[[], foo] has __args__ = (foo,) but collections.abc.Callable
-        # has __args__ = ([], foo); and as a result is non-hashable.
-        # We've kept it because we turn out to have more type errors from... somewhere.
-        # FIXME: investigate that, maybe it should be fixed more precisely?
+        # `thing` might not be hashable, so we can't look it up.
         pass
 
-    if (hasattr(typing, "_TypedDictMeta") and type(thing) is typing._TypedDictMeta) or (
+    if type(thing) is typing._TypedDictMeta or (  # type: ignore
         hasattr(types.typing_extensions, "_TypedDictMeta")  # type: ignore
         and type(thing) is types.typing_extensions._TypedDictMeta  # type: ignore
     ):  # pragma: no cover
@@ -1544,7 +1590,7 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
             qualifiers = []
             annotations = []
             while True:
-                annotation_origin = types.extended_get_origin(annotation_type)
+                annotation_origin = get_origin(annotation_type)
                 if annotation_origin is Annotated:
                     if annotation_args := get_args(annotation_type):
                         annotation_type = annotation_args[0]
@@ -1596,12 +1642,11 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
                 f"Required keys overlap with optional keys in a TypedDict:"
                 f" {required=}, {optional=}"
             )
-        if (
-            (not anns)
-            and thing.__annotations__
-            and ".<locals>." in getattr(thing, "__qualname__", "")
-        ):
-            raise InvalidArgument("Failed to retrieve type annotations for local type")
+        if unresolved := required - anns.keys():
+            raise InvalidArgument(
+                f"Could not resolve the type annotations of {thing!r} for "
+                f"{', '.join(map(repr, sorted(unresolved)))}"
+            )
         return fixed_dictionaries(  # type: ignore
             mapping={k: v for k, v in anns.items() if k in required},
             optional={k: v for k, v in anns.items() if k in optional},
@@ -1631,7 +1676,8 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
         (k, v)
         for k, v in types._global_type_lookup.items()
         if isinstance(k, type)
-        and issubclass(k, thing)
+        # not all Protocols support issubclass()
+        and types.try_issubclass(k, thing)
         and sum(types.try_issubclass(k, typ) for typ in types._global_type_lookup) == 1
     ]
     strategies = [
@@ -1654,6 +1700,12 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
     # me arbitrary instances" so the greater variety is acceptable.
     # And if it's *too* varied, express your opinions with register_type_strategy()
     if not isabstract(thing):
+        if getattr(thing, "_is_protocol", False):
+            raise ResolutionFailed(
+                f"Could not resolve {thing!r} to a strategy, because it is a "
+                "Protocol, which cannot be instantiated. Consider using "
+                "st.register_type_strategy()"
+            )
         # If we know that builds(thing) will fail, give a better error message
         required = required_args(thing)
         if required and not (
@@ -1672,6 +1724,15 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
             hints = {}
             params = {}
 
+        # Pydantic, msgspec, etc. describe their arguments with a __signature__, where
+        # a default might be a placeholder which is not valid as an argument.  Those
+        # for default factories of dataclasses and attrs classes are valid, but
+        # would be confusing to report.
+        has_signature = getattr(thing, "__signature__", None) is not None
+        placeholders = (
+            getattr(dataclasses, "_HAS_DEFAULT_FACTORY", Parameter.empty),
+            getattr(sys.modules.get("attr"), "NOTHING", Parameter.empty),
+        )
         posonly_args = []
         kwargs = {}
         for k, p in params.items():
@@ -1682,7 +1743,10 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
             ):
                 ps = from_type_guarded(hints[k])
                 if p.default is not Parameter.empty and ps is not ...:
-                    ps = just(p.default) | ps
+                    if not (has_signature or any(p.default is x for x in placeholders)):
+                        ps = just(p.default) | ps
+                    elif p.kind is not Parameter.POSITIONAL_ONLY:
+                        ps = just(omit_argument) | ps
                 if p.kind is Parameter.POSITIONAL_ONLY:
                     # builds() doesn't infer strategies for positional args, so:
                     if ps is ...:  # pragma: no cover  # rather fiddly to test
@@ -1959,9 +2023,19 @@ def decimals(
                 ceil(math.log10(abs(val.numerator) or 1) + math.log10(val.denominator))
                 + 1
             )
-            return Context(prec=precision or 1).divide(
-                Decimal(val.numerator), val.denominator
-            )
+            # If the division is inexact, rounding to this precision might take
+            # us out of bounds, so we add digits until it doesn't.  This always
+            # terminates, because val is either strictly between the bounds, or
+            # equal to one of them and therefore has an exact decimal expansion.
+            while True:
+                result = Context(prec=precision or 1).divide(
+                    Decimal(val.numerator), val.denominator
+                )
+                if (min_value is None or min_value <= result) and (
+                    max_value is None or result <= max_value
+                ):
+                    return result
+                precision *= 2
 
         strat = fractions(min_value, max_value).map(fraction_to_decimal)
     # Compose with sampled_from for infinities and NaNs as appropriate
@@ -2061,6 +2135,25 @@ def permutations(values: Sequence[T]) -> SearchStrategy[list[T]]:
     return PermutationStrategy(values)
 
 
+def _label_from_args(name: str, args: tuple[Any, ...], label: Any) -> Any:
+    if not args:
+        return label
+    if len(args) > 1 or label is not None:
+        raise TypeError(
+            f"{name}() takes a strategy and an optional label= keyword argument, "
+            f"but got {len(args)} extra positional argument(s)"
+            + ("" if label is None else f" as well as {label=}")
+        )
+    note_deprecation(
+        f"Passing the label as a positional argument is deprecated; "
+        f"use {name}(strategy, label=...) instead.",
+        since="2026-12-24",
+        has_codemod=False,
+        stacklevel=2,
+    )
+    return args[0]
+
+
 class CompositeStrategy(SearchStrategy):
     def __init__(self, definition, args, kwargs):
         super().__init__()
@@ -2069,7 +2162,14 @@ class CompositeStrategy(SearchStrategy):
         self.kwargs = kwargs
 
     def do_draw(self, data):
-        return self.definition(data.draw, *self.args, **self.kwargs)
+        def draw(strategy: SearchStrategy[Ex], *args: Any, label: Any = None) -> Ex:
+            label = _label_from_args("draw", args, label)
+            if label is None:
+                return data.draw(strategy)
+            where = f"in @st.composite {self.definition.__name__}"
+            return _data_object(data)(strategy, label=f"{label}, {where}")
+
+        return self.definition(draw, *self.args, **self.kwargs)
 
     def calc_label(self) -> int:
         return combine_labels(
@@ -2084,13 +2184,21 @@ class DrawFn(Protocol):
 
     .. code-block:: python
 
-        def draw(strategy: SearchStrategy[Ex], label: object = None) -> Ex: ...
+        def draw(strategy: SearchStrategy[Ex], *, label: object = None) -> Ex: ...
 
         @composite
         def list_and_index(draw: DrawFn) -> tuple[int, str]:
             i = draw(integers())  # type of `i` inferred as 'int'
             s = draw(text())  # type of `s` inferred as 'str'
             return i, s
+
+    ``draw`` is API-compatible with :meth:`data.draw()
+    <hypothesis.strategies.DataObject.draw>`, so that code which draws values
+    can be shared between :func:`@composite <hypothesis.strategies.composite>`
+    strategies and tests using :func:`~hypothesis.strategies.data` - and a
+    ``data`` object can itself be called, like ``draw``.  If you
+    pass the keyword-only ``label`` argument, the drawn value is reported in
+    the output of a failing test case, just like a labelled ``data.draw()``.
     """
 
     def __init__(self):
@@ -2103,7 +2211,7 @@ class DrawFn(Protocol):
     # We define this as a callback protocol because a simple typing.Callable is
     # insufficient to fully represent the interface, due to the optional `label`
     # parameter.
-    def __call__(self, strategy: SearchStrategy[Ex], label: object = None) -> Ex:
+    def __call__(self, strategy: SearchStrategy[Ex], *, label: object = None) -> Ex:
         raise NotImplementedError
 
 
@@ -2483,8 +2591,11 @@ class DataObject:
     def __repr__(self) -> str:
         return "data(...)"
 
-    def draw(self, strategy: SearchStrategy[Ex], label: Any = None) -> Ex:
-        """Like :obj:`~hypothesis.strategies.DrawFn`."""
+    def __call__(self, strategy: SearchStrategy[Ex], *, label: Any = None) -> Ex:
+        """Equivalent to :meth:`~hypothesis.strategies.DataObject.draw`, so that
+        a ``data`` object can be used anywhere that expects the ``draw`` function
+        of a :func:`@composite <hypothesis.strategies.composite>` strategy.
+        """
         check_strategy(strategy, "strategy")
         self.count += 1
         desc = f"Draw {self.count}{'' if label is None else f' ({label})'}"
@@ -2507,12 +2618,35 @@ class DataObject:
             note(printer.getvalue())
         return result
 
+    if TYPE_CHECKING:
+        draw = __call__
+    else:
+
+        def draw(self, strategy, *args, label=None):
+            """Draw a value from ``strategy``.  If the keyword-only ``label`` is
+            given, it is used to identify this draw in the output of a failing
+            test case.
+
+            This has the same signature as the ``draw`` function passed to
+            :func:`@composite <hypothesis.strategies.composite>` strategies -
+            see :obj:`~hypothesis.strategies.DrawFn` - so that code which draws
+            values can be shared between the two.
+            """
+            return self(strategy, label=_label_from_args("data.draw", args, label))
+
+        # Positional labels are deprecated, so we don't document them.
+        draw.__signature__ = get_signature(__call__)
+
+
+def _data_object(data: ConjectureData) -> DataObject:
+    if data._shared_data_strategy is None:
+        data._shared_data_strategy = DataObject(data)
+    return data._shared_data_strategy
+
 
 class DataStrategy(SearchStrategy):
     def do_draw(self, data):
-        if data._shared_data_strategy is None:
-            data._shared_data_strategy = DataObject(data)
-        return data._shared_data_strategy
+        return _data_object(data)
 
     def __repr__(self) -> str:
         return "data()"
@@ -2587,6 +2721,11 @@ def data() -> SearchStrategy[DataObject]:
         Failing test case: test_draw_sequentially(data=data(...))
         Draw 1 (First number): 0
         Draw 2 (Second number): 0
+
+    You can also call ``data(...)`` directly, with the same arguments as
+    ``data.draw(...)``.  This makes ``data`` interchangeable with the ``draw``
+    function of a |st.composite| strategy, so that you can share helper
+    functions which draw values between the two.
 
     Examples from this strategy shrink by shrinking the output of each draw call.
     """

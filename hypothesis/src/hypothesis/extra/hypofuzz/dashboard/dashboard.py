@@ -12,6 +12,7 @@
 
 import math
 import socket
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,12 @@ from hypothesis.extra.hypofuzz.dashboard.websocket import (
     websockets,
 )
 from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
+from hypothesis.extra.hypofuzz.utils import perf_counter
+
+# How often in seconds to look in the database for changes to each test which we
+# weren't told about.
+REFRESH_INTERVAL = 5 * 60
+_refreshing = trio.Lock()
 
 
 async def serve_app(app: Any, host: str, port: int) -> None:
@@ -63,6 +70,29 @@ async def load_initial_state(fuzz_target: FuzzTarget) -> None:
         # of reports as they're loaded, etc. Would need trio.from_thread inside
         # state.load_initial_state.
         await websocket.send_tests({test.nodeid: test})
+    await refresh(fuzz_target.database_key)
+
+
+async def refresh(database_key: bytes) -> None:
+    for db_event in await trio.to_thread.run_sync(state.missed_events, database_key):
+        event = state.dashboard_event(db_event)
+        if event is not None:
+            await broadcast_event(event)
+
+
+async def load_and_refresh(fuzz_target: FuzzTarget) -> None:
+    await load_initial_state(fuzz_target)
+    while True:
+        await trio.sleep(REFRESH_INTERVAL)
+        async with _refreshing:
+            start = perf_counter()
+            try:
+                await refresh(fuzz_target.database_key)
+            except Exception:
+                # the database might be back by the next time we try
+                traceback.print_exc()
+            # so that we spend most of our time on serving the dashboard
+            await trio.sleep(10 * (perf_counter() - start))
 
 
 async def run_dashboard(port: int, host: str) -> None:
@@ -85,17 +115,13 @@ async def run_dashboard(port: int, host: str) -> None:
         else:
             send_channel.send_nowait(event)
 
-    # Any database events that get submitted while we're computing initial state
-    # won't be displayed until a dashboard restart. We could solve this by adding the
-    # listener first, then storing reports in a queue, to be resolved after
-    # computing initial state.
-    #
-    # For now this is an acceptable loss.
+    # We ignore events for each test until we've loaded it, and then look for what
+    # we missed.
     state.db._db.add_listener(send_nowait_from_anywhere)
 
     async with trio.open_nursery() as nursery:
         for fuzz_target in state.COLLECTION_RESULT.fuzz_targets:
-            nursery.start_soon(load_initial_state, fuzz_target)
+            nursery.start_soon(load_and_refresh, fuzz_target)
 
         nursery.start_soon(serve_app, app, host, port)
         nursery.start_soon(handle_event, receive_channel)
