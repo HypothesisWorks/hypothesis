@@ -856,6 +856,26 @@ def test_provider_observability_config():
     assert all(o.coverage is None for o in observations)
 
 
+@temp_register_backend("observation_config", ConfigObservationProvider)
+def test_provider_observability_config_merges_with_list_of_callbacks():
+    observations = []
+
+    @given(st.integers())
+    @settings(
+        backend="observation_config",
+        max_examples=5,
+        observability=ObservabilityConfig(callbacks=[observations.append]),
+    )
+    def f(n):
+        pass
+
+    ConfigObservationProvider.observations.clear()
+    f()
+
+    assert observations
+    assert ConfigObservationProvider.observations
+
+
 class DeprecatedCallbackProvider(TrivialProvider):
     add_observability_callback = True
     observations: ClassVar[list[Observation]] = []

@@ -189,6 +189,10 @@ class ObservabilityConfig:
     choices: bool = False
     callbacks: tuple[CallbackThreadT, ...] = (deliver_to_file,)
 
+    def __post_init__(self) -> None:
+        # accept any iterable of callbacks, e.g. a list
+        object.__setattr__(self, "callbacks", tuple(self.callbacks))
+
     def __or__(self, other: "ObservabilityConfig | None") -> "ObservabilityConfig":
         """
         The union of two configs collects the union of what either config
