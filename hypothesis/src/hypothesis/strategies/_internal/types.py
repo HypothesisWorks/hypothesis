@@ -64,14 +64,6 @@ try:
 except ImportError:
     typing_extensions = cast(Any, None)
 
-try:
-    from typing import _AnnotatedAlias  # type: ignore
-except ImportError:
-    try:
-        from typing_extensions import _AnnotatedAlias
-    except ImportError:
-        _AnnotatedAlias = ()
-
 TypeAliasTypes: tuple = ()
 try:
     TypeAliasTypes += (typing.TypeAliasType,)
@@ -147,16 +139,6 @@ try:
     LiteralStringTypes += (typing_extensions.LiteralString,)
 except AttributeError:
     pass  # `typing_extensions` might not be installed
-
-
-# We need this function to use `get_origin` on 3.8 for types added later:
-# in typing-extensions, so we prefer this function over regular `get_origin`
-# when unwrapping `TypedDict`'s annotations.
-try:
-    extended_get_origin = typing_extensions.get_origin
-except AttributeError:
-    # `typing_extensions` might not be installed, in this case - fallback:
-    extended_get_origin = get_origin
 
 
 # Used on `TypeVar` objects with no default:
@@ -397,7 +379,7 @@ def is_typing_literal(thing: object) -> bool:
 
 def is_annotated_type(thing: object) -> bool:
     return (
-        isinstance(thing, _AnnotatedAlias)
+        isinstance(thing, typing._AnnotatedAlias)  # type: ignore
         and getattr(thing, "__args__", None) is not None
     )
 
@@ -657,16 +639,7 @@ def from_typing_type(thing):
     if get_origin(thing) == typing.Final:
         return st.one_of([st.from_type(t) for t in thing.__args__])
     if is_typing_literal(thing):
-        args_dfs_stack = list(thing.__args__)
-        literals = []
-        while args_dfs_stack:
-            arg = args_dfs_stack.pop()
-            if is_typing_literal(arg):  # pragma: no cover
-                # Python 3.10+ flattens for us when constructing Literal objects
-                args_dfs_stack.extend(reversed(arg.__args__))
-            else:
-                literals.append(arg)
-        return st.sampled_from(literals)
+        return st.sampled_from(thing.__args__)
     if is_annotated_type(thing):
         return find_annotated_strategy(thing)
 
@@ -700,8 +673,7 @@ def from_typing_type(thing):
     # Drop some unusual cases for simplicity, including tuples or its
     # subclasses (e.g. namedtuple)
     if len(mapping) > 1:
-        _Environ = getattr(os, "_Environ", None)
-        mapping.pop(_Environ, None)
+        mapping.pop(os._Environ, None)
 
     tuple_types = [
         t
@@ -1338,11 +1310,6 @@ def resolve_Callable(thing):
         return st.functions()
 
     *args_types, return_type = thing.__args__
-
-    # Note that a list can only appear in __args__ under Python 3.9 with the
-    # collections.abc version; see https://bugs.python.org/issue42195
-    if len(args_types) == 1 and isinstance(args_types[0], list):
-        args_types = tuple(args_types[0])  # pragma: no cover
 
     pep612 = ConcatenateTypes + ParamSpecTypes
     for arg in args_types:

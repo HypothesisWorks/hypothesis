@@ -11,7 +11,7 @@
 import pytest
 
 from hypothesis._settings import _CI_VARS
-from hypothesis.internal.compat import WINDOWS, escape_unicode_characters
+from hypothesis.internal.compat import WINDOWS
 
 pytest_plugins = "pytester"
 
@@ -67,7 +67,7 @@ def test_output_emitting_unicode(testdir, monkeypatch):
     )
     out = "\n".join(result.stdout.lines)
     assert "test_emits_unicode" in out
-    assert chr(1001) in out or escape_unicode_characters(chr(1001)) in out
+    assert chr(1001) in out or r"\u03e9" in out
     assert result.ret == 0
 
 

@@ -35,7 +35,7 @@ from sortedcontainers import SortedSet
 
 from hypothesis.errors import HypothesisWarning, StopTest
 from hypothesis.internal.cache import LRUCache
-from hypothesis.internal.compat import WINDOWS, int_from_bytes
+from hypothesis.internal.compat import WINDOWS
 from hypothesis.internal.conjecture.choice import (
     ChoiceConstraintsT,
     ChoiceT,
@@ -1232,7 +1232,7 @@ class BytestringProvider(PrimitiveProvider):
         buf[0] &= BYTE_MASKS[n % 8]
         buf = bytes(buf)
         self.drawn += buf
-        return int_from_bytes(buf)
+        return int.from_bytes(buf, "big")
 
     def draw_boolean(
         self,
@@ -1358,13 +1358,13 @@ class URandom(Random):
     def getrandbits(self, k: int) -> int:
         assert k >= 0
         size = bits_to_bytes(k)
-        n = int_from_bytes(self._urandom(size))
+        n = int.from_bytes(self._urandom(size), "big")
         # trim excess bits
         return n >> (size * 8 - k)
 
     def random(self) -> float:
         # adapted from random.SystemRandom.random
-        return (int_from_bytes(self._urandom(7)) >> 3) * (2**-53)
+        return (int.from_bytes(self._urandom(7), "big") >> 3) * (2**-53)
 
 
 class URandomProvider(HypothesisProvider):

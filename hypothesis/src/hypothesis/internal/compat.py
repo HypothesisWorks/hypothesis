@@ -8,7 +8,6 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
-import codecs
 import copy
 import dataclasses
 import inspect
@@ -61,18 +60,6 @@ def add_note(exc, note):
         pass  # give up, might be e.g. a frozen dataclass
 
 
-def escape_unicode_characters(s: str) -> str:
-    return codecs.encode(s, "unicode_escape").decode("ascii")
-
-
-def int_from_bytes(data: bytes | bytearray) -> int:
-    return int.from_bytes(data, "big")
-
-
-def int_to_bytes(i: int, size: int) -> bytes:
-    return i.to_bytes(size, "big")
-
-
 def int_to_byte(i: int) -> bytes:
     return bytes([i])
 
@@ -88,7 +75,7 @@ def is_typed_named_tuple(cls: type) -> bool:
     return (
         issubclass(cls, tuple)
         and hasattr(cls, "_fields")
-        and (hasattr(cls, "_field_types") or hasattr(cls, "__annotations__"))
+        and hasattr(cls, "__annotations__")
     )
 
 

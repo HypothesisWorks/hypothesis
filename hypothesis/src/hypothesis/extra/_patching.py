@@ -150,8 +150,7 @@ class AddExamplesCodemod(VisitorBasedCodemodCommand):
         kept = [
             d
             for d in updated_node.decorators
-            # `findall()` to see through the identity function workaround on py38
-            if not m.findall(d, self.strip_matching)
+            if not m.matches(d.decorator, self.strip_matching)
         ]
         code_for_node = cst.Module([]).code_for_node
         existing = {code_for_node(d.decorator) for d in kept}

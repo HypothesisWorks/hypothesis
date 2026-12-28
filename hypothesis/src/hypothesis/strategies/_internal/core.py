@@ -89,6 +89,7 @@ from hypothesis.internal.charmap import (
     categories as all_categories,
 )
 from hypothesis.internal.compat import (
+    add_note,
     ceil,
     floor,
     get_type_hints,
@@ -1157,12 +1158,11 @@ class BuildsStrategy(SearchStrategy[Ex]):
                         f"of builds({self.target!r})"
                     ) from err
             if getattr(self.target, "__no_type_check__", None) is True:
-                # Note: could use PEP-678 __notes__ here.  Migrate over once we're
-                # using an `exceptiongroup` backport with support for that.
-                raise TypeError(
+                add_note(
+                    err,
                     "This might be because the @no_type_check decorator prevented "
-                    "Hypothesis from inferring a strategy for some required arguments."
-                ) from err
+                    "Hypothesis from inferring a strategy for some required arguments.",
+                )
             raise
 
         context.record_call(
@@ -1578,7 +1578,7 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
         # FIXME: investigate that, maybe it should be fixed more precisely?
         pass
 
-    if (hasattr(typing, "_TypedDictMeta") and type(thing) is typing._TypedDictMeta) or (
+    if type(thing) is typing._TypedDictMeta or (  # type: ignore
         hasattr(types.typing_extensions, "_TypedDictMeta")  # type: ignore
         and type(thing) is types.typing_extensions._TypedDictMeta  # type: ignore
     ):  # pragma: no cover
@@ -1596,7 +1596,7 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
             qualifiers = []
             annotations = []
             while True:
-                annotation_origin = types.extended_get_origin(annotation_type)
+                annotation_origin = get_origin(annotation_type)
                 if annotation_origin is Annotated:
                     if annotation_args := get_args(annotation_type):
                         annotation_type = annotation_args[0]

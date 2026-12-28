@@ -78,7 +78,6 @@ from hypothesis.internal.compat import (
     add_note,
     bad_django_TestCase,
     get_type_hints,
-    int_from_bytes,
 )
 from hypothesis.internal.conjecture.choice import ChoiceT
 from hypothesis.internal.conjecture.data import ConjectureData, Status
@@ -748,7 +747,7 @@ def get_random_for_wrapped_test(test, wrapped_test):
                 HypothesisWarning,
                 stacklevel=3,
             )
-        return Random(int_from_bytes(function_digest(test)))
+        return Random(int.from_bytes(function_digest(test), "big"))
 
     if global_force_seed is not None:
         return Random(global_force_seed)
