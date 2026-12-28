@@ -1068,8 +1068,10 @@ def test_supportscast_types_support_protocol_or_are_castable(protocol, typ, data
     # check that we aren't somehow generating instances of the protocol itself
     assert value.__class__ != protocol
     # test values drawn from the protocol types either support the protocol
-    # or can be cast to typ
-    assert issubclass(type(value), protocol) or types.can_cast(typ, value)
+    # or can be cast to typ, except that integers may be too large for a complex
+    if not issubclass(type(value), protocol):
+        with contextlib.suppress(OverflowError):
+            typ(value)
 
 
 def test_can_cast():
