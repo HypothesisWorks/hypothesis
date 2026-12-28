@@ -193,7 +193,7 @@ def _test_for_reports(reports, *, database_key: bytes = b"", nodeid: str = "") -
         database_key=database_key,
         nodeid=nodeid,
         rolling_observations=[],
-        corpus_observations=[],
+        corpus_observations={},
         reports_by_worker=reports_by_worker,
         failures={},
         fatal_failure=None,

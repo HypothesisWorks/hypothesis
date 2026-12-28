@@ -70,6 +70,10 @@ def _check_observation(observation: Observation) -> None:
     assert isinstance(observation.metadata, ObservationMetadata)
 
 
+def choices_hash(choices: HashableIterable[ChoiceT] | bytes) -> bytes:
+    return hashlib.sha1(_choices_bytes(choices)).digest()
+
+
 def corpus_observation_key(
     key: bytes, choices: HashableIterable[ChoiceT] | bytes
 ) -> bytes:
@@ -84,9 +88,11 @@ def _choices_bytes(choices: HashableIterable[ChoiceT] | bytes) -> bytes:
 # choices can compare bytes to an int, which is an error under `python -bb`.
 @lru_cache(maxsize=512)
 def _corpus_observation_key(key: bytes, choices_bytes: bytes) -> bytes:
-    return (
-        key + corpus_key + b"." + hashlib.sha1(choices_bytes).digest() + b".observation"
-    )
+    return _corpus_observation_key_from_hash(key, choices_hash(choices_bytes))
+
+
+def _corpus_observation_key_from_hash(key: bytes, choices_hash: bytes) -> bytes:
+    return key + corpus_key + b"." + choices_hash + b".observation"
 
 
 def _failure_postfix(*, state: FailureState) -> bytes:
@@ -125,7 +131,7 @@ def _failure_observation_key(
         + failures_key
         + _failure_observation_postfix(state=state)
         + b"."
-        + hashlib.sha1(choices_bytes).digest()
+        + choices_hash(choices_bytes)
         + b".observation"
     )
 
@@ -304,7 +310,17 @@ class CorpusObservationEntry(DatabaseEntry):
         key: bytes,
         choices: HashableIterable[ChoiceT] | bytes,
     ) -> Iterable[Observation]:
-        for value in self.db.fetch(corpus_observation_key(key, choices)):
+        return self._fetch_full_key(corpus_observation_key(key, choices))
+
+    def fetch_all_by_hash(
+        self, key: bytes, choices_hash: bytes
+    ) -> Iterable[Observation]:
+        return self._fetch_full_key(
+            _corpus_observation_key_from_hash(key, choices_hash)
+        )
+
+    def _fetch_full_key(self, full_key: bytes) -> Iterable[Observation]:
+        for value in self.db.fetch(full_key):
             if observation := Observation.from_json(value):
                 yield observation
 
@@ -573,6 +589,9 @@ class DatabaseEvent:
     database_key: bytes
     key: DatabaseEventKey
     value: Any
+    # For the observation of a choice sequence, the hash of those choices. Unlike
+    # the value, we always know this when something is deleted.
+    choices_hash: bytes | None = None
 
     # depends on hypothesis.internal.reflection.function_digest, which uses
     # hashlib.sha384 (384 bits = 48 bytes)
@@ -620,6 +639,11 @@ class DatabaseEvent:
             database_key=database_key,
             key=matched_entry.key,
             value=value,
+            choices_hash=(
+                full_key.removesuffix(b".observation")[-hashlib.sha1().digest_size :]
+                if full_key.endswith(b".observation")
+                else None
+            ),
         )
 
 

@@ -155,7 +155,10 @@ class OverviewWebsocket(HypofuzzWebsocket):
 
     async def on_event(self, event: DashboardEventT) -> None:
         # skip observations to the websocket page
-        if event.type in [DashboardEventType.ADD_OBSERVATIONS]:
+        if event.type in [
+            DashboardEventType.ADD_OBSERVATIONS,
+            DashboardEventType.REMOVE_CORPUS_OBSERVATIONS,
+        ]:
             return
         await self.send_event(event)
 
@@ -201,7 +204,7 @@ class TestWebsocket(HypofuzzWebsocket):
         # then its observations.
         for obs_type, observations in [
             ("rolling", test.rolling_observations),
-            ("corpus", test.corpus_observations),
+            ("corpus", test.all_corpus_observations),
         ]:
             await self.send_event(
                 AddObservationsEvent(
@@ -218,6 +221,7 @@ class TestWebsocket(HypofuzzWebsocket):
         if event.type not in [
             DashboardEventType.ADD_REPORTS,
             DashboardEventType.ADD_OBSERVATIONS,
+            DashboardEventType.REMOVE_CORPUS_OBSERVATIONS,
             DashboardEventType.ADD_FAILURES,
             DashboardEventType.SET_FAILURES,
             DashboardEventType.TEST_LOAD_FINISHED,
