@@ -970,10 +970,9 @@ def datetimes(
     You can construct your own, though we recommend using one of these built-in
     strategies:
 
-    * with the standard library: :func:`hypothesis.strategies.timezones`;
+    * with the standard library: :func:`hypothesis.strategies.timezones`; or
     * with :pypi:`dateutil <python-dateutil>`:
-      :func:`hypothesis.extra.dateutil.timezones`; or
-    * with :pypi:`pytz`: :func:`hypothesis.extra.pytz.timezones`.
+      :func:`hypothesis.extra.dateutil.timezones`.
 
     You may pass ``allow_imaginary=False`` to filter out "imaginary" datetimes
     which did not (or will not) occur due to daylight savings, leap seconds,

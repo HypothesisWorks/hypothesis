@@ -28,7 +28,7 @@ from hypothesis.strategies._internal.datetime import (
 from hypothesis.strategies._internal.lazy import unwrap_strategies
 
 from tests.common.debug import assert_all_examples, find_any, minimal
-from tests.common.utils import Why, xfail_on_crosshair
+from tests.common.utils import Why, validate_deprecation, xfail_on_crosshair
 
 with warnings.catch_warnings():
     if sys.version_info[:2] >= (3, 12):
@@ -38,7 +38,14 @@ with warnings.catch_warnings():
     import pytz
     from dateutil.tz import datetime_exists
 
-from hypothesis.extra.pytz import timezones
+from hypothesis.extra import pytz as pytz_extra
+from hypothesis.extra.pytz import _timezones as timezones
+
+
+def test_public_strategy_is_deprecated():
+    for _ in range(2):  # i.e. we don't only warn on a cache miss
+        with validate_deprecation():
+            assert pytz_extra.timezones() is timezones()
 
 
 def test_utc_is_minimal():
