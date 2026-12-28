@@ -50,7 +50,7 @@ def timezones() -> st.SearchStrategy[dt.tzinfo]:
     note_deprecation(
         "hypothesis.extra.pytz is deprecated. Use hypothesis.strategies.timezones(), "
         "which generates zoneinfo.ZoneInfo timezones, instead.",
-        since="RELEASEDAY",
+        since="2026-12-28",
         has_codemod=False,
     )
     return _timezones()
