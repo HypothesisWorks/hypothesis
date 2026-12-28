@@ -13,7 +13,6 @@ import math
 from collections.abc import Mapping, Sequence
 from datetime import date, timedelta
 from typing import (
-    TYPE_CHECKING,
     Any,
     Literal,
     TypeVar,
@@ -25,6 +24,7 @@ from typing import (
 )
 
 import numpy as np
+from numpy.typing import ArrayLike, DTypeLike, NDArray
 
 from hypothesis import strategies as st
 from hypothesis.errors import HypothesisException, InvalidArgument
@@ -73,12 +73,6 @@ def _try_import(mod_name: str, attr_name: str) -> Any:
         return None
 
 
-if TYPE_CHECKING:
-    from numpy.typing import DTypeLike, NDArray
-else:
-    NDArray = _try_import("numpy.typing", "NDArray")
-
-ArrayLike = _try_import("numpy.typing", "ArrayLike")
 _NestedSequence = _try_import("numpy._typing._nested_sequence", "_NestedSequence")
 _SupportsArray = _try_import("numpy._typing._array_like", "_SupportsArray")
 
@@ -107,9 +101,6 @@ __all__ = [
 ]
 
 TIME_RESOLUTIONS = ("Y", "M", "D", "h", "m", "s", "ms", "us", "ns", "ps", "fs", "as")
-
-# See https://github.com/HypothesisWorks/hypothesis/pull/3394 and linked discussion.
-NP_FIXED_UNICODE = tuple(int(x) for x in np.__version__.split(".")[:2]) >= (1, 19)
 
 
 def _reject_dtype_class(dtype: object) -> None:
@@ -225,7 +216,7 @@ def from_dtype(
     elif dtype.kind == "U":
         # Encoded in UTF-32 (four bytes/codepoint) and null-terminated
         max_size = (dtype.itemsize or 0) // 4 or None
-        if NP_FIXED_UNICODE and "alphabet" not in kwargs:
+        if "alphabet" not in kwargs:
             kwargs["alphabet"] = st.characters()
         result = st.text(**compat_kw("alphabet", "min_size", max_size=max_size)).filter(
             lambda b: b[-1:] != "\0"
@@ -1490,7 +1481,7 @@ def _from_type(thing: type[Ex]) -> st.SearchStrategy[Ex] | None:
             nested_dtypes(),
         )
 
-    if thing == ArrayLike:
+    if thing == ArrayLike:  # type: ignore[comparison-overlap]
         # We override the default type resolution to ensure the "coercible to
         # array" contract is honoured. See
         # https://github.com/HypothesisWorks/hypothesis/pull/3670#issuecomment-1578140422.

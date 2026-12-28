@@ -75,10 +75,7 @@ class Ordering(Shrinker):
                 <= self.key(self.current[i])
                 <= self.key(self.current[i + 1])
             ):
-                # The `continue` line is optimised out of the bytecode on
-                # CPython >= 3.7 (https://bugs.python.org/issue2506) and on
-                # PyPy, and so coverage cannot tell that it has been taken.
-                continue  # pragma: no cover
+                continue
 
             def can_sort(a, b):
                 if a < 0 or b > len(self.current):

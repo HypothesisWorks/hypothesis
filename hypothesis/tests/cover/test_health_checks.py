@@ -17,7 +17,6 @@ import pytest
 from hypothesis import HealthCheck, given, settings, strategies as st
 from hypothesis.control import assume, current_build_context
 from hypothesis.errors import FailedHealthCheck, InvalidArgument
-from hypothesis.internal.compat import int_from_bytes
 from hypothesis.stateful import (
     RuleBasedStateMachine,
     initialize,
@@ -113,7 +112,7 @@ def test_filtering_everything_fails_a_health_check():
 
 class fails_regularly(SearchStrategy):
     def do_draw(self, data):
-        b = int_from_bytes(data.draw_bytes(2, 2))
+        b = int.from_bytes(data.draw_bytes(2, 2), "big")
         assume(b == 3)
 
 

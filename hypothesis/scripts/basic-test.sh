@@ -45,8 +45,11 @@ $PYTEST tests/typing_extensions/
 pip uninstall -y typing_extensions
 
 pip install ".[lark]"
-pip install "$(grep -m 1 -oE 'lark>=([0-9.]+)' ../hypothesis/pyproject.toml | tr '>' =)"
-$PYTEST -Wignore tests/lark/
+if [ "$(python -c 'import sys; print(sys.version_info[:2] < (3, 15))')" = "True" ] ; then
+  # lark < 1.1.3 imports sre_parse, which was removed in Python 3.15
+  pip install "$(grep -m 1 -oE 'lark>=([0-9.]+)' ../hypothesis/pyproject.toml | tr '>' =)"
+  $PYTEST -Wignore tests/lark/
+fi
 pip install "$(grep 'lark==' ../requirements/coverage.txt)"
 $PYTEST tests/lark/
 pip uninstall -y lark

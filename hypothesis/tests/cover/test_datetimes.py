@@ -309,7 +309,7 @@ def test_tricky_path_is_skipped_when_provably_fruitless():
 def test_fixed_offset_timezones_has_no_interesting_instants():
     # A fixed-offset timezone has no transitions
     instants, nearest = _interesting_instants(
-        dt.timezone.utc, dt.datetime(2016, 1, 1), dt.datetime(2018, 1, 1)
+        dt.UTC, dt.datetime(2016, 1, 1), dt.datetime(2018, 1, 1)
     )
     assert instants == (dt.datetime(2017, 1, 1),)
     assert nearest == 0
@@ -347,7 +347,7 @@ def test_interesting_instants_near_datetime_min():
     assert _interesting_instants(_EarlyTransitionTimezone(), lo, hi) == ((), 0)
 
 
-UTC = dt.timezone.utc
+UTC = dt.UTC
 fixed_offsets = st.builds(
     dt.timezone, st.timedeltas(dt.timedelta(hours=-23), dt.timedelta(hours=23))
 )

@@ -22,8 +22,6 @@ def test_to_be_skipped(xs):
     # which we know to propagate immediately...
     if xs == 0:
         pytest.skip()
-    # But the pytest 3.0 internals don't have such an exception, so we keep
-    # going and raise a BaseExceptionGroup error.  Ah well.
     else:
         assert xs == 0
 """

@@ -1090,10 +1090,6 @@ if np is not None:  # pragma: no branch  # numpy is a hard requirement of our te
         Ensures all attributes are Python scalars and not NumPy scalars. This
         lets us ignore corner cases with how NumPy scalars operate, such as
         NumPy floats breaking our next_down() util.
-
-        Also ensures the finfo obj has the smallest_normal attribute. NumPy only
-        introduced it in v1.21.1, so we just use the equivalent tiny attribute
-        to keep mocking with older versions working.
         """
         _finfo = np.finfo(dtype)  # type: ignore[call-overload]
         return FloatInfo(
@@ -1101,7 +1097,7 @@ if np is not None:  # pragma: no branch  # numpy is a hard requirement of our te
             float(_finfo.eps),
             float(_finfo.max),
             float(_finfo.min),
-            float(_finfo.tiny),
+            float(_finfo.smallest_normal),
         )
 
     mock_xp = SimpleNamespace(

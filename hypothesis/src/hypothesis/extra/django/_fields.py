@@ -11,9 +11,8 @@
 import re
 import string
 from collections.abc import Callable
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from functools import lru_cache
 from typing import Any, TypeAlias, Union
 
 import django
@@ -63,23 +62,6 @@ def integers_for_field(min_value, max_value):
         return st.integers(*bounds_from_validators(field, min_value, max_value))
 
     return inner
-
-
-@lru_cache
-def timezones():
-    # From Django 4.0, the default is to use zoneinfo instead of pytz.
-    assert getattr(django.conf.settings, "USE_TZ", False)
-    if django.VERSION < (5, 0, 0) and getattr(
-        django.conf.settings, "USE_DEPRECATED_PYTZ", True
-    ):
-        # Our coverage-measured test suite only runs against Django >= 5.0,
-        # so this branch is unreachable there; it remains covered by our
-        # older, non-coverage-measured Django test jobs.
-        from hypothesis.extra.pytz import timezones  # pragma: no cover
-    else:
-        from hypothesis.strategies import timezones
-
-    return timezones()
 
 
 # Mapping of field types, to strategy objects or functions of (type) -> strategy
@@ -139,11 +121,11 @@ def _for_date(field):
 def _for_datetime(field):
     if getattr(django.conf.settings, "USE_TZ", False):
         # avoid https://code.djangoproject.com/ticket/35683
-        min_value = datetime.min.replace(tzinfo=timezone.utc) + timedelta(days=1)
-        max_value = datetime.max.replace(tzinfo=timezone.utc) - timedelta(days=1)
+        min_value = datetime.min.replace(tzinfo=UTC) + timedelta(days=1)
+        max_value = datetime.max.replace(tzinfo=UTC) - timedelta(days=1)
         return st.datetimes(
             *bounds_from_validators(field, min_value, max_value),
-            timezones=timezones(),
+            timezones=st.timezones(),
         )
     return st.datetimes(*bounds_from_validators(field, datetime.min, datetime.max))
 
@@ -165,14 +147,14 @@ def using_sqlite():
 def _for_model_time(field):
     # SQLITE supports TZ-aware datetimes, but not TZ-aware times.
     if getattr(django.conf.settings, "USE_TZ", False) and not using_sqlite():
-        return st.times(timezones=timezones())
+        return st.times(timezones=st.timezones())
     return st.times()
 
 
 @register_for(df.TimeField)
 def _for_form_time(field):
     if getattr(django.conf.settings, "USE_TZ", False):
-        return st.times(timezones=timezones())
+        return st.times(timezones=st.timezones())
     return st.times()
 
 

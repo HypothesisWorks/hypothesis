@@ -1185,6 +1185,18 @@ def test_repr_passthrough(typ, repr_):
     assert repr(st.from_type(typ)) == repr_
 
 
+def test_resolves_generic_pattern():
+    assert_simple_property(
+        from_type(typing.Pattern[typing.AnyStr]), lambda p: isinstance(p, re.Pattern)
+    )
+
+
+def test_resolves_LiteralString():
+    assert_simple_property(
+        from_type(typing.LiteralString), lambda s: isinstance(s, str)
+    )
+
+
 class TreeForwardRefs(typing.NamedTuple):
     val: int
     l: typing.Optional["TreeForwardRefs"]

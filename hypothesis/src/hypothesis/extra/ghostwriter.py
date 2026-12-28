@@ -593,7 +593,7 @@ def _assert_eq(style: str, a: str, b: str) -> str:
 
 def _imports_for_object(obj):
     """Return the imports for `obj`, which may be empty for e.g. lambdas"""
-    if type(obj) is getattr(types, "UnionType", object()):
+    if isinstance(obj, types.UnionType):
         imports = set().union(*map(_imports_for_object, obj.__args__))
         return {imp if isinstance(imp, str) else imp[0] for imp in imports}
     if isinstance(obj, (re.Pattern, re.Match)):

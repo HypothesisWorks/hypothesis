@@ -25,6 +25,7 @@ import os
 import sys
 import warnings
 from fnmatch import fnmatch
+from importlib.metadata import version
 from inspect import signature
 
 import _hypothesis_globals
@@ -373,10 +374,11 @@ else:
             # If there's an HTML report, include our summary stats for each test
             pytest_html = item.config.pluginmanager.get_plugin("html")
             if pytest_html is not None:  # pragma: no cover
-                report.extra = [
-                    *getattr(report, "extra", []),
-                    pytest_html.extras.text(stats, name="Hypothesis stats"),
-                ]
+                # pytest-html 4.0 renamed this attribute, and deprecated the old name
+                major = int(version("pytest-html").split(".")[0])
+                attr = "extras" if major >= 4 else "extra"
+                extra = pytest_html.extras.text(stats, name="Hypothesis stats")
+                setattr(report, attr, [*getattr(report, attr, []), extra])
 
         # This doesn't intrinsically have anything to do with the terminalreporter;
         # we're just cargo-culting a way to get strings back to a single function

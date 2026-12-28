@@ -16,7 +16,7 @@ import sys
 import tarfile
 import tomllib
 import zipfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import requests
 
@@ -56,7 +56,7 @@ def release_date_string():
     through a release."""
     global __RELEASE_DATE_STRING
     if __RELEASE_DATE_STRING is None:
-        __RELEASE_DATE_STRING = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        __RELEASE_DATE_STRING = datetime.now(UTC).strftime("%Y-%m-%d")
     return __RELEASE_DATE_STRING
 
 

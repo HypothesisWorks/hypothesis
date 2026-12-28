@@ -11,7 +11,7 @@
 import pytest
 
 from hypothesis._settings import _CI_VARS
-from hypothesis.internal.compat import WINDOWS, escape_unicode_characters
+from hypothesis.internal.compat import WINDOWS
 
 pytest_plugins = "pytester"
 
@@ -67,7 +67,7 @@ def test_output_emitting_unicode(testdir, monkeypatch):
     )
     out = "\n".join(result.stdout.lines)
     assert "test_emits_unicode" in out
-    assert chr(1001) in out or escape_unicode_characters(chr(1001)) in out
+    assert chr(1001) in out or r"\u03e9" in out
     assert result.ret == 0
 
 
@@ -104,8 +104,7 @@ def test_healthcheck_traceback_is_hidden(testdir, monkeypatch):
     timeout_token = ": FailedHealthCheck"
     def_line = get_line_num(def_token, lines)
     timeout_line = get_line_num(timeout_token, lines)
-    # 16 on pytest 8.4.0 combined with py3{9, 10} or 3.13 free-threading (but
-    # not with 3.13 normal??)
+    # varies between versions of Python and pytest
     assert timeout_line - def_line in {15, 16}
 
 

@@ -18,7 +18,7 @@ import tempfile
 import warnings
 import weakref
 from collections.abc import Callable, Iterable
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from hashlib import sha384
 from os import PathLike, getenv
@@ -1034,7 +1034,7 @@ class GitHubArtifactDatabase(ExampleDatabase):
 
         # Check if the latest artifact is a cache hit
         if found_artifact is not None and (
-            datetime.now(timezone.utc)
+            datetime.now(UTC)
             - datetime.fromisoformat(found_artifact.stem.replace("_", ":"))
             < self.cache_timeout
         ):
@@ -1140,7 +1140,7 @@ class GitHubArtifactDatabase(ExampleDatabase):
         # Save the artifact to the cache
         # We replace ":" with "_" to ensure the filenames are compatible
         # with Windows filesystems
-        timestamp = datetime.now(timezone.utc).isoformat().replace(":", "_")
+        timestamp = datetime.now(UTC).isoformat().replace(":", "_")
         artifact_path = self.path / f"{timestamp}.zip"
         try:
             artifact_path.write_bytes(artifact_bytes)

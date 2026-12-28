@@ -8,7 +8,6 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
-from hypothesis.internal.compat import int_from_bytes, int_to_bytes
 from hypothesis.internal.conjecture.choice import ChoiceT, choice_permitted
 from hypothesis.internal.conjecture.data import ConjectureResult, Status, _Overrun
 from hypothesis.internal.conjecture.engine import ConjectureRunner
@@ -143,7 +142,7 @@ class Optimiser:
                 else:
                     assert node.type == "bytes"
                     assert isinstance(node.value, bytes)
-                    v = int_from_bytes(node.value)
+                    v = int.from_bytes(node.value, "big")
                     # can't go below zero for bytes
                     if v + k < 0:
                         return False
@@ -151,7 +150,7 @@ class Optimiser:
                     # allow adding k to increase the number of bytes. we don't want
                     # to decrease so that b"01" doesn't turn into b"1".
                     size = max(len(node.value), bits_to_bytes(v.bit_length()))
-                    new_choice = int_to_bytes(v, size)
+                    new_choice = v.to_bytes(size, "big")
 
                 if not choice_permitted(new_choice, node.constraints):
                     return False

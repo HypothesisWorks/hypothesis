@@ -89,6 +89,7 @@ from hypothesis.internal.charmap import (
     categories as all_categories,
 )
 from hypothesis.internal.compat import (
+    add_note,
     ceil,
     floor,
     get_type_hints,
@@ -1157,12 +1158,11 @@ class BuildsStrategy(SearchStrategy[Ex]):
                         f"of builds({self.target!r})"
                     ) from err
             if getattr(self.target, "__no_type_check__", None) is True:
-                # Note: could use PEP-678 __notes__ here.  Migrate over once we're
-                # using an `exceptiongroup` backport with support for that.
-                raise TypeError(
+                add_note(
+                    err,
                     "This might be because the @no_type_check decorator prevented "
-                    "Hypothesis from inferring a strategy for some required arguments."
-                ) from err
+                    "Hypothesis from inferring a strategy for some required arguments.",
+                )
             raise
 
         context.record_call(
@@ -1514,8 +1514,6 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
         args = sorted(thing.__args__, key=types.type_sorting_key)  # type: ignore
         return one_of([_from_type(t) for t in args])
     if thing in types.LiteralStringTypes:
-        # We can't really cover this because it needs either
-        # typing-extensions or python3.11+ typing.
         # `LiteralString` from runtime's point of view is just a string.
         # Fallback to regular text.
         return text()  # type: ignore
@@ -1571,14 +1569,10 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
             if strategy is not NotImplemented:
                 return strategy
     except TypeError:
-        # This was originally due to a bizarre divergence in behaviour on Python 3.9.0:
-        # typing.Callable[[], foo] has __args__ = (foo,) but collections.abc.Callable
-        # has __args__ = ([], foo); and as a result is non-hashable.
-        # We've kept it because we turn out to have more type errors from... somewhere.
-        # FIXME: investigate that, maybe it should be fixed more precisely?
+        # `thing` might not be hashable, so we can't look it up.
         pass
 
-    if (hasattr(typing, "_TypedDictMeta") and type(thing) is typing._TypedDictMeta) or (
+    if type(thing) is typing._TypedDictMeta or (  # type: ignore
         hasattr(types.typing_extensions, "_TypedDictMeta")  # type: ignore
         and type(thing) is types.typing_extensions._TypedDictMeta  # type: ignore
     ):  # pragma: no cover
@@ -1596,7 +1590,7 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
             qualifiers = []
             annotations = []
             while True:
-                annotation_origin = types.extended_get_origin(annotation_type)
+                annotation_origin = get_origin(annotation_type)
                 if annotation_origin is Annotated:
                     if annotation_args := get_args(annotation_type):
                         annotation_type = annotation_args[0]

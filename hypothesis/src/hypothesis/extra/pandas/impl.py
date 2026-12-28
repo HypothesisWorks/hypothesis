@@ -797,21 +797,7 @@ def data_frames(
                         else:
                             value = draw(c.elements)
 
-                        try:
-                            data[c.name].iloc[i] = value
-                        except ValueError as err:  # pragma: no cover
-                            # This just works in Pandas 1.4 and later, but gives
-                            # a confusing error on previous versions.
-                            if c.dtype is None and not isinstance(
-                                value, (float, int, str, bool, datetime, timedelta)
-                            ):
-                                raise ValueError(
-                                    f"Failed to add {value=} to column "
-                                    f"{c.name} with dtype=None.  Maybe passing "
-                                    "dtype=object would help?"
-                                ) from err
-                            # Unclear how this could happen, but users find a way...
-                            raise
+                        data[c.name].iloc[i] = value
 
                 for c in columns_without_fill:
                     if c.dtype is None:

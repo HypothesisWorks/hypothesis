@@ -31,6 +31,6 @@ setuptools.setup(
     url="https://github.com/HypothesisWorks/hypothesis/tree/master/tooling",
     license="MPL v2",
     description="A library for property-based testing",
-    python_requires=">=3.7",
+    python_requires=">=3.11",
     long_description=open(README).read(),  # noqa
 )

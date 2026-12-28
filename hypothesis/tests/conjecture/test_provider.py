@@ -44,7 +44,7 @@ from hypothesis.errors import (
     Unsatisfiable,
 )
 from hypothesis.internal.branches import Tracer
-from hypothesis.internal.compat import WINDOWS, int_to_bytes
+from hypothesis.internal.compat import WINDOWS
 from hypothesis.internal.conjecture.data import ConjectureData, PrimitiveProvider
 from hypothesis.internal.conjecture.engine import ConjectureRunner
 from hypothesis.internal.conjecture.provider_conformance import (
@@ -248,7 +248,7 @@ def test_backend_can_shrink_bytes():
             settings=settings(backend="prng", database=None),
         )
 
-    assert b == int_to_bytes(10, size=2)
+    assert b == (10).to_bytes(2, "big")
 
 
 def test_backend_can_shrink_strings():

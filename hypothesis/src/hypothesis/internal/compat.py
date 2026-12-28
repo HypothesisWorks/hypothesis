@@ -8,7 +8,6 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
-import codecs
 import copy
 import dataclasses
 import inspect
@@ -61,18 +60,6 @@ def add_note(exc, note):
         pass  # give up, might be e.g. a frozen dataclass
 
 
-def escape_unicode_characters(s: str) -> str:
-    return codecs.encode(s, "unicode_escape").decode("ascii")
-
-
-def int_from_bytes(data: bytes | bytearray) -> int:
-    return int.from_bytes(data, "big")
-
-
-def int_to_bytes(i: int, size: int) -> bytes:
-    return i.to_bytes(size, "big")
-
-
 def int_to_byte(i: int) -> bytes:
     return bytes([i])
 
@@ -88,7 +75,7 @@ def is_typed_named_tuple(cls: type) -> bool:
     return (
         issubclass(cls, tuple)
         and hasattr(cls, "_fields")
-        and (hasattr(cls, "_field_types") or hasattr(cls, "__annotations__"))
+        and hasattr(cls, "__annotations__")
     )
 
 
@@ -197,11 +184,9 @@ def get_type_hints(thing: object) -> dict[str, Any]:
     }
 
 
-# Under Python 2, math.floor and math.ceil returned floats, which cannot
-# represent large integers - eg `float(2**53) == float(2**53 + 1)`.
-# We therefore implement them entirely in (long) integer operations.
-# We still use the same trick on Python 3, because Numpy values and other
-# custom __floor__ or __ceil__ methods may convert via floats.
+# We implement floor and ceil entirely in integer operations, because Numpy
+# values and other custom __floor__ or __ceil__ methods may convert via floats,
+# which cannot represent large integers - eg `float(2**53) == float(2**53 + 1)`.
 # See issue #1667, Numpy issue 9068.
 def floor(x):
     y = int(x)

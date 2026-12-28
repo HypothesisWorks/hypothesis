@@ -184,7 +184,7 @@ def test_non_imaginary_datetimes_at_boundary(val):
 
 
 def _tz_state_via_utc(instant, tzinfo):
-    aware = instant.replace(tzinfo=dt.timezone.utc).astimezone(tzinfo)
+    aware = instant.replace(tzinfo=dt.UTC).astimezone(tzinfo)
     return (aware.utcoffset(), aware.dst(), aware.tzname())
 
 

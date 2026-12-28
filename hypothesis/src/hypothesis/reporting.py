@@ -13,7 +13,6 @@ from contextlib import AbstractContextManager
 from typing import TypeAlias
 
 from hypothesis._settings import Verbosity, settings
-from hypothesis.internal.compat import escape_unicode_characters
 from hypothesis.utils.dynamicvariables import DynamicVariable
 
 
@@ -21,7 +20,7 @@ def default(value: object) -> None:
     try:
         print(value)
     except UnicodeEncodeError:
-        print(escape_unicode_characters(str(value)))
+        print(str(value).encode("unicode_escape").decode("ascii"))
 
 
 ReporterT: TypeAlias = Callable[[object], None]
