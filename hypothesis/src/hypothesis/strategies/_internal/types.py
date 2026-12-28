@@ -32,6 +32,7 @@ import zoneinfo
 from collections.abc import Iterator
 from contextvars import ContextVar
 from functools import partial
+from itertools import chain
 from pathlib import PurePath
 from types import FunctionType, GenericAlias, UnionType
 from typing import TYPE_CHECKING, Any, NewType, cast, get_args, get_origin
@@ -96,6 +97,12 @@ except AttributeError:
 TypeVarTupleTypes: tuple = (typing.TypeVarTuple,)
 try:
     TypeVarTupleTypes += (typing_extensions.TypeVarTuple,)
+except AttributeError:
+    pass  # `typing_extensions` might not be installed
+
+UnpackTypes: tuple = (typing.Unpack,)
+try:
+    UnpackTypes += (typing_extensions.Unpack,)
 except AttributeError:
     pass  # `typing_extensions` might not be installed
 
@@ -1109,11 +1116,30 @@ def resolve_List(thing):
     return st.lists(st.from_type(thing.__args__[0]))
 
 
+def _is_unpacked(thing):
+    # `*tuple[...]` sets `__unpacked__`, while `Unpack[...]` is its own origin
+    return getattr(thing, "__unpacked__", False) or get_origin(thing) in UnpackTypes
+
+
+def _tuple_part(thing):
+    if get_origin(thing) in UnpackTypes:
+        return st.from_type(get_args(thing)[0])
+    part = st.from_type(thing)
+    return part if _is_unpacked(thing) else st.tuples(part)
+
+
+def _join_tuples(parts):
+    return tuple(chain.from_iterable(parts))
+
+
 @register("Tuple", st.builds(tuple))
 def resolve_Tuple(thing):
     elem_types = getattr(thing, "__args__", None) or ()
     if len(elem_types) == 2 and elem_types[-1] is Ellipsis:
         return st.lists(st.from_type(elem_types[0])).map(tuple)
+    if any(map(_is_unpacked, elem_types)):
+        # e.g. tuple[int, *tuple[str, ...]], see PEP 646
+        return st.tuples(*map(_tuple_part, elem_types)).map(_join_tuples)
     return st.tuples(*map(st.from_type, elem_types))
 
 

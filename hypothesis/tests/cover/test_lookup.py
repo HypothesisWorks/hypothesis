@@ -260,6 +260,25 @@ def test_variable_length_tuples(t, n):
     check_can_generate_examples(from_type(type_).filter(lambda ex: len(ex) == n))
 
 
+@pytest.mark.parametrize(
+    "typ, before, repeated, after",
+    [
+        (tuple[int, *tuple[str, ...]], [int], str, []),
+        (tuple[int, *tuple[str, ...], bytes], [int], str, [bytes]),
+        (tuple[*tuple[int, str], bytes], [int, str, bytes], None, []),
+        (tuple[int, *tuple[str, *tuple[bytes, ...]]], [int, str], bytes, []),
+        (tuple[int, typing.Unpack[tuple[str, ...]]], [int], str, []),  # noqa: UP044
+        (_Tuple[int, typing.Unpack[_Tuple[str]]], [int, str], None, []),  # noqa: UP044
+    ],
+)
+def test_unpacked_tuples(typ, before, repeated, after):
+    def is_valid(ex):
+        n = len(ex) - len(before) - len(after)
+        return [type(x) for x in ex] == [*before, *[repeated] * n, *after]
+
+    assert_all_examples(from_type(typ), is_valid)
+
+
 def test_lookup_overrides_defaults():
     sentinel = object()
     with temp_registered(int, st.just(sentinel)):
