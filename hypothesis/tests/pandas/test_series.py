@@ -320,3 +320,40 @@ def test_pandas_nullable_types(dtype):
     find_any(pdst.series(dtype=dtype), lambda s: not s.isna().any())
     e = find_any(pdst.series(dtype=dtype), lambda s: s.isna().any())
     assert type(e.dtype) == pd.core.arrays.integer.Int8Dtype
+
+
+@settings(max_examples=1000)
+@given(pdst.series(dtype=str))
+def test_string_series_can_be_encoded(s):
+    # Arrow-backed strings, the default in pandas 3, cannot contain surrogates
+    for value in s:
+        value.encode()
+
+
+def test_missing_values_in_string_series_stay_missing():
+    assert_all_examples(
+        pdst.series(elements=st.sampled_from([None, np.nan]), dtype=str),
+        lambda s: s.isna().all(),
+    )
+
+
+@pytest.mark.parametrize(
+    "elements, dtype",
+    [
+        (st.datetimes(min_value=dt.datetime(2300, 1, 1)), "datetime64[ns]"),
+        (st.dates(max_value=dt.date(1600, 1, 1)), "datetime64[ns]"),
+        (st.timedeltas(min_value=dt.timedelta(days=200_000)), "timedelta64[ns]"),
+    ],
+)
+def test_out_of_bounds_times_are_an_error(elements, dtype):
+    with pytest.raises(InvalidArgument):
+        check_can_generate_examples(pdst.series(elements=elements, dtype=dtype))
+
+
+@pytest.mark.parametrize("unit", ["ns", "M"])
+def test_can_use_in_bounds_datetimes(unit):
+    if unit == "M" and pd.__version__[0] != "1":
+        pytest.skip("unit is not supported")
+    value = dt.datetime(2020, 5, 1)
+    series = pdst.series(elements=st.just(value), dtype=f"M8[{unit}]")
+    assert_all_examples(series, lambda s: (s == value).all())

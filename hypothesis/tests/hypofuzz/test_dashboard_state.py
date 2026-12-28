@@ -856,26 +856,29 @@ def test_dashboard_refreshes_without_writing(dash, monkeypatch, capsys):
     def write(*args):
         raise AssertionError("the dashboard is read-only")
 
-    def save():
+    missed_events = state.missed_events
+    calls = []
+
+    def missed_events_with_outage(database_key):
+        calls.append(database_key)
+        # The first call is part of loading the test. If we then fail to refresh,
+        # we carry on and try again later.
+        if len(calls) == 2:
+            raise ConnectionError
+        return missed_events(database_key)
+
+    monkeypatch.setattr(state, "missed_events", missed_events_with_outage)
+
+    def client(port):
+        wait_for(lambda: len(calls) >= 2, interval=0.01)
         database.clear_listeners()
         dash.db.reports.save(dash.key, report)
         monkeypatch.setattr(database, "save", write)
         monkeypatch.setattr(database, "delete", write)
-        monkeypatch.setattr(state, "missed_events", missed_events_after_outage)
-
-    missed_events = state.missed_events
-
-    def missed_events_after_outage(database_key):
-        # we carry on, and try again later
-        monkeypatch.setattr(state, "missed_events", missed_events)
-        raise ConnectionError
-
-    serve(
-        dash,
-        save=save,
-        client=lambda port: wait_for(
+        wait_for(
             lambda: DashboardEventType.ADD_REPORTS in recorder.types, interval=0.01
-        ),
-    )
+        )
+
+    serve(dash, client=client)
     assert len(state.TESTS[dash.nodeid].linear_reports) == 1
     assert "ConnectionError" in capsys.readouterr().err

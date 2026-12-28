@@ -113,6 +113,7 @@ from hypothesis.strategies._internal.core import BuildsStrategy
 from hypothesis.strategies._internal.deferred import DeferredStrategy
 from hypothesis.strategies._internal.flatmapped import FlatMapStrategy
 from hypothesis.strategies._internal.lazy import LazyStrategy, unwrap_strategies
+from hypothesis.strategies._internal.shared import SharedStrategy
 from hypothesis.strategies._internal.strategies import (
     FilteredStrategy,
     MappedStrategy,
@@ -593,11 +594,15 @@ def _assert_eq(style: str, a: str, b: str) -> str:
 def _imports_for_object(obj):
     """Return the imports for `obj`, which may be empty for e.g. lambdas"""
     if type(obj) is getattr(types, "UnionType", object()):
-        return {mod for mod, _ in set().union(*map(_imports_for_object, obj.__args__))}
+        imports = set().union(*map(_imports_for_object, obj.__args__))
+        return {imp if isinstance(imp, str) else imp[0] for imp in imports}
     if isinstance(obj, (re.Pattern, re.Match)):
         return {"re"}
     if isinstance(obj, st.SearchStrategy):
         return _imports_for_strategy(obj)
+    if isinstance(obj, dict):
+        # e.g. the arguments to fixed_dictionaries()
+        return set().union(*map(_imports_for_object, obj.values()))
     if isinstance(obj, getattr(sys.modules.get("numpy"), "dtype", ())):
         return {("numpy", "dtype")}
     if isinstance(obj, functools.partial):
@@ -626,30 +631,32 @@ def _imports_for_object(obj):
 
 
 def _imports_for_strategy(strategy):
-    # The repr of a lazy strategy writes each of its .map() and .filter() calls,
-    # which unwrapping can fold away, e.g. the bound of an annotated-types filter
-    # on floats, so their functions need imports whatever the unwrapped strategy.
-    transforms = set()
+    imports = set()
     if isinstance(strategy, LazyStrategy):
-        transforms = set().union(
-            *(_imports_for_object(fn) for _, fn, _ in strategy._transformations)
-        )
-    # If we have a lazy from_type strategy, because unwrapping it gives us an
-    # error or invalid syntax, import that type and we're done.
-    if isinstance(strategy, LazyStrategy):
-        imports = transforms | {
-            imp
-            for arg in set(strategy._LazyStrategy__args)
-            | set(strategy._LazyStrategy__kwargs.values())
-            for imp in _imports_for_object(_strip_typevars(arg))
-        }
+        # The repr of a lazy strategy writes each of its .map() and .filter() calls,
+        # which unwrapping can fold away, e.g. the bound of an annotated-types filter
+        # on floats, so their functions need imports whatever the unwrapped strategy.
+        for _, fn, _ in strategy._transformations:
+            imports |= _imports_for_object(fn)
+        for arg in (
+            *strategy._LazyStrategy__args,
+            *strategy._LazyStrategy__kwargs.values(),
+        ):
+            imports |= _imports_for_object(_strip_typevars(arg))
+        # If we have a lazy from_type strategy, because unwrapping it gives us an
+        # error or invalid syntax, import that type and we're done.
         if re.match(r"from_(type|regex)\(", repr(strategy)):
+            for arg in strategy._LazyStrategy__args:
+                # The repr may use full dotted names, so import those modules too.
+                if f"({getattr(arg, '__module__', None)}." in repr(strategy):
+                    imports.add(arg.__module__)
+                if get_args(arg) and (annotation := _parameter_to_annotation(arg)):
+                    imports |= annotation.imports
             return imports
         elif _get_module(strategy.function).startswith("hypothesis.extra."):
             module = _get_module(strategy.function).replace("._array_helpers", ".numpy")
             return {(module, strategy.function.__name__)} | imports
 
-    imports = set(transforms)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SmallSearchSpaceWarning)
         strategy = unwrap_strategies(strategy)
@@ -665,6 +672,8 @@ def _imports_for_strategy(strategy):
     if isinstance(strategy, FlatMapStrategy):
         imports |= _imports_for_strategy(strategy.base)
         imports |= _imports_for_object(strategy.expand)
+    if isinstance(strategy, SharedStrategy):
+        imports |= _imports_for_strategy(strategy.base)
 
     # recurse through one_of to handle e.g. from_type(Optional[Foo])
     if isinstance(strategy, OneOfStrategy):
@@ -738,7 +747,11 @@ def _valid_syntax_repr(strategy):
         compile(r, "<string>", "eval")
         # Finally, try to work out the imports we need for builds(), .map(),
         # .filter(), and .flatmap() to work without NameError
-        imports = {i for i in _imports_for_strategy(strategy) if i[1] in r}
+        imports = {
+            imp
+            for imp in _imports_for_strategy(strategy)
+            if (f"{imp}." if isinstance(imp, str) else imp[1]) in r
+        }
         return imports, r
     except (SyntaxError, RecursionError, InvalidArgument):
         return set(), "nothing()"
@@ -746,7 +759,8 @@ def _valid_syntax_repr(strategy):
 
 # When we ghostwrite for a module, we want to treat that as the __module__ for
 # each function, rather than whichever internal file it was actually defined in.
-KNOWN_FUNCTION_LOCATIONS: dict[object, str] = {}
+# NoneType claims to be from `builtins`, but isn't available there.
+KNOWN_FUNCTION_LOCATIONS: dict[object, str] = {types.NoneType: "types"}
 
 
 def _get_module_helper(obj):
@@ -1031,6 +1045,19 @@ def _parameter_to_annotation(parameter: Any) -> _AnnotationData | None:
                 return None
         return _parameter_to_annotation(forwarded_value)
 
+    if isinstance(parameter, enum.Enum):  # as an argument to Literal
+        cls = type(parameter)
+        type_name = f"{_get_qualname(cls, include_module=True)}.{parameter.name}"
+        return _AnnotationData(type_name, {_get_module(cls)})
+
+    # The type parameters of e.g. `def f[T](x: T)` can't be accessed from elsewhere.
+    if (
+        isinstance(parameter, TypeVar)
+        and getattr(sys.modules.get(parameter.__module__), parameter.__name__, None)
+        is not parameter
+    ):
+        return None
+
     # the arguments of Callable are in a list
     if isinstance(parameter, list):
         joined = _join_argument_annotations(
@@ -1077,6 +1104,9 @@ def _parameter_to_annotation(parameter: Any) -> _AnnotationData | None:
 
     # if not generic or no generic arguments
     if origin_type is None or origin_type == parameter:
+        if hasattr(parameter, "__module__") and hasattr(parameter, "__name__"):
+            # which might not be everything before the last dot, for nested classes
+            return _AnnotationData(type_name, {_get_module(parameter)})
         return _AnnotationData(type_name, set(type_name.rsplit(".", maxsplit=1)[:-1]))
 
     arg_types = get_args(parameter)

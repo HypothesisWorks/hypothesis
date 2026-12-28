@@ -8,9 +8,16 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+from datetime import date, datetime, timezone
 from unittest import mock
 
 from django import forms as df
+from django.core.validators import (
+    MaxLengthValidator,
+    MaxValueValidator,
+    MinLengthValidator,
+    MinValueValidator,
+)
 from django.db import models as dm
 from django.test.utils import override_settings
 
@@ -23,7 +30,11 @@ from hypothesis.extra.django import (
     register_field_strategy,
 )
 
-from tests.common.debug import check_can_generate_examples, find_any
+from tests.common.debug import (
+    assert_all_examples,
+    check_can_generate_examples,
+    find_any,
+)
 from tests.django.toystore.models import Company
 
 
@@ -103,3 +114,72 @@ class TestFieldLookupEdgeCases(TestCase):
         field = df.ModelChoiceField(queryset=Company.objects.all())
         with self.assertRaises(InvalidArgument):
             check_can_generate_examples(from_field(field))
+
+    @given(st.data())
+    def test_optional_multiple_choice_fields_are_valid(self, data):
+        for cls in (df.MultipleChoiceField, df.TypedMultipleChoiceField):
+            field = cls(choices=(("a", "A"), ("b", "B")), required=False)
+            field.clean(data.draw(from_field(field)))
+            find_any(from_field(field), lambda v: v == [])
+
+    @given(st.data())
+    def test_decimal_fields_without_digits_or_places(self, data):
+        for kwargs in (
+            {},
+            {"max_digits": 5},
+            {"decimal_places": 2},
+            {"min_value": 0},
+            {"min_value": 0, "max_value": 1, "decimal_places": 2},
+        ):
+            field = df.DecimalField(**kwargs)
+            field.clean(data.draw(from_field(field)))
+
+    def test_ignores_limit_of_validator_with_custom_comparison(self):
+        class MinYear(MinValueValidator):
+            def compare(self, a, b):
+                return a.year < b
+
+        for field in (dm.DateField, df.DateField):
+            strategy = from_field(field(validators=[MinYear(1000)]))
+            assert_all_examples(strategy, lambda x: x.year >= 1000)
+
+    @given(st.data())
+    def test_callable_validator_limits(self, data):
+        validators = [MinValueValidator(lambda: 5), MaxValueValidator(lambda: 6)]
+        for field in (
+            dm.IntegerField(validators=validators),
+            df.IntegerField(validators=validators),
+        ):
+            self.assertIn(data.draw(from_field(field)), (5, 6))
+
+        validators = [MinLengthValidator(lambda: 5), MaxLengthValidator(lambda: 6)]
+        field = dm.CharField(validators=validators)
+        self.assertIn(len(data.draw(from_field(field))), (5, 6))
+
+    @given(st.data())
+    def test_date_fields_with_bounds(self, data):
+        lo, hi = date(2020, 1, 1), date(2020, 2, 1)
+        validators = [MinValueValidator(lo), MaxValueValidator(hi)]
+        for cls in (dm.DateField, df.DateField):
+            value = data.draw(from_field(cls(validators=validators)))
+            self.assertTrue(lo <= value <= hi)
+
+    def check_datetime_fields_with_bounds(self, tz):
+        lo, hi = datetime(2020, 1, 1, tzinfo=tz), datetime(2020, 2, 1, tzinfo=tz)
+        validators = [MinValueValidator(lo), MaxValueValidator(hi)]
+
+        @given(st.data())
+        def inner(data):
+            for cls in (dm.DateTimeField, df.DateTimeField):
+                value = data.draw(from_field(cls(validators=validators)))
+                self.assertTrue(lo <= value <= hi)
+
+        inner()
+
+    @override_settings(USE_TZ=True)
+    def test_aware_datetime_fields_with_bounds(self):
+        self.check_datetime_fields_with_bounds(timezone.utc)
+
+    @override_settings(USE_TZ=False)
+    def test_naive_datetime_fields_with_bounds(self):
+        self.check_datetime_fields_with_bounds(None)
