@@ -72,8 +72,10 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
   const { filters, setFilters } = useFilters()
   const { showTooltip, hideTooltip, moveTooltip } = useTooltip()
 
+  const filterKey = `nominal-${feature.key}`
+
   function getSelectedValues() {
-    const nominalFilters = filters.get(feature.key) || []
+    const nominalFilters = filters.get(filterKey) || []
     if (nominalFilters.length === 0) {
       return Set<string>()
     }
@@ -118,7 +120,7 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
               return value === feature.getValue(obs)
             })
           },
-          `nominal-${feature.key}`,
+          filterKey,
           {
             selectedValues: newSelection,
           },
@@ -127,7 +129,7 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
     }
 
     const newFilters = new Map(filters)
-    newFilters.set(feature.key, nominalFilters)
+    newFilters.set(filterKey, nominalFilters)
     setFilters(newFilters)
   }
 
@@ -260,6 +262,7 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
           .text(value)
           .style("font-size", "14px")
           .style("font-weight", "bold")
+          .style("pointer-events", "none") // clicking the label selects the bar
         xAccumulator += barWidth
       })
 
@@ -275,7 +278,7 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
         .style("font-size", "13px")
     } else {
       // add some margin inset for the graph proper so the axes don't get cut off
-      const margin = { top: 5, right: 5, bottom: 30, left: 10 }
+      const margin = { top: 5, right: 5, bottom: 30, left: 45 }
       const innerWidth = width - margin.left - margin.right
       const innerHeight = height - margin.top - margin.bottom
 

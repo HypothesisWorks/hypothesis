@@ -1141,6 +1141,36 @@ pre code.hljs {
         }
     }
 
+    &__stats {
+        &__name {
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+
+        &__number {
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+
+        &__bar {
+            position: relative;
+            min-width: 6rem;
+            font-variant-numeric: tabular-nums;
+
+            &__fill {
+                position: absolute;
+                height: 100%;
+                border-radius: 3px;
+                background: rgba(107, 138, 181, 0.35);
+            }
+
+            &__label {
+                position: relative;
+                padding-left: 6px;
+            }
+        }
+    }
+
     &__representation {
         margin-bottom: 1.5rem;
         background: white;
