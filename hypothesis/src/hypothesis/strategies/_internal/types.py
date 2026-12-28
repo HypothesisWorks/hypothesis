@@ -34,7 +34,7 @@ from contextvars import ContextVar
 from functools import partial
 from itertools import chain
 from pathlib import PurePath
-from types import FunctionType, GenericAlias, UnionType
+from types import FunctionType, GenericAlias, NotImplementedType, UnionType
 from typing import TYPE_CHECKING, Any, NewType, cast, get_args, get_origin
 
 from hypothesis import strategies as st
@@ -855,11 +855,6 @@ utc_offsets = st.builds(
 #
 # Strategy Callables may return NotImplemented, which should be treated in the
 # same way as if the type was not registered.
-#
-# Note that NotImplemented cannot be typed in Python 3.8 because there's no type
-# exposed for it, and NotImplemented itself is typed as Any so that it can be
-# returned without being listed in a function signature:
-# https://github.com/python/mypy/issues/6710#issuecomment-485580032
 if sys.version_info < (3, 12):
     _RegistryKeyT: typing.TypeAlias = type
 else:
@@ -867,7 +862,8 @@ else:
 
 _default_decimals = st.decimals()
 _global_type_lookup: dict[
-    _RegistryKeyT, st.SearchStrategy | typing.Callable[[type], st.SearchStrategy]
+    _RegistryKeyT,
+    st.SearchStrategy | typing.Callable[[type], st.SearchStrategy | NotImplementedType],
 ] = {
     type(None): st.none(),
     bool: st.booleans(),
@@ -1256,9 +1252,7 @@ def resolve_OrderedDict(thing):
 
 @register(typing.Pattern, st.builds(re.compile, st.sampled_from(["", b""])))
 def resolve_Pattern(thing):
-    if isinstance(thing.__args__[0], typing.TypeVar):  # pragma: no cover
-        # FIXME: this was covered on Python 3.8, but isn't on 3.10 - we should
-        # work out why not and write some extra tests to help avoid regressions.
+    if isinstance(thing.__args__[0], typing.TypeVar):
         return st.builds(re.compile, st.sampled_from(["", b""]))
     return st.just(re.compile(thing.__args__[0]()))
 

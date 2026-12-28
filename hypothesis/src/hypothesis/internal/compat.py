@@ -184,11 +184,9 @@ def get_type_hints(thing: object) -> dict[str, Any]:
     }
 
 
-# Under Python 2, math.floor and math.ceil returned floats, which cannot
-# represent large integers - eg `float(2**53) == float(2**53 + 1)`.
-# We therefore implement them entirely in (long) integer operations.
-# We still use the same trick on Python 3, because Numpy values and other
-# custom __floor__ or __ceil__ methods may convert via floats.
+# We implement floor and ceil entirely in integer operations, because Numpy
+# values and other custom __floor__ or __ceil__ methods may convert via floats,
+# which cannot represent large integers - eg `float(2**53) == float(2**53 + 1)`.
 # See issue #1667, Numpy issue 9068.
 def floor(x):
     y = int(x)

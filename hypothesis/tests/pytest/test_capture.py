@@ -104,8 +104,7 @@ def test_healthcheck_traceback_is_hidden(testdir, monkeypatch):
     timeout_token = ": FailedHealthCheck"
     def_line = get_line_num(def_token, lines)
     timeout_line = get_line_num(timeout_token, lines)
-    # 16 on pytest 8.4.0 combined with py3{9, 10} or 3.13 free-threading (but
-    # not with 3.13 normal??)
+    # varies between versions of Python and pytest
     assert timeout_line - def_line in {15, 16}
 
 

@@ -1514,8 +1514,6 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
         args = sorted(thing.__args__, key=types.type_sorting_key)  # type: ignore
         return one_of([_from_type(t) for t in args])
     if thing in types.LiteralStringTypes:
-        # We can't really cover this because it needs either
-        # typing-extensions or python3.11+ typing.
         # `LiteralString` from runtime's point of view is just a string.
         # Fallback to regular text.
         return text()  # type: ignore
@@ -1571,11 +1569,7 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
             if strategy is not NotImplemented:
                 return strategy
     except TypeError:
-        # This was originally due to a bizarre divergence in behaviour on Python 3.9.0:
-        # typing.Callable[[], foo] has __args__ = (foo,) but collections.abc.Callable
-        # has __args__ = ([], foo); and as a result is non-hashable.
-        # We've kept it because we turn out to have more type errors from... somewhere.
-        # FIXME: investigate that, maybe it should be fixed more precisely?
+        # `thing` might not be hashable, so we can't look it up.
         pass
 
     if type(thing) is typing._TypedDictMeta or (  # type: ignore

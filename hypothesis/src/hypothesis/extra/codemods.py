@@ -116,8 +116,7 @@ class HypothesisFixPositionalKeywonlyArgs(VisitorBasedCodemodCommand):
 
         st.fractions(0, 1, 9) -> st.fractions(0, 1, max_denominator=9)
 
-    Applies to a majority of our public API, since keyword-only parameters are
-    great but we couldn't use them until after we dropped support for Python 2.
+    Applies to a majority of our public API.
     """
 
     DESCRIPTION = "Fix positional arguments for newly keyword-only parameters."
