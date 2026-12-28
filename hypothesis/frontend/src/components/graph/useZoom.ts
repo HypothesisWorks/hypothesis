@@ -1,17 +1,13 @@
 import { interpolate } from "d3-interpolate"
 import { MouseEvent, useEffect, useRef, useState } from "react"
 
-interface ZoomState {
-  x: number
-  y: number
-  scaleX: number
-}
+import { identityZoomState, MAX_SCALE, MIN_SCALE, ZoomState } from "./transform"
 
 interface UseZoomOptions {
-  minScale?: number
-  maxScale?: number
   wheelSensitivity?: number
   containerRef: React.RefObject<HTMLElement | null>
+  // distance from the left of the container to the plot area
+  marginLeft: number
   onZoomEnd: () => void
   onDragEnd: () => void
 }
@@ -21,20 +17,17 @@ interface UseZoomReturn {
   onMouseDown: (event: MouseEvent<HTMLElement>) => void
   onDoubleClick: (event: MouseEvent<HTMLElement>) => void
   resetZoom: () => void
-  setTransform: (transform: ZoomState) => void
+  animateZoom: (start: ZoomState, end: ZoomState) => void
 }
 
-const defaultZoomState: ZoomState = { x: 0, y: 0, scaleX: 1 }
-
 export function useZoom({
-  minScale = 1,
-  maxScale = 50,
   wheelSensitivity = 0.0013,
   containerRef,
+  marginLeft,
   onZoomEnd = () => {},
   onDragEnd = () => {},
 }: UseZoomOptions): UseZoomReturn {
-  const [transform, setTransformState] = useState<ZoomState>(defaultZoomState)
+  const [transform, setTransformState] = useState<ZoomState>(identityZoomState)
   const isDragging = useRef(false)
   const lastPointer = useRef({ x: 0, y: 0 })
   const animationRef = useRef<number | null>(null)
@@ -48,23 +41,16 @@ export function useZoom({
     }
   }
 
-  const setTransform = (newTransform: ZoomState) => {
-    cancelAnimation()
-    const constrainedTransform = newTransform
-    setTransformState(constrainedTransform)
-  }
-
-  const resetZoom = () => {
+  const animateZoom = (startTransform: ZoomState, endTransform: ZoomState) => {
     cancelAnimation()
 
-    const startTransform = transform
-    const endTransform = defaultZoomState
     const duration = 500 // milliseconds
     const startTime = performance.now()
 
     const interpolateX = interpolate(startTransform.x, endTransform.x)
     const interpolateY = interpolate(startTransform.y, endTransform.y)
     const interpolateScaleX = interpolate(startTransform.scaleX, endTransform.scaleX)
+    const interpolateScaleY = interpolate(startTransform.scaleY, endTransform.scaleY)
 
     const animate = (currentTime: number) => {
       const elapsed = currentTime - startTime
@@ -77,6 +63,7 @@ export function useZoom({
         x: interpolateX(eased),
         y: interpolateY(eased),
         scaleX: interpolateScaleX(eased),
+        scaleY: interpolateScaleY(eased),
       }
 
       setTransformState(newTransform)
@@ -84,7 +71,7 @@ export function useZoom({
       if (progress < 1) {
         animationRef.current = requestAnimationFrame(animate)
       } else {
-        // reset zoom has ended
+        // zoom has ended
         animationRef.current = null
         requestAnimationFrame(() => onZoomEnd())
       }
@@ -92,6 +79,8 @@ export function useZoom({
 
     animationRef.current = requestAnimationFrame(animate)
   }
+
+  const resetZoom = () => animateZoom(transform, identityZoomState)
 
   useEffect(() => {
     const container = containerRef.current
@@ -101,7 +90,7 @@ export function useZoom({
       cancelAnimation()
 
       const rect = container.getBoundingClientRect()
-      const mouseX = event.clientX - rect.left
+      const mouseX = event.clientX - rect.left - marginLeft
 
       // ignore horizontal swipes
       if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
@@ -110,8 +99,8 @@ export function useZoom({
 
       const scaleFactor = 1 - event.deltaY * wheelSensitivity
       const newScale = Math.max(
-        minScale,
-        Math.min(maxScale, transform.scaleX * scaleFactor),
+        MIN_SCALE,
+        Math.min(MAX_SCALE, transform.scaleX * scaleFactor),
       )
       const wouldZoom = newScale !== transform.scaleX
 
@@ -130,6 +119,7 @@ export function useZoom({
             x: newX,
             y: transform.y,
             scaleX: newScale,
+            scaleY: transform.scaleY,
           }
           const constrainedTransform = newTransform
           setTransformState(constrainedTransform)
@@ -152,7 +142,7 @@ export function useZoom({
     return () => {
       container.removeEventListener("wheel", handleWheel)
     }
-  }, [transform, minScale, maxScale, wheelSensitivity, cancelAnimation])
+  }, [transform, marginLeft, wheelSensitivity, cancelAnimation])
 
   const onMouseDown = (event: MouseEvent<HTMLElement>) => {
     if (event.button !== 0) return // Only accept left mouse button
@@ -172,6 +162,7 @@ export function useZoom({
           x: prev.x + deltaX,
           y: prev.y + deltaY,
           scaleX: prev.scaleX,
+          scaleY: prev.scaleY,
         }
         return newTransform
       })
@@ -209,6 +200,6 @@ export function useZoom({
     onMouseDown,
     onDoubleClick,
     resetZoom,
-    setTransform,
+    animateZoom,
   }
 }

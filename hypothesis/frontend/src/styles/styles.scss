@@ -609,6 +609,13 @@ $mobile-breakpoint: 768px;
         align-items: center;
         justify-content: center;
         padding: 0px 4px;
+        background: none;
+        border: none;
+
+        svg {
+            width: 18px;
+            height: 18px;
+        }
 
         &:hover {
             opacity: 1;
@@ -617,6 +624,13 @@ $mobile-breakpoint: 768px;
         &--active {
             opacity: 1;
         }
+    }
+
+    &__selection {
+        fill: $color-primary;
+        fill-opacity: 0.1;
+        stroke: $color-primary;
+        stroke-dasharray: 4 2;
     }
 
     &__label {
@@ -680,27 +694,6 @@ $mobile-breakpoint: 768px;
     &__container {
         display: flex;
         align-items: flex-start;
-    }
-
-    &__controls {
-        display: flex;
-        flex-direction: column;
-        gap: 20px;
-
-        &__section {
-            &__header {
-                font-size: 14px;
-                text-align: center;
-                font-weight: 600;
-                margin-bottom: 8px;
-            }
-
-            &__controls {
-                display: flex;
-                flex-direction: column;
-                gap: 8px;
-            }
-        }
     }
 
     &__svg {

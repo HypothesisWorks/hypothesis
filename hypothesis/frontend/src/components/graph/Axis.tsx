@@ -1,10 +1,6 @@
 import { ScaleContinuousNumeric, scaleLinear, scaleSymlog } from "d3-scale"
 
-interface ZoomState {
-  x: number
-  y: number
-  scaleX: number
-}
+import { ZoomState } from "./transform"
 
 interface AxisProps {
   // viewport scale with zoom transformations applied
@@ -25,9 +21,9 @@ interface Tick {
 
 function formatTick(value: number): string {
   if (value >= 1_000_000) {
-    return `${Math.floor(value / 1_000_000)}M`
+    return `${(value / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 6 })}M`
   } else if (value >= 1000) {
-    return `${Math.floor(value / 1000)}k`
+    return `${(value / 1000).toLocaleString()}k`
   } else if (value > 0) {
     return value.toLocaleString()
   } else {
@@ -58,12 +54,13 @@ function getTicks({
     ]
   } else {
     visibleDomain = [
-      baseScale.invert(range[0] - zoomState.y),
-      baseScale.invert(range[1] - zoomState.y),
+      baseScale.invert((range[0] - zoomState.y) / zoomState.scaleY),
+      baseScale.invert((range[1] - zoomState.y) / zoomState.scaleY),
     ]
   }
 
   let tickValues = baseScale
+    .copy()
     .domain(visibleDomain)
     .range(range)
     .ticks(tickCount)
