@@ -33,7 +33,7 @@ from hypothesis.extra.hypofuzz.dashboard.models import (
 )
 from hypothesis.extra.hypofuzz.dashboard.patching import (
     add_patch,
-    discard_fixed_failures,
+    discard_examples,
 )
 from hypothesis.extra.hypofuzz.dashboard.test import Test
 from hypothesis.extra.hypofuzz.database import (
@@ -208,7 +208,7 @@ def dashboard_event(db_event: DatabaseEvent) -> DashboardEventT | None:
             # there might be another example of the same error. Re-scan them.
             failure_observations = get_failures(db_event.database_key)
             test.failures = failure_observations
-            discard_fixed_failures(test.nodeid, failure_observations)
+            discard_examples(test.nodeid, "failing", keep=failure_observations)
             event = SetFailuresEvent(
                 nodeid=test.nodeid, failures=dashboard_failures(failure_observations)
             )
@@ -244,6 +244,11 @@ def dashboard_event(db_event: DatabaseEvent) -> DashboardEventT | None:
                 test.corpus_observations[db_event.choices_hash] = remaining
             else:
                 del test.corpus_observations[db_event.choices_hash]
+            discard_examples(
+                test.nodeid,
+                "covering",
+                keep={o.representation for o in test.all_corpus_observations},
+            )
             event = RemoveCorpusObservationsEvent(
                 nodeid=test.nodeid,
                 observations=[dashboard_observation(o) for o in removed],
@@ -305,6 +310,13 @@ def missed_events(database_key: bytes) -> list[DatabaseEvent]:
         if observation.run_start >= oldest and observation not in rolling:
             add(DatabaseEventKey.ROLLING_OBSERVATION, observation)
 
+    def delete(key: DatabaseEventKey, value: Any, **kwargs: Any) -> None:
+        events.append(
+            DatabaseEvent(
+                type="delete", database_key=database_key, key=key, value=value, **kwargs
+            )
+        )
+
     covering = dict(test.corpus_observations)
     for choices in db.corpus.fetch(database_key, as_bytes=True):
         key_hash = choices_hash(choices)
@@ -316,19 +328,14 @@ def missed_events(database_key: bytes) -> list[DatabaseEvent]:
                 in_database[0],
                 choices_hash=key_hash,
             )
-        if any(o not in in_database for o in known_observations):
-            covering[key_hash] = known_observations
-    # whatever is left was evicted or replaced, so look at each of them again
-    events.extend(
-        DatabaseEvent(
-            type="delete",
-            database_key=database_key,
-            key=DatabaseEventKey.CORPUS_OBSERVATION,
-            value=None,
-            choices_hash=key_hash,
-        )
-        for key_hash in covering
-    )
+        covering[key_hash] = [o for o in known_observations if o not in in_database]
+    # Whatever is left was evicted or replaced. We know the values, so that handling
+    # these events doesn't have to read from the database.
+    for key_hash, evicted in covering.items():
+        for observation in evicted:
+            delete(
+                DatabaseEventKey.CORPUS_OBSERVATION, observation, choices_hash=key_hash
+            )
 
     failures = get_failures(database_key)
     known = dict(test.failures)
@@ -344,14 +351,7 @@ def missed_events(database_key: bytes) -> list[DatabaseEvent]:
             )
     if known.keys() - failures.keys():
         # deleting any failure makes us look at all of them again
-        events.append(
-            DatabaseEvent(
-                type="delete",
-                database_key=database_key,
-                key=DatabaseEventKey.FAILURE_SHRUNK_OBSERVATION,
-                value=None,
-            )
-        )
+        delete(DatabaseEventKey.FAILURE_SHRUNK_OBSERVATION, None)
 
     fatal_failure = db.fatal_failures.fetch(database_key)
     if fatal_failure != test.fatal_failure:

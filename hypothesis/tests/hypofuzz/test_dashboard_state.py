@@ -335,6 +335,11 @@ def test_removes_evicted_corpus_observations(dash, listen):
     dash.db.corpus.save(dash.key, (1,))
     corpus.save(dash.key, (1,), first)
     events = listen()
+
+    def covering_patch():
+        (examples,) = patching.EXAMPLES.values()
+        return list(examples["covering"].values())
+
     test = state.TESTS[dash.nodeid]
     corpus.save(dash.key, (2,), second)
     assert test.all_corpus_observations == [first, second]
@@ -345,6 +350,7 @@ def test_removes_evicted_corpus_observations(dash, listen):
     # and then finds something better
     corpus.delete(dash.key, (1,), replacement)
     assert test.all_corpus_observations == [second]
+    assert covering_patch() == ["second"]
 
     assert [
         (type(event), [o["representation"] for o in event.observations])
@@ -384,6 +390,71 @@ def test_removes_evicted_corpus_observations_from_directory_database(
     )
     db._db.clear_listeners()
     assert state.TESTS[dash.nodeid].all_corpus_observations == []
+
+
+def test_observations_which_change_while_sending_them(dash):
+    first, second = (
+        dataclasses.replace(OBSERVATION, property=dash.nodeid, representation=r)
+        for r in ["first", "second"]
+    )
+    dash.db.corpus.save(dash.key, (1,))
+    dash.db.corpus_observations.save(dash.key, (1,), first)
+    dash.load()
+
+    class SlowRecorder(Recorder):
+        async def send_text(self, text):
+            await super().send_text(text)
+            if self.types[-1] is DashboardEventType.ADD_OBSERVATIONS and not changes:
+                for kind, choices, value in [
+                    ("save", (2,), second),
+                    ("delete", (1,), first),
+                ]:
+                    event = DatabaseEvent(
+                        type=kind,
+                        database_key=dash.key,
+                        key=DatabaseEventKey.CORPUS_OBSERVATION,
+                        value=value,
+                        choices_hash=choices_hash(choices),
+                    )
+                    changes.append(state.dashboard_event(event))
+                    await client.on_event(changes[-1])
+
+    changes = []
+    recorder = SlowRecorder()
+    client = websocket.TestWebsocket(recorder, dash.nodeid)
+    trio.run(client.send_tests, state.TESTS)
+    assert len(changes) == 2
+    rolling, corpus = (e for e in recorder.sent if "observations" in e)
+    assert rolling["observations"] == []
+    assert [o["representation"] for o in corpus["observations"]] == ["second"]
+
+
+def test_survives_failing_to_read_from_the_database(dash, monkeypatch, capsys):
+    recorder = Recorder()
+    websockets.add(websocket.OverviewWebsocket(recorder))
+    report = dataclasses.replace(REPORT, nodeid=dash.nodeid, database_key=dash.key_str)
+    handle_listener_event = state.handle_listener_event
+
+    def handle(event):
+        if event[0] == "delete":
+            raise ConnectionError
+        return handle_listener_event(event)
+
+    monkeypatch.setattr(state, "handle_listener_event", handle)
+
+    def save():
+        dash.db.corpus.save(dash.key, (1,))
+        dash.db.corpus.delete(dash.key, (1,))
+        dash.db.reports.save(dash.key, report)
+
+    serve(
+        dash,
+        save=save,
+        client=lambda port: wait_for(
+            lambda: DashboardEventType.ADD_REPORTS in recorder.types, interval=0.01
+        ),
+    )
+    assert "ConnectionError" in capsys.readouterr().err
 
 
 def test_forgets_a_client_which_cannot_be_sent_to():
@@ -429,11 +500,16 @@ def test_test_webclientsends_only_events_for_its_test():
         assert recorder.sent == []
         await client.on_event(models.TestLoadFinishedEvent(["test"]))
         await client.on_event(models.AddReportsEvent("test", "worker", [], None))
+        await client.on_event(models.SetFatalFailureEvent("test", None))
+        # it hasn't been sent the observations that these would change
+        await client.on_event(models.AddObservationsEvent("test", "rolling", []))
+        await client.on_event(models.RemoveCorpusObservationsEvent("test", []))
 
     trio.run(main)
     assert recorder.types == [
         DashboardEventType.TEST_LOAD_FINISHED,
         DashboardEventType.ADD_REPORTS,
+        DashboardEventType.SET_FATAL_FAILURE,
     ]
 
 
@@ -870,14 +946,29 @@ def test_patch_has_only_the_latest_example_of_each_failure(add_examples):
         '+@example(n=5).via("discovered failure")',
         '+@example(n=6).via("discovered failure")',
     ]
-    patching.discard_fixed_failures("test_a", {"y"})
+    patching.discard_examples("test_a", "failing", keep={"y"})
     assert changes(patching.make_patch("failing")) == [
         '+@example(n=6).via("discovered failure")'
     ]
     assert patching.available_patches() == {"test_a": ["failing"]}
-    patching.discard_fixed_failures("test_a", set())
+    patching.discard_examples("test_a", "failing", keep=set())
     assert patching.available_patches() == {}
     assert patching.make_patch("failing") is None
+
+
+def test_patch_forgets_evicted_covering_examples(add_examples):
+    # these share a function, and so a patch
+    add_examples("test_b[1]", "covering", "test_b(p=1, n=5)", "test_b(p=1, n=6)")
+    add_examples("test_b[2]", "covering", "test_b(p=1, n=5)")
+
+    patching.discard_examples("test_b[1]", "covering", keep=set())
+    assert patching.available_patches() == {"test_b[2]": ["covering"]}
+    assert changes(patching.make_patch("covering")) == [
+        '-@example(n=8).via("covering example")',
+        '+@example(p=1, n=5).via("covering example")',
+    ]
+    patching.discard_examples("test_b[2]", "covering", keep=set())
+    assert patching.make_patch("covering") is None
 
 
 def test_combined_patch_skips_files_outside_the_working_directory(
@@ -934,6 +1025,8 @@ def test_finds_events_it_missed(dash):
     assert test.all_corpus_observations == [replacement]
     db.corpus.delete(key, (1,))
     db.corpus_observations.delete(key, (1,), replacement)
+    # we know exactly what was evicted, so handling this doesn't read the database
+    assert [event.value for event in state.missed_events(key)] == [replacement]
     for event in state.missed_events(key):
         state.dashboard_event(event)
     assert test.all_corpus_observations == []

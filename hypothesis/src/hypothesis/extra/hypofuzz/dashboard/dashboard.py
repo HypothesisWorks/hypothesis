@@ -54,7 +54,13 @@ async def serve_app(app: Any, host: str, port: int) -> None:
 
 async def handle_event(receive_channel: MemoryReceiveChannel[ListenerEventT]) -> None:
     async for listener_event in receive_channel:
-        event = state.handle_listener_event(listener_event)
+        try:
+            event = state.handle_listener_event(listener_event)
+        except Exception:
+            # This might read from the database. If that fails, we'll find whatever
+            # we missed when we next refresh.
+            traceback.print_exc()
+            continue
         if event is not None:
             await broadcast_event(event)
 
