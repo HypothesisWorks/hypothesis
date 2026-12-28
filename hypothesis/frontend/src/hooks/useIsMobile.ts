@@ -1,16 +1,5 @@
-import { useEffect, useState } from "react"
+import { useMediaQuery } from "src/hooks/useMediaQuery"
 
 export function useIsMobile() {
-  const [isMobile, setIsMobile] = useState(false)
-
-  useEffect(() => {
-    function checkIfMobile() {
-      setIsMobile(window.matchMedia("(max-width: 768px)").matches)
-    }
-    checkIfMobile()
-    window.addEventListener("resize", checkIfMobile)
-    return () => window.removeEventListener("resize", checkIfMobile)
-  }, [])
-
-  return isMobile
+  return useMediaQuery("(max-width: 768px)")
 }
