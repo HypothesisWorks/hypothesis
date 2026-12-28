@@ -1667,7 +1667,8 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
         (k, v)
         for k, v in types._global_type_lookup.items()
         if isinstance(k, type)
-        and issubclass(k, thing)
+        # not all Protocols support issubclass()
+        and types.try_issubclass(k, thing)
         and sum(types.try_issubclass(k, typ) for typ in types._global_type_lookup) == 1
     ]
     strategies = [
@@ -1690,6 +1691,12 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
     # me arbitrary instances" so the greater variety is acceptable.
     # And if it's *too* varied, express your opinions with register_type_strategy()
     if not isabstract(thing):
+        if getattr(thing, "_is_protocol", False):
+            raise ResolutionFailed(
+                f"Could not resolve {thing!r} to a strategy, because it is a "
+                "Protocol, which cannot be instantiated. Consider using "
+                "st.register_type_strategy()"
+            )
         # If we know that builds(thing) will fail, give a better error message
         required = required_args(thing)
         if required and not (
