@@ -1235,8 +1235,8 @@ def _inverting(data):
         data._inverting = False
 
 
-# Impure strategies draw while transforming a value - e.g. stateful's rule
-# filters, which draw feature flags.  We can't encode those draws, so impurity
+# Impure strategies draw while transforming a value - e.g. a filter predicate
+# which draws from st.data().  We can't encode those draws, so impurity
 # leaves a hole - but a filter can only reject values, so we can still tell
 # when a value is Impossible.
 

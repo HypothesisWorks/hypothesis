@@ -19,6 +19,9 @@ Low-level API
 .. automodule:: hypothesis.lowlevel
 
 .. autofunction:: hypothesis.lowlevel.weighted_booleans
+.. autofunction:: hypothesis.lowlevel.feature_flags
+.. autoclass:: hypothesis.lowlevel.FeatureFlags
+    :members:
 .. autoclass:: hypothesis.lowlevel.many
     :members:
 

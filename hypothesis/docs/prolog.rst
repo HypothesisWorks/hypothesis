@@ -86,6 +86,8 @@
 
 
 .. |st.lists| replace:: :func:`~hypothesis.strategies.lists`
+.. |feature_flags| replace:: :func:`~hypothesis.lowlevel.feature_flags`
+.. |FeatureFlags| replace:: :class:`~hypothesis.lowlevel.FeatureFlags`
 .. |many| replace:: :class:`~hypothesis.lowlevel.many`
 .. |many.reject| replace:: :func:`many.reject() <hypothesis.lowlevel.many.reject>`
 .. |weighted_booleans| replace:: :func:`~hypothesis.lowlevel.weighted_booleans`

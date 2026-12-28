@@ -173,9 +173,18 @@ class FlakyPreconditionMachine(RuleBasedStateMachine):
         raise AssertionError
 
 
-def test_flaky_precondition_error_message():
+class FlakyPreconditionWithOtherRuleMachine(FlakyPreconditionMachine):
+    @rule()
+    def other_action(self):
+        pass
+
+
+@pytest.mark.parametrize(
+    "machine", [FlakyPreconditionMachine, FlakyPreconditionWithOtherRuleMachine]
+)
+def test_flaky_precondition_error_message(machine):
     with raises(FlakyStrategyDefinition) as exc_info:
-        FlakyPreconditionMachine.TestCase().runTest()
+        machine.TestCase().runTest()
     assert any("flaky precondition" in note for note in exc_info.value.__notes__)
 
 
@@ -1183,7 +1192,7 @@ def test_uses_seed(capsys):
 
 
 def test_reproduce_failure_works():
-    @reproduce_failure(__version__, encode_failure([False, 0, True]))
+    @reproduce_failure(__version__, encode_failure([0, False, False, True]))
     class TrivialMachine(RuleBasedStateMachine):
         @rule()
         def oops(self):
@@ -1194,7 +1203,7 @@ def test_reproduce_failure_works():
 
 
 def test_reproduce_failure_fails_if_no_error():
-    @reproduce_failure(__version__, encode_failure([False, 0, True]))
+    @reproduce_failure(__version__, encode_failure([0, False, False, True]))
     class TrivialMachine(RuleBasedStateMachine):
         @rule()
         def ok(self):
@@ -1752,7 +1761,8 @@ def test_unsatisfiable_bundle_filter_fails_health_check():
         def use(self, value):
             raise AssertionError("should be unreachable")
 
-    Machine.TestCase.settings = Settings(stateful_step_count=2, max_examples=2)
+    # We might stop before running this rule in a few test cases, which are valid
+    Machine.TestCase.settings = Settings(stateful_step_count=2, max_examples=10)
     with pytest.raises(FailedHealthCheck, match="filter_too_much"):
         run_state_machine_as_test(Machine)
 
