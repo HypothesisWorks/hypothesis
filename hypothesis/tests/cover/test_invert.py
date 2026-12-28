@@ -669,32 +669,32 @@ def test_roundtrip_explicit(strategy, value):
             dt.date(2025, 1, 1),
         ),
         (st.times(), "not a time"),
-        (st.times(), dt.time(12, 0, tzinfo=dt.timezone.utc)),
+        (st.times(), dt.time(12, 0, tzinfo=dt.UTC)),
         (st.times(min_value=dt.time(12, 0)), dt.time(6, 0)),
         (st.datetimes(), "not a datetime"),
-        (st.datetimes(), dt.datetime(2020, 6, 1, tzinfo=dt.timezone.utc)),
+        (st.datetimes(), dt.datetime(2020, 6, 1, tzinfo=dt.UTC)),
         (st.datetimes(max_value=dt.datetime(2020, 1, 1)), dt.datetime(2025, 1, 1)),
         # a naive value into an aware-bounded strategy
         (
             st.datetimes(
-                min_value=dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc),
-                timezones=st.just(dt.timezone.utc),
+                min_value=dt.datetime(2020, 1, 1, tzinfo=dt.UTC),
+                timezones=st.just(dt.UTC),
             ),
             dt.datetime(2020, 6, 1),
         ),
         # an instant outside the aware bounds
         (
             st.datetimes(
-                max_value=dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc),
-                timezones=st.just(dt.timezone.utc),
+                max_value=dt.datetime(2020, 1, 1, tzinfo=dt.UTC),
+                timezones=st.just(dt.UTC),
             ),
-            dt.datetime(2025, 1, 1, tzinfo=dt.timezone.utc),
+            dt.datetime(2025, 1, 1, tzinfo=dt.UTC),
         ),
         # a timezone the timezones strategy cannot produce
         (
             st.datetimes(
-                min_value=dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc),
-                timezones=st.just(dt.timezone.utc),
+                min_value=dt.datetime(2020, 1, 1, tzinfo=dt.UTC),
+                timezones=st.just(dt.UTC),
             ),
             dt.datetime(2020, 6, 1, tzinfo=dt.timezone(dt.timedelta(hours=1))),
         ),
@@ -835,12 +835,12 @@ def test_aware_datetimes_with_unrepresentable_bound_cannot_invert():
     # every wall time representable in UTC-00:30 is after this strategy's
     # maximum instant, so no drawing window exists in that timezone
     strategy = st.datetimes(
-        dt.datetime(1, 1, 1, 0, 0, tzinfo=dt.timezone.utc),
-        dt.datetime(1, 1, 1, 0, 20, tzinfo=dt.timezone.utc),
-        timezones=st.just(dt.timezone.utc),
+        dt.datetime(1, 1, 1, 0, 0, tzinfo=dt.UTC),
+        dt.datetime(1, 1, 1, 0, 20, tzinfo=dt.UTC),
+        timezones=st.just(dt.UTC),
     ).wrapped_strategy
     tz = dt.timezone(-dt.timedelta(minutes=30))
-    value = dt.datetime(1, 1, 1, 0, 10, tzinfo=dt.timezone.utc)
+    value = dt.datetime(1, 1, 1, 0, 10, tzinfo=dt.UTC)
     assert isinstance(
         strategy._invert_aware_fields(value, tz, imaginary=False), Impossible
     )

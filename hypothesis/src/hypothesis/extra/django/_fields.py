@@ -11,7 +11,7 @@
 import re
 import string
 from collections.abc import Callable
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from functools import lru_cache
 from typing import Any, TypeAlias, Union
@@ -139,8 +139,8 @@ def _for_date(field):
 def _for_datetime(field):
     if getattr(django.conf.settings, "USE_TZ", False):
         # avoid https://code.djangoproject.com/ticket/35683
-        min_value = datetime.min.replace(tzinfo=timezone.utc) + timedelta(days=1)
-        max_value = datetime.max.replace(tzinfo=timezone.utc) - timedelta(days=1)
+        min_value = datetime.min.replace(tzinfo=UTC) + timedelta(days=1)
+        max_value = datetime.max.replace(tzinfo=UTC) - timedelta(days=1)
         return st.datetimes(
             *bounds_from_validators(field, min_value, max_value),
             timezones=timezones(),

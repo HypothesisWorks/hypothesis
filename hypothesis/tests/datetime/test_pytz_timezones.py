@@ -101,8 +101,8 @@ def test_aware_bounds_at_dublin_fall_back(hour, minute, inverted):
     # bounds logic must not rely on their order.  Dublin fell back from
     # 02:00 UTC+1 to 01:00 GMT at 2020-10-25 01:00 UTC.
     tz = pytz.timezone("Europe/Dublin")
-    lo = dt.datetime(2020, 10, 25, 0, 30, tzinfo=dt.timezone.utc)
-    hi = dt.datetime(2020, 10, 25, hour, minute, tzinfo=dt.timezone.utc)
+    lo = dt.datetime(2020, 10, 25, 0, 30, tzinfo=dt.UTC)
+    hi = dt.datetime(2020, 10, 25, hour, minute, tzinfo=dt.UTC)
 
     def local(value):
         return value.astimezone(tz).replace(tzinfo=None)
@@ -230,13 +230,13 @@ def test_datetimes_can_exclude_imaginary(kw):
 
 def test_really_weird_tzinfo_case():
     x = dt.datetime(2019, 3, 31, 2, 30, tzinfo=pytz.timezone("Europe/Dublin"))
-    assert x.tzinfo is not x.astimezone(dt.timezone.utc).astimezone(x.tzinfo)
+    assert x.tzinfo is not x.astimezone(dt.UTC).astimezone(x.tzinfo)
     # And that weird case exercises the rare branch in our helper:
     assert datetime_does_not_exist(x)
 
 
 def _tz_state_via_utc(instant, tzinfo):
-    aware = instant.replace(tzinfo=dt.timezone.utc).astimezone(tzinfo)
+    aware = instant.replace(tzinfo=dt.UTC).astimezone(tzinfo)
     return (aware.utcoffset(), aware.dst(), aware.tzname())
 
 

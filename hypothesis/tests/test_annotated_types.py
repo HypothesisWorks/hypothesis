@@ -96,7 +96,7 @@ def test_annotated_type_int(annotated_type, expected_strategy_repr):
             "Europe/London",
             lambda value: value.tzinfo == zoneinfo.ZoneInfo("Europe/London"),
         ),
-        (dt.timezone.utc, lambda value: value.tzinfo is dt.timezone.utc),
+        (dt.UTC, lambda value: value.tzinfo is dt.UTC),
     ],
 )
 def test_timezone_constraint(type_, tz, predicate):
@@ -111,7 +111,7 @@ def test_invalid_timezone_value():
 
 
 def test_timezone_constraint_combines_with_others():
-    epoch = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+    epoch = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
     strategy = st.from_type(Annotated[dt.datetime, at.Timezone(...), at.Ge(epoch)])
     assert_all_examples(
         strategy, lambda value: value.tzinfo is not None and value >= epoch

@@ -128,7 +128,7 @@ def test_name_passed_on(s):
 
 TIMEZONES = [
     "UTC",
-    dt.timezone.utc,
+    dt.UTC,
     dt.timezone(dt.timedelta(hours=5, minutes=30)),
     dt.timezone(dt.timedelta(hours=-8)),
 ]
@@ -223,7 +223,7 @@ def test_zoneinfo_series_can_be_displayed(s):
 
 @requires_pandas21
 def test_tz_aware_series_accepts_custom_elements():
-    tz = dt.timezone.utc
+    tz = dt.UTC
     elements = st.datetimes(timezones=st.just(tz)).map(lambda d: d.replace(year=2000))
     assert_all_examples(
         pdst.series(dtype=pd.DatetimeTZDtype("ns", tz), elements=elements),

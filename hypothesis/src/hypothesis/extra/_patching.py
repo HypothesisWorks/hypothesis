@@ -29,7 +29,7 @@ import types
 from ast import literal_eval
 from collections.abc import Container, Iterator, Sequence
 from contextlib import suppress
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 from textwrap import indent
@@ -401,7 +401,7 @@ def make_patch(
 ) -> str:
     """Create a patch for (fname, before, after) triples."""
     assert triples, "attempted to create empty patch"
-    when = when or datetime.now(tz=timezone.utc)
+    when = when or datetime.now(tz=UTC)
 
     by_fname: dict[Path, list[tuple[str, str]]] = {}
     for fname, before, after in triples:

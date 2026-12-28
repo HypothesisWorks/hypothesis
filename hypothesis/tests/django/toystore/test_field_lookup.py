@@ -8,7 +8,7 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from unittest import mock
 
 from django import forms as df
@@ -178,7 +178,7 @@ class TestFieldLookupEdgeCases(TestCase):
 
     @override_settings(USE_TZ=True)
     def test_aware_datetime_fields_with_bounds(self):
-        self.check_datetime_fields_with_bounds(timezone.utc)
+        self.check_datetime_fields_with_bounds(UTC)
 
     @override_settings(USE_TZ=False)
     def test_naive_datetime_fields_with_bounds(self):
