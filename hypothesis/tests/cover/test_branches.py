@@ -26,6 +26,11 @@ from hypothesis.internal.observability import Coverage, ObservabilityConfig
 
 from tests.common.utils import skipif_emscripten
 
+pytestmark = pytest.mark.skipif(
+    settings.get_current_profile_name() == "threading",
+    reason="only one thread can trace at a time",
+)
+
 needs_monitoring = pytest.mark.skipif(
     not branches.HAS_MONITORING, reason="needs sys.monitoring"
 )

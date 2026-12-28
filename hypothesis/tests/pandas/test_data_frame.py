@@ -304,24 +304,6 @@ def test_unique_columns_have_at_most_one_nan(df):
     assert df["a"].is_unique
 
 
-@pytest.mark.skip(reason="Just works on Pandas 1.4, though the changelog is silent")
-@pytest.mark.parametrize("dtype", [None, object])
-def test_expected_failure_from_omitted_object_dtype(dtype):
-    # See https://github.com/HypothesisWorks/hypothesis/issues/3133
-    col = pdst.column(elements=st.sets(st.text(), min_size=1), dtype=dtype)
-
-    @given(pdst.data_frames(columns=[col]))
-    def works_with_object_dtype(df):
-        pass
-
-    if dtype is object:
-        works_with_object_dtype()
-    else:
-        assert dtype is None
-        with pytest.raises(ValueError, match="Maybe passing dtype=object would help"):
-            works_with_object_dtype()
-
-
 @pytest.mark.skipif(
     not IntegerDtype, reason="Nullable types not available in this version of Pandas"
 )

@@ -62,7 +62,6 @@ import pytest
 
 from hypothesis import given, strategies as st
 from hypothesis.control import current_build_context
-from hypothesis.internal.compat import PYPY
 from hypothesis.internal.conjecture.floats import float_to_lex
 from hypothesis.internal.floats import SIGNALING_NAN
 from hypothesis.vendor import pretty
@@ -310,23 +309,13 @@ class SB(SA):
     pass
 
 
-try:
-    super(SA).__self__
+def test_super_repr():
+    output = pretty.pretty(super(SA))
+    assert "SA" in output
 
-    def test_super_repr():
-        output = pretty.pretty(super(SA))
-        assert "SA" in output
-
-        sb = SB()
-        output = pretty.pretty(super(SA, sb))
-        assert "SA" in output
-
-except AttributeError:
-
-    def test_super_repr():
-        pretty.pretty(super(SA))
-        sb = SB()
-        pretty.pretty(super(SA, sb))
+    sb = SB()
+    output = pretty.pretty(super(SA, sb))
+    assert "SA" in output
 
 
 def test_long_list():
@@ -433,7 +422,6 @@ def test_collections_defaultdict():
         assert pretty.pretty(obj) == expected
 
 
-@pytest.mark.skipif(PYPY, reason="slightly different on PyPy3")
 def test_collections_ordereddict():
     # Create OrderedDict with cycle
     a = OrderedDict()

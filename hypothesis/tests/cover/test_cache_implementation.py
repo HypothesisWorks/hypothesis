@@ -26,7 +26,12 @@ from hypothesis import (
 from hypothesis.errors import InvalidArgument
 from hypothesis.internal.cache import Entry, GenericCache, LRUCache, LRUReusedCache
 
-from tests.common.utils import Why, skipif_emscripten, xfail_on_crosshair
+from tests.common.utils import (
+    Why,
+    skipif_emscripten,
+    skipif_threading,
+    xfail_on_crosshair,
+)
 
 
 class LRUCacheAlternative(GenericCache):
@@ -346,6 +351,7 @@ class StaticScoreCache(GenericCache):
         return key
 
 
+@skipif_threading  # patches Entry for every thread
 @pytest.mark.parametrize("op", ["evict", "getitem", "setitem", "pin", "unpin"])
 def test_cache_repairs_itself_after_an_interrupted_mutation(op):
     # A mutation interrupted partway through rebalancing - most plausibly by

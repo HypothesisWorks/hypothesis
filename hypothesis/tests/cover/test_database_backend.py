@@ -509,6 +509,7 @@ def test_database_directory_inaccessible(dirs, tmp_path, monkeypatch):
 
 
 @skipif_emscripten  # writes are not deferred, so they raise immediately
+@skipif_threading  # the worker may fail before our second save
 def test_background_write_database_survives_failed_writes():
     class FailingDatabase(InMemoryExampleDatabase):
         def save(self, key, value):

@@ -121,8 +121,9 @@ def validate_deprecation():
     if settings.get_current_profile_name() == "threading":
         import pytest
 
-        if sys.version_info[:2] < (3, 14):
-            pytest.skip("warnings module is not thread-safe before 3.14")
+        # new in Python 3.14, where it's only on by default for free-threaded builds
+        if not getattr(sys.flags, "context_aware_warnings", False):
+            pytest.skip("warnings are not thread-safe without context_aware_warnings")
 
     import warnings
 

@@ -1941,6 +1941,7 @@ def test_subclass_test_case_runs_the_subclass():
     assert set(ran) == {Child}
 
 
+@skipif_threading  # loads a settings profile
 @pytest.mark.parametrize("decorate_parent", [False, True])
 def test_uses_settings_profile_loaded_after_parent_test_case(decorate_parent):
     class Parent(RuleBasedStateMachine):

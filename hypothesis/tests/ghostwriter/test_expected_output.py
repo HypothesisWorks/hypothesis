@@ -175,7 +175,7 @@ def various_numpy_annotations(
         ("re_compile_unittest", lambda: ghostwriter.fuzz(re.compile, style="unittest")),
         pytest.param(
             ("base64_magic", lambda: ghostwriter.magic(base64)),
-            marks=pytest.mark.skipif("sys.version_info[:2] >= (3, 10)"),
+            marks=pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="varies"),
         ),
         ("sorted_idempotent", lambda: ghostwriter.idempotent(sorted)),
         ("timsort_idempotent", lambda: ghostwriter.idempotent(timsort)),
@@ -318,7 +318,7 @@ def test_ghostwriter_on_hypothesis(update_recorded_outputs):
     # after replacement
     actual = black.format_str(actual, mode=black.Mode())
     expected = get_recorded("hypothesis_module_magic", actual * update_recorded_outputs)
-    if sys.version_info[:2] == (3, 10):
+    if sys.version_info[:2] == (3, 11):
         assert actual == expected
     exec(expected, {"not_set": not_set})
 

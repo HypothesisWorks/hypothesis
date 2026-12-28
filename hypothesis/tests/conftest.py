@@ -39,14 +39,9 @@ run()
 # Skip collection of tests which require the Django test runner,
 # or that don't work on the current version of Python.
 collect_ignore_glob = ["django/*"]
-# this checks up until py319
-for minor_increment in range(10):
-    minor = 10 + minor_increment
+for minor in range(12, 20):
     if sys.version_info < (3, minor):
         collect_ignore_glob.append(f"cover/*py3{minor}*.py")
-
-# @asyncio.coroutine removed in 3.11
-collect_ignore_glob.append("cover/test_asyncio.py")
 
 
 in_shrinking_benchmark = False
@@ -100,7 +95,12 @@ except ImportError:
 
 # To detect if changes in code generation causes lambda test compilation
 # to fail.
-@pytest.fixture(scope="function", autouse=True)
+#
+# monkeypatch is not thread-safe, so pytest-run-parallel skips every test which
+# uses it. We therefore can't have it in an autouse fixture on the threading job.
+@pytest.fixture(
+    scope="function", autouse=settings.get_current_profile_name() != "threading"
+)
 def _make_unknown_lambdas_fail(monkeypatch):
 
     def fail(candidate):
@@ -127,8 +127,7 @@ def allow_unknown_lambdas(monkeypatch):
     )
 
 
-# monkeypatch is not thread-safe, so pytest-run-parallel will skip all our tests
-# if we define this.
+# As for _make_unknown_lambdas_fail, we can't use monkeypatch under threading.
 if settings.get_current_profile_name() != "threading":
 
     @pytest.fixture(scope="function", autouse=True)

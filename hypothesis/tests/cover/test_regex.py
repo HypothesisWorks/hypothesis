@@ -17,7 +17,6 @@ import pytest
 
 from hypothesis import HealthCheck, Phase, assume, given, settings, strategies as st
 from hypothesis.errors import HypothesisWarning, InvalidArgument
-from hypothesis.internal.compat import PYPY
 from hypothesis.strategies._internal.regex import (
     SPACE_CHARS,
     UNICODE_DIGIT_CATEGORIES,
@@ -328,10 +327,6 @@ def test_groupref_not_shared_between_regex():
     )
 
 
-@pytest.mark.skipif(
-    PYPY,  # Skip for now so we can test the rest
-    reason=r"Triggers bugs in poor handling of unicode in re for these implementations",
-)
 @given(st.data())
 def test_group_ref_is_not_shared_between_identical_regex(data):
     pattern = re.compile("^(.+)\\1\\Z", re.UNICODE)
