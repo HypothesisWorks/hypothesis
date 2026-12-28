@@ -18,6 +18,17 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.182.7:
+
+--------------------
+6.182.7 - 2026-12-28
+--------------------
+
+This patch fixes :func:`~hypothesis.strategies.from_type` for tuples with an unpacked
+part, such as ``tuple[int, *tuple[str, ...]]``. We previously generated the unpacked part
+as a nested tuple, like ``(0, ("a", "b"))`` instead of ``(0, "a", "b")``, and raised an
+error for the equivalent ``typing.Unpack[...]`` syntax.
+
 .. _v6.182.6:
 
 --------------------
