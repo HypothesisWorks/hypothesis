@@ -22,6 +22,8 @@ from hypothesis.extra.hypofuzz.dashboard.models import (
     AddTestsEvent,
     DashboardEventT,
     DashboardEventType,
+    ObservationType,
+    RemoveCorpusObservationsEvent,
     SetStatusEvent,
     TestLoadFinishedEvent,
     dashboard_failures,
@@ -30,7 +32,11 @@ from hypothesis.extra.hypofuzz.dashboard.models import (
     dashboard_report,
 )
 from hypothesis.extra.hypofuzz.dashboard.test import Test
-from hypothesis.extra.hypofuzz.database import HypofuzzEncoder, ReportWithDiff
+from hypothesis.extra.hypofuzz.database import (
+    HypofuzzEncoder,
+    Observation,
+    ReportWithDiff,
+)
 
 websockets: set["HypofuzzWebsocket"] = set()
 
@@ -155,7 +161,10 @@ class OverviewWebsocket(HypofuzzWebsocket):
 
     async def on_event(self, event: DashboardEventT) -> None:
         # skip observations to the websocket page
-        if event.type in [DashboardEventType.ADD_OBSERVATIONS]:
+        if event.type in [
+            DashboardEventType.ADD_OBSERVATIONS,
+            DashboardEventType.REMOVE_CORPUS_OBSERVATIONS,
+        ]:
             return
         await self.send_event(event)
 
@@ -164,6 +173,8 @@ class TestWebsocket(HypofuzzWebsocket):
     def __init__(self, websocket: WebSocket, nodeid: str) -> None:
         super().__init__(websocket)
         self.nodeid = nodeid
+        # the types of observation which we've sent, or started to
+        self._sent_observations: set[ObservationType] = set()
 
     async def send_tests(self, tests: dict[str, Test]) -> None:
         if self.nodeid not in tests:
@@ -199,27 +210,33 @@ class TestWebsocket(HypofuzzWebsocket):
             await self.send_event(report_event)
 
         # then its observations.
-        for obs_type, observations in [
-            ("rolling", test.rolling_observations),
-            ("corpus", test.corpus_observations),
-        ]:
-            await self.send_event(
-                AddObservationsEvent(
-                    nodeid=self.nodeid,
-                    observation_type=obs_type,  # type: ignore
-                    observations=[dashboard_observation(obs) for obs in observations],
-                )
-            )
+        await self._send_observations("rolling", test.rolling_observations)
+        # look this up only once we've sent the last one, since it might have changed
+        await self._send_observations("corpus", test.all_corpus_observations)
 
         await broadcast_event(TestLoadFinishedEvent(nodeids=[self.nodeid]))
+
+    async def _send_observations(
+        self, observation_type: ObservationType, observations: list[Observation]
+    ) -> None:
+        self._sent_observations.add(observation_type)
+        await self.send_event(
+            AddObservationsEvent(
+                nodeid=self.nodeid,
+                observation_type=observation_type,
+                observations=[dashboard_observation(obs) for obs in observations],
+            )
+        )
 
     async def on_event(self, event: DashboardEventT) -> None:
         # we only send these events for test websockets
         if event.type not in [
             DashboardEventType.ADD_REPORTS,
             DashboardEventType.ADD_OBSERVATIONS,
+            DashboardEventType.REMOVE_CORPUS_OBSERVATIONS,
             DashboardEventType.ADD_FAILURES,
             DashboardEventType.SET_FAILURES,
+            DashboardEventType.SET_FATAL_FAILURE,
             DashboardEventType.TEST_LOAD_FINISHED,
         ]:
             return
@@ -231,6 +248,14 @@ class TestWebsocket(HypofuzzWebsocket):
         else:
             assert hasattr(event, "nodeid")
             if event.nodeid != self.nodeid:
+                return
+
+        # send_tests will include these changes when it gets to these observations
+        if isinstance(event, AddObservationsEvent):
+            if event.observation_type not in self._sent_observations:
+                return
+        elif isinstance(event, RemoveCorpusObservationsEvent):
+            if "corpus" not in self._sent_observations:
                 return
 
         await self.send_event(event)

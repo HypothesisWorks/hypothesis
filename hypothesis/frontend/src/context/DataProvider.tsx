@@ -43,6 +43,7 @@ enum DashboardEventType {
   SET_FAILURES = 6,
   TEST_LOAD_FINISHED = 7,
   SET_FATAL_FAILURE = 8,
+  REMOVE_CORPUS_OBSERVATIONS = 9,
 }
 
 type TestsAction =
@@ -80,6 +81,11 @@ type TestsAction =
       type: DashboardEventType.ADD_OBSERVATIONS
       nodeid: string
       observation_type: "rolling" | "corpus"
+      observations: Observation[]
+    }
+  | {
+      type: DashboardEventType.REMOVE_CORPUS_OBSERVATIONS
+      nodeid: string
       observations: Observation[]
     }
   | {
@@ -210,6 +216,21 @@ function testsReducer(
         test.corpus_observations = [...test.corpus_observations, ...observations]
         prepareObservations(test.corpus_observations)
       }
+      return newState
+    }
+
+    case DashboardEventType.REMOVE_CORPUS_OBSERVATIONS: {
+      const { nodeid, observations } = action
+      const test = getOrCreateTest(nodeid)
+      test.corpus_observations = test.corpus_observations.filter(
+        existing =>
+          !observations.some(
+            removed =>
+              removed.run_start === existing.run_start &&
+              removed.representation === existing.representation,
+          ),
+      )
+      prepareObservations(test.corpus_observations)
       return newState
     }
 
@@ -452,6 +473,15 @@ export function DataProvider({ children }: DataProviderProps) {
               type: DashboardEventType.ADD_OBSERVATIONS,
               nodeid: data.nodeid,
               observation_type: data.observation_type,
+              observations: data.observations.map(Observation.fromJson),
+            })
+            break
+          }
+
+          case DashboardEventType.REMOVE_CORPUS_OBSERVATIONS: {
+            dispatch({
+              type: DashboardEventType.REMOVE_CORPUS_OBSERVATIONS,
+              nodeid: data.nodeid,
               observations: data.observations.map(Observation.fromJson),
             })
             break

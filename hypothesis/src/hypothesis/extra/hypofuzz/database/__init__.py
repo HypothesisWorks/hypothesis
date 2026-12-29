@@ -13,6 +13,7 @@ from hypothesis.extra.hypofuzz.database.database import (
     DatabaseEventKey,
     HypofuzzDatabase,
     HypofuzzEncoder,
+    choices_hash,
     test_keys_key,
 )
 from hypothesis.extra.hypofuzz.database.models import (
@@ -50,6 +51,7 @@ __all__ = [
     "StatusCounts",
     "WorkerIdentity",
     "WorkerProgress",
+    "choices_hash",
     "convert_db_key",
     "test_keys_key",
 ]

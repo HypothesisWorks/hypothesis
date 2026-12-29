@@ -23,6 +23,7 @@ from hypothesis.extra.hypofuzz.dashboard.models import (
     AddReportsEvent,
     DashboardEventT,
     DashboardFailure,
+    RemoveCorpusObservationsEvent,
     SetFailuresEvent,
     SetFatalFailureEvent,
     dashboard_failures,
@@ -32,7 +33,7 @@ from hypothesis.extra.hypofuzz.dashboard.models import (
 )
 from hypothesis.extra.hypofuzz.dashboard.patching import (
     add_patch,
-    discard_fixed_failures,
+    discard_examples,
 )
 from hypothesis.extra.hypofuzz.dashboard.test import Test
 from hypothesis.extra.hypofuzz.database import (
@@ -44,6 +45,7 @@ from hypothesis.extra.hypofuzz.database import (
     Observation,
     ObservationStatus,
     Report,
+    choices_hash,
 )
 from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
 
@@ -158,9 +160,12 @@ def dashboard_event(db_event: DatabaseEvent) -> DashboardEventT | None:
                 return None
 
             nodeid = value.property
-            if value in TESTS[nodeid].corpus_observations:
+            assert db_event.choices_hash is not None
+            corpus_observations = TESTS[nodeid].corpus_observations
+            existing = corpus_observations.get(db_event.choices_hash, [])
+            if value in existing:
                 return None
-            TESTS[nodeid].corpus_observations.append(value)
+            corpus_observations[db_event.choices_hash] = [*existing, value]
             _add_patch(nodeid, value, "covering")
             event = AddObservationsEvent(
                 nodeid=nodeid,
@@ -186,23 +191,67 @@ def dashboard_event(db_event: DatabaseEvent) -> DashboardEventT | None:
         ]:
             if db_event.database_key not in TESTS_BY_KEY:
                 return None
-            # we know a failure was just deleted from this test, but not which
-            # one (unless the database supports value deletion). Re-scan its
-            # failures.
             test = TESTS_BY_KEY[db_event.database_key]
             assert test.database_key_bytes == db_event.database_key
+            if (value := db_event.value) is not None:
+                state = (
+                    FailureState.UNSHRUNK
+                    if db_event.key is DatabaseEventKey.FAILURE_UNSHRUNK_OBSERVATION
+                    else FailureState.SHRUNK
+                )
+                if test.failures.get(value.status_reason) != (state, value):
+                    # we're showing something else for this failure, usually
+                    # because it was shrunk
+                    return None
+            # Either we don't know which failure was deleted, because the database
+            # doesn't support value deletion, or it's one that we were showing and
+            # there might be another example of the same error. Re-scan them.
             failure_observations = get_failures(db_event.database_key)
             test.failures = failure_observations
-            discard_fixed_failures(test.nodeid, failure_observations)
+            discard_examples(test.nodeid, "failing", keep=failure_observations)
             event = SetFailuresEvent(
                 nodeid=test.nodeid, failures=dashboard_failures(failure_observations)
             )
         elif db_event.key is DatabaseEventKey.FAILURE_FATAL:
             test = TESTS_BY_KEY[db_event.database_key]
+            if db_event.value not in (None, test.fatal_failure):
+                return None
             test.fatal_failure = None
             event = SetFatalFailureEvent(
                 nodeid=test.nodeid,
                 fatal_failure=None,
+            )
+        elif db_event.key is DatabaseEventKey.CORPUS_OBSERVATION:
+            if db_event.database_key not in TESTS_BY_KEY:
+                return None
+            test = TESTS_BY_KEY[db_event.database_key]
+            assert db_event.choices_hash is not None
+            existing = test.corpus_observations.get(db_event.choices_hash, [])
+            if db_event.value is None:
+                assert db is not None
+                in_database = list(
+                    db.corpus_observations.fetch_all_by_hash(
+                        db_event.database_key, db_event.choices_hash
+                    )
+                )
+                removed = [o for o in existing if o not in in_database]
+            else:
+                removed = [o for o in existing if o == db_event.value]
+            if not removed:
+                return None
+
+            if remaining := [o for o in existing if o not in removed]:
+                test.corpus_observations[db_event.choices_hash] = remaining
+            else:
+                del test.corpus_observations[db_event.choices_hash]
+            discard_examples(
+                test.nodeid,
+                "covering",
+                keep={o.representation for o in test.all_corpus_observations},
+            )
+            event = RemoveCorpusObservationsEvent(
+                nodeid=test.nodeid,
+                observations=[dashboard_observation(o) for o in removed],
             )
         else:
             return None
@@ -243,9 +292,11 @@ def missed_events(database_key: bytes) -> list[DatabaseEvent]:
     test = TESTS_BY_KEY[database_key]
     events: list[DatabaseEvent] = []
 
-    def add(key: DatabaseEventKey, value: Any) -> None:
+    def add(key: DatabaseEventKey, value: Any, **kwargs: Any) -> None:
         events.append(
-            DatabaseEvent(type="save", database_key=database_key, key=key, value=value)
+            DatabaseEvent(
+                type="save", database_key=database_key, key=key, value=value, **kwargs
+            )
         )
 
     for report in sorted(db.reports.fetch(database_key), key=lambda r: r.elapsed_time):
@@ -259,11 +310,32 @@ def missed_events(database_key: bytes) -> list[DatabaseEvent]:
         if observation.run_start >= oldest and observation not in rolling:
             add(DatabaseEventKey.ROLLING_OBSERVATION, observation)
 
-    covering = list(test.corpus_observations)
+    def delete(key: DatabaseEventKey, value: Any, **kwargs: Any) -> None:
+        events.append(
+            DatabaseEvent(
+                type="delete", database_key=database_key, key=key, value=value, **kwargs
+            )
+        )
+
+    covering = dict(test.corpus_observations)
     for choices in db.corpus.fetch(database_key, as_bytes=True):
-        found = db.corpus_observations.fetch(database_key, choices)
-        if found is not None and found not in covering:
-            add(DatabaseEventKey.CORPUS_OBSERVATION, found)
+        key_hash = choices_hash(choices)
+        in_database = list(db.corpus_observations.fetch_all(database_key, choices))
+        known_observations = covering.pop(key_hash, [])
+        if in_database and not any(o in in_database for o in known_observations):
+            add(
+                DatabaseEventKey.CORPUS_OBSERVATION,
+                in_database[0],
+                choices_hash=key_hash,
+            )
+        covering[key_hash] = [o for o in known_observations if o not in in_database]
+    # Whatever is left was evicted or replaced. We know the values, so that handling
+    # these events doesn't have to read from the database.
+    for key_hash, evicted in covering.items():
+        for observation in evicted:
+            delete(
+                DatabaseEventKey.CORPUS_OBSERVATION, observation, choices_hash=key_hash
+            )
 
     failures = get_failures(database_key)
     known = dict(test.failures)
@@ -279,14 +351,7 @@ def missed_events(database_key: bytes) -> list[DatabaseEvent]:
             )
     if known.keys() - failures.keys():
         # deleting any failure makes us look at all of them again
-        events.append(
-            DatabaseEvent(
-                type="delete",
-                database_key=database_key,
-                key=DatabaseEventKey.FAILURE_SHRUNK_OBSERVATION,
-                value=None,
-            )
-        )
+        delete(DatabaseEventKey.FAILURE_SHRUNK_OBSERVATION, None)
 
     fatal_failure = db.fatal_failures.fetch(database_key)
     if fatal_failure != test.fatal_failure:
@@ -350,13 +415,11 @@ def load_initial_state(fuzz_target: FuzzTarget) -> None:
     key = fuzz_target.database_key
 
     rolling_observations = list(db.rolling_observations.fetch(key))
-    corpus_observations = [
-        db.corpus_observations.fetch(key, choices)
+    corpus_observations = {
+        choices_hash(choices): [observation]
         for choices in db.corpus.fetch(key, as_bytes=True)
-    ]
-    corpus_observations = [
-        observation for observation in corpus_observations if observation is not None
-    ]
+        if (observation := db.corpus_observations.fetch(key, choices)) is not None
+    }
 
     reports_by_worker = defaultdict(list)
     for report in sorted(db.reports.fetch(key), key=lambda r: r.elapsed_time):
@@ -368,7 +431,7 @@ def load_initial_state(fuzz_target: FuzzTarget) -> None:
     # backfill our patches for our worker thread to take care of computing
     for _state, observation in failures.values():
         _add_patch(fuzz_target.nodeid, observation, "failing")
-    for observation in corpus_observations:
+    for (observation,) in corpus_observations.values():
         _add_patch(fuzz_target.nodeid, observation, "covering")
     test = Test(
         database_key=fuzz_target.database_key_str,

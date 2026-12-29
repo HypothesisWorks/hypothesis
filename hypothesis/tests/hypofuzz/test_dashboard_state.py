@@ -21,7 +21,7 @@ import pytest
 import requests
 import trio
 
-from hypothesis.database import InMemoryExampleDatabase
+from hypothesis.database import DirectoryBasedExampleDatabase, InMemoryExampleDatabase
 from hypothesis.extra.hypofuzz.collection import CollectionResult, collect_tests
 from hypothesis.extra.hypofuzz.dashboard import (
     dashboard,
@@ -39,6 +39,7 @@ from hypothesis.extra.hypofuzz.database import (
     HypofuzzDatabase,
     ObservationStatus,
     Stability,
+    choices_hash,
 )
 from hypothesis.extra.hypofuzz.database.database import DatabaseEvent, DatabaseEventKey
 
@@ -110,7 +111,15 @@ def dash(monkeypatch, no_patches):
 
 
 def save(key, value, *, database_key=OTHER_KEY):
-    return DatabaseEvent(type="save", database_key=database_key, key=key, value=value)
+    return DatabaseEvent(
+        type="save",
+        database_key=database_key,
+        key=key,
+        value=value,
+        choices_hash=(
+            choices_hash((1,)) if key is DatabaseEventKey.CORPUS_OBSERVATION else None
+        ),
+    )
 
 
 @pytest.mark.parametrize(
@@ -126,6 +135,13 @@ def save(key, value, *, database_key=OTHER_KEY):
             database_key=OTHER_KEY,
             key=DatabaseEventKey.FAILURE_SHRUNK_OBSERVATION,
             value=None,
+        ),
+        DatabaseEvent(
+            type="delete",
+            database_key=OTHER_KEY,
+            key=DatabaseEventKey.CORPUS_OBSERVATION,
+            value=None,
+            choices_hash=choices_hash((1,)),
         ),
         # we get what we need from the observations of the corpus
         save(DatabaseEventKey.CORPUS, (1,)),
@@ -180,7 +196,7 @@ def test_tracks_reports_observations_and_failures(dash):
         assert isinstance(event, models.AddObservationsEvent)
         assert event.observation_type == kind
     assert test.rolling_observations == [observation]
-    assert test.corpus_observations == [observation]
+    assert test.all_corpus_observations == [observation]
 
 
 def test_tracks_fatal_failures(dash):
@@ -233,6 +249,223 @@ def test_rescans_failures_when_one_is_deleted(dash):
     }
 
 
+@pytest.fixture(params=[True, False], ids=["value-deletion", "no-value-deletion"])
+def listen(request, dash):
+    """Load the dashboard, and return a list of its events for each later change to
+    the database, which might not support value deletion."""
+    events = []
+
+    def on_event(event):
+        kind, (key, value) = event
+        if kind == "delete" and not request.param:
+            value = None
+        if (result := state.handle_listener_event((kind, (key, value)))) is not None:
+            events.append(result)
+
+    def listen():
+        dash.load()
+        state.LOADING_STATE[dash.key] = True
+        dash.db._db.add_listener(on_event)
+        return events
+
+    listen.supports_value_deletion = request.param
+    return listen
+
+
+def test_deleting_failures(dash, listen, monkeypatch):
+    shrunk = dash.db.failures(state=FailureState.SHRUNK)
+    unshrunk = dash.db.failures(state=FailureState.UNSHRUNK)
+    long, short, other = (
+        dataclasses.replace(OBSERVATION, property=dash.nodeid, representation=r)
+        for r in ["long", "short", "other"]
+    )
+    unshrunk.save(dash.key, (1, 2), long)
+    events = listen()
+    test = state.TESTS[dash.nodeid]
+    scans = []
+    get_failures = state.get_failures
+    monkeypatch.setattr(
+        state, "get_failures", lambda key: scans.append(key) or get_failures(key)
+    )
+
+    # We're already showing the shrunk failure when the unshrunk one is deleted, so
+    # only need to look for others if we don't know which one that was.
+    shrunk.save(dash.key, (1,), short)
+    unshrunk.delete(dash.key, (1, 2))
+    assert test.failures == {"reason": (FailureState.SHRUNK, short)}
+    assert bool(scans) != listen.supports_value_deletion
+
+    # if we delete the one that we're showing, we show another with the same reason
+    shrunk.save(dash.key, (3,), other)
+    assert test.failures == {"reason": (FailureState.SHRUNK, other)}
+    shrunk.delete(dash.key, (3,))
+    assert test.failures == {"reason": (FailureState.SHRUNK, short)}
+    shrunk.delete(dash.key, (1,))
+    assert test.failures == {}
+    assert events[-1] == models.SetFailuresEvent(dash.nodeid, {})
+
+
+def test_ignores_deletion_of_a_replaced_fatal_failure(dash):
+    dash.load()
+    test = state.TESTS[dash.nodeid]
+    test.fatal_failure = FatalFailure(dash.nodeid, "new")
+
+    def delete(value):
+        return state.dashboard_event(
+            DatabaseEvent(
+                type="delete",
+                database_key=dash.key,
+                key=DatabaseEventKey.FAILURE_FATAL,
+                value=value,
+            )
+        )
+
+    assert delete(FatalFailure(dash.nodeid, "old")) is None
+    assert test.fatal_failure is not None
+    assert delete(FatalFailure(dash.nodeid, "new")) is not None
+    assert test.fatal_failure is None
+
+
+def test_removes_evicted_corpus_observations(dash, listen):
+    first, second, replacement = (
+        dataclasses.replace(OBSERVATION, property=dash.nodeid, representation=r)
+        for r in ["first", "second", "replacement"]
+    )
+    corpus = dash.db.corpus_observations
+    dash.db.corpus.save(dash.key, (1,))
+    corpus.save(dash.key, (1,), first)
+    events = listen()
+
+    def covering_patch():
+        (examples,) = patching.EXAMPLES.values()
+        return list(examples["covering"].values())
+
+    test = state.TESTS[dash.nodeid]
+    corpus.save(dash.key, (2,), second)
+    assert test.all_corpus_observations == [first, second]
+
+    # another worker replaces the observation of the same choices
+    corpus.save(dash.key, (1,), replacement)
+    assert test.all_corpus_observations == [replacement, second]
+    # and then finds something better
+    corpus.delete(dash.key, (1,), replacement)
+    assert test.all_corpus_observations == [second]
+    assert covering_patch() == ["second"]
+
+    assert [
+        (type(event), [o["representation"] for o in event.observations])
+        for event in events
+    ] == [
+        (models.AddObservationsEvent, ["second"]),
+        (models.AddObservationsEvent, ["replacement"]),
+        (models.RemoveCorpusObservationsEvent, ["first"]),
+        (models.RemoveCorpusObservationsEvent, ["replacement"]),
+    ]
+
+
+def test_removes_evicted_corpus_observations_from_directory_database(
+    dash, monkeypatch, tmp_path
+):
+    db = HypofuzzDatabase(DirectoryBasedExampleDatabase(tmp_path / "db"))
+    monkeypatch.setattr(state, "db", db)
+    dash.db = db
+    observation = dataclasses.replace(OBSERVATION, property=dash.nodeid)
+    db.corpus.save(dash.key, (1,))
+    db.corpus_observations.save(dash.key, (1,), observation)
+    recorder = Recorder()
+    websockets.add(websocket.TestWebsocket(recorder, dash.nodeid))
+
+    def evict():
+        assert state.TESTS[dash.nodeid].all_corpus_observations == [observation]
+        db.corpus.delete(dash.key, (1,))
+        db.corpus_observations.delete(dash.key, (1,), observation)
+
+    serve(
+        dash,
+        save=evict,
+        client=lambda port: wait_for(
+            lambda: DashboardEventType.REMOVE_CORPUS_OBSERVATIONS in recorder.types,
+            interval=0.01,
+        ),
+    )
+    db._db.clear_listeners()
+    assert state.TESTS[dash.nodeid].all_corpus_observations == []
+
+
+def test_observations_which_change_while_sending_them(dash):
+    first, second = (
+        dataclasses.replace(OBSERVATION, property=dash.nodeid, representation=r)
+        for r in ["first", "second"]
+    )
+    dash.db.corpus.save(dash.key, (1,))
+    dash.db.corpus_observations.save(dash.key, (1,), first)
+    dash.load()
+
+    class SlowRecorder(Recorder):
+        async def send_text(self, text):
+            await super().send_text(text)
+            if self.types[-1] is DashboardEventType.ADD_OBSERVATIONS and not changes:
+                for kind, choices, value in [
+                    ("save", (2,), second),
+                    ("delete", (1,), first),
+                ]:
+                    event = DatabaseEvent(
+                        type=kind,
+                        database_key=dash.key,
+                        key=DatabaseEventKey.CORPUS_OBSERVATION,
+                        value=value,
+                        choices_hash=choices_hash(choices),
+                    )
+                    changes.append(state.dashboard_event(event))
+                    await client.on_event(changes[-1])
+
+    changes = []
+    recorder = SlowRecorder()
+    client = websocket.TestWebsocket(recorder, dash.nodeid)
+    trio.run(client.send_tests, state.TESTS)
+    assert len(changes) == 2
+    rolling, corpus = (e for e in recorder.sent if "observations" in e)
+    assert rolling["observations"] == []
+    assert [o["representation"] for o in corpus["observations"]] == ["second"]
+
+    # and from then on, we send each change
+    recorder.sent.clear()
+    for event in changes:
+        trio.run(client.on_event, event)
+    assert recorder.types == [
+        DashboardEventType.ADD_OBSERVATIONS,
+        DashboardEventType.REMOVE_CORPUS_OBSERVATIONS,
+    ]
+
+
+def test_survives_failing_to_read_from_the_database(dash, monkeypatch, capsys):
+    recorder = Recorder()
+    websockets.add(websocket.OverviewWebsocket(recorder))
+    report = dataclasses.replace(REPORT, nodeid=dash.nodeid, database_key=dash.key_str)
+    handle_listener_event = state.handle_listener_event
+
+    def handle(event):
+        if event[0] == "delete":
+            raise ConnectionError
+        return handle_listener_event(event)
+
+    monkeypatch.setattr(state, "handle_listener_event", handle)
+
+    def save():
+        dash.db.corpus.save(dash.key, (1,))
+        dash.db.corpus.delete(dash.key, (1,))
+        dash.db.reports.save(dash.key, report)
+
+    serve(
+        dash,
+        save=save,
+        client=lambda port: wait_for(
+            lambda: DashboardEventType.ADD_REPORTS in recorder.types, interval=0.01
+        ),
+    )
+    assert "ConnectionError" in capsys.readouterr().err
+
+
 def test_forgets_a_client_which_cannot_be_sent_to():
     class Closed:
         async def send_text(self, text):
@@ -255,6 +488,7 @@ def test_overview_webclientskips_observations():
 
     async def main():
         await client.on_event(models.AddObservationsEvent("test", "rolling", []))
+        await client.on_event(models.RemoveCorpusObservationsEvent("test", []))
         await client.on_event(models.TestLoadFinishedEvent(["test"]))
 
     trio.run(main)
@@ -275,11 +509,16 @@ def test_test_webclientsends_only_events_for_its_test():
         assert recorder.sent == []
         await client.on_event(models.TestLoadFinishedEvent(["test"]))
         await client.on_event(models.AddReportsEvent("test", "worker", [], None))
+        await client.on_event(models.SetFatalFailureEvent("test", None))
+        # it hasn't been sent the observations that these would change
+        await client.on_event(models.AddObservationsEvent("test", "rolling", []))
+        await client.on_event(models.RemoveCorpusObservationsEvent("test", []))
 
     trio.run(main)
     assert recorder.types == [
         DashboardEventType.TEST_LOAD_FINISHED,
         DashboardEventType.ADD_REPORTS,
+        DashboardEventType.SET_FATAL_FAILURE,
     ]
 
 
@@ -435,7 +674,7 @@ def test_stability(stabilities, expected):
             dataclasses.replace(OBSERVATION, stability=stability)
             for stability in stabilities
         ],
-        corpus_observations=[],
+        corpus_observations={},
         failures={},
         fatal_failure=None,
         reports_by_worker={},
@@ -716,14 +955,29 @@ def test_patch_has_only_the_latest_example_of_each_failure(add_examples):
         '+@example(n=5).via("discovered failure")',
         '+@example(n=6).via("discovered failure")',
     ]
-    patching.discard_fixed_failures("test_a", {"y"})
+    patching.discard_examples("test_a", "failing", keep={"y"})
     assert changes(patching.make_patch("failing")) == [
         '+@example(n=6).via("discovered failure")'
     ]
     assert patching.available_patches() == {"test_a": ["failing"]}
-    patching.discard_fixed_failures("test_a", set())
+    patching.discard_examples("test_a", "failing", keep=set())
     assert patching.available_patches() == {}
     assert patching.make_patch("failing") is None
+
+
+def test_patch_forgets_evicted_covering_examples(add_examples):
+    # these share a function, and so a patch
+    add_examples("test_b[1]", "covering", "test_b(p=1, n=5)", "test_b(p=1, n=6)")
+    add_examples("test_b[2]", "covering", "test_b(p=1, n=5)")
+
+    patching.discard_examples("test_b[1]", "covering", keep=set())
+    assert patching.available_patches() == {"test_b[2]": ["covering"]}
+    assert changes(patching.make_patch("covering")) == [
+        '-@example(n=8).via("covering example")',
+        '+@example(p=1, n=5).via("covering example")',
+    ]
+    patching.discard_examples("test_b[2]", "covering", keep=set())
+    assert patching.make_patch("covering") is None
 
 
 def test_combined_patch_skips_files_outside_the_working_directory(
@@ -767,12 +1021,24 @@ def test_finds_events_it_missed(dash):
     assert len(missed) == 5
     assert all(state.dashboard_event(event) is not None for event in missed)
     assert len(test.linear_reports) == 1
-    assert test.rolling_observations == test.corpus_observations == [observation]
+    assert test.rolling_observations == test.all_corpus_observations == [observation]
     assert test.failures == {"reason": (FailureState.UNSHRUNK, failure)}
     assert test.fatal_failure is not None
     assert state.missed_events(key) == []
 
     # and what was deleted, or changed
+    replacement = dataclasses.replace(observation, representation="replacement")
+    db.corpus_observations.save(key, (1,), replacement)
+    for event in state.missed_events(key):
+        state.dashboard_event(event)
+    assert test.all_corpus_observations == [replacement]
+    db.corpus.delete(key, (1,))
+    db.corpus_observations.delete(key, (1,), replacement)
+    # we know exactly what was evicted, so handling this doesn't read the database
+    assert [event.value for event in state.missed_events(key)] == [replacement]
+    for event in state.missed_events(key):
+        state.dashboard_event(event)
+    assert test.all_corpus_observations == []
     db.fatal_failures.delete(key)
     db.failures(state=FailureState.SHRUNK).save(key, (2,), failure)
     db.failures(state=FailureState.UNSHRUNK).delete(key, (2,))
@@ -799,6 +1065,10 @@ def test_ignores_events_for_what_it_already_has(dash):
         event = save(key, value, database_key=dash.key)
         assert state.dashboard_event(event) is not None
         assert state.dashboard_event(event) is None
+    # which was the corpus observation, that we can also only remove once
+    event = dataclasses.replace(event, type="delete")
+    assert state.dashboard_event(event) is not None
+    assert state.dashboard_event(event) is None
     # another report from the same moment is not the same report
     later = dataclasses.replace(report, timestamp=report.timestamp + 1)
     event = save(DatabaseEventKey.REPORT, later, database_key=dash.key)

@@ -290,7 +290,7 @@ def test_observation_roundtrip(observation):
 
 
 # arbitrary choice sequence hash
-_choices_hash = b"00000"
+_choices_hash = b"0" * 20
 
 
 def _failure_observation_key(*, state: FailureState) -> bytes:
@@ -384,6 +384,8 @@ def test_database_event(key, event_key, value_strategy, serializer):
         assert event.type == event_type
         assert event.database_key == database_key
         assert event.key is event_key
+        has_hash = key.endswith(b".observation")
+        assert event.choices_hash == (_choices_hash if has_hash else None)
         if isinstance(value, tuple):
             assert len(event.value) == len(value)
             assert all(
