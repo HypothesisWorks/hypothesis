@@ -104,7 +104,7 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
 
     let valueName
     if (newSelection.size === 1) {
-      valueName = newSelection.first()!
+      valueName = `${newSelection.first()}`
     } else {
       valueName = newSelection.map(value => `${value}`).join(" or ")
     }
@@ -152,9 +152,10 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
 
     data = new Map(
       [...data.entries()].sortKey(([value, _count]) => {
-        if (value === PRESENT_STRING) return 0
-        if (value === NOT_PRESENT_STRING) return 1
-        return value
+        if (value === PRESENT_STRING) return [0, 0]
+        if (value === NOT_PRESENT_STRING) return [0, 1]
+        // numbers aren't ordered relative to strings
+        return typeof value === "number" ? [1, value] : [2, `${value}`]
       }),
     )
 
@@ -350,8 +351,8 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
       g.append("g").call(
         d3
           .axisLeft(y)
-          .ticks(7)
-          .tickFormat(d => Math.round(Number(d)).toString()),
+          .tickValues(y.ticks(7).filter(Number.isInteger))
+          .tickFormat(d => d.toString()),
       )
 
       g.append("text")

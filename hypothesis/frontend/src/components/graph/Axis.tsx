@@ -14,6 +14,9 @@ interface AxisProps {
   zoomState: ZoomState
 }
 
+// hide any labels closer than this to the previous one, in pixels
+const MIN_LABEL_SPACING = { bottom: 40, left: 14 }
+
 interface Tick {
   offset: number
   name: string
@@ -67,10 +70,13 @@ function getTicks({
     // don't show negative tick values
     .filter(value => value >= 0)
 
-  return tickValues.map(value => ({
-    offset: viewportScale(value),
-    name: formatTick(value),
-  }))
+  let previous = -Infinity
+  return tickValues.map(value => {
+    const offset = viewportScale(value)
+    const hasSpace = Math.abs(offset - previous) >= MIN_LABEL_SPACING[orientation]
+    if (hasSpace) previous = offset
+    return { offset, name: hasSpace ? formatTick(value) : "" }
+  })
 }
 
 export function Axis({

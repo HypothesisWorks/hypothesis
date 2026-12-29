@@ -4,6 +4,7 @@ import {
   identityZoomState,
   MAX_SCALE,
   selectBox,
+  wheelZoom,
   zoomScale,
   zoomToBox,
 } from "../src/components/graph/transform"
@@ -54,6 +55,10 @@ test("selects one axis when dragged along it, and nothing for a click", function
     height: 100,
   })
   assert.isNull(selectBox(start, { x: 102, y: 98 }, WIDTH, HEIGHT))
+  // some drift is fine if we dragged much further along the other axis
+  assert.equal(selectBox(start, { x: 300, y: 112 }, WIDTH, HEIGHT)!.height, HEIGHT)
+  assert.equal(selectBox(start, { x: 112, y: 200 }, WIDTH, HEIGHT)!.width, WIDTH)
+  assert.equal(selectBox(start, { x: 112, y: 112 }, WIDTH, HEIGHT)!.height, 12)
 })
 
 for (const scale of [scaleLinear, scaleSymlog]) {
@@ -86,4 +91,31 @@ test("centers a selection which is too small to fill the viewport", function () 
   assert.equal(zoom.scaleX, MAX_SCALE)
   assert.closeTo(400 * zoom.scaleX + zoom.x, WIDTH / 2, 1e-6)
   assert.deepEqual([zoom.y, zoom.scaleY], [0, 1])
+})
+
+test("wheel zooms in on the x axis at the cursor", function () {
+  const zoom = wheelZoom(
+    { x: -50, y: -20, scaleX: 2, scaleY: 3 },
+    1.5,
+    200,
+    WIDTH,
+    HEIGHT,
+  )
+  assert.deepEqual(zoom, { x: -175, y: -20, scaleX: 3, scaleY: 3 })
+})
+
+test("wheel zooms out to the whole graph from any selection", function () {
+  for (const box of [
+    { x: 100, y: 50, width: 40, height: 60 },
+    { x: 0, y: 200, width: WIDTH, height: 40 },
+    { x: 700, y: 0, width: 100, height: HEIGHT },
+  ]) {
+    let zoom = zoomToBox(identityZoomState, box, WIDTH, HEIGHT)
+    for (let i = 0; i < 100; i++) {
+      zoom = wheelZoom(zoom, 0.9, 650, WIDTH, HEIGHT)
+    }
+    assert.equal(zoom.x + 0, 0)
+    assert.equal(zoom.y + 0, 0)
+    assert.deepEqual([zoom.scaleX, zoom.scaleY], [1, 1])
+  }
 })

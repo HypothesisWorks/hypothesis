@@ -16,6 +16,7 @@ import math
 import sys
 import textwrap
 import threading
+import time
 import warnings
 from collections import defaultdict, deque
 from contextlib import nullcontext
@@ -43,6 +44,7 @@ from hypothesis import (
 from hypothesis.database import InMemoryExampleDatabase
 from hypothesis.errors import InvalidArgument, StopTest, Unsatisfiable
 from hypothesis.internal.branches import Tracer
+from hypothesis.internal.conjecture import junkdrawer
 from hypothesis.internal.conjecture.choice import ChoiceNode, choices_key
 from hypothesis.internal.conjecture.data import ConjectureData, Span
 from hypothesis.internal.escalation import InterestingOrigin
@@ -581,6 +583,33 @@ def test_observability_captures_stateful_reprs():
         has_inc = "generate:rule:inc" in t and "execute:rule:inc" in t
         has_dec = "generate:rule:dec" in t and "execute:rule:dec" in t
         assert has_inc or has_dec
+
+
+class SlowGCInInvariant(RuleBasedStateMachine):
+    @rule()
+    def do_nothing(self):
+        pass
+
+    @invariant()
+    def collect(self):
+        # our tests freeze time during a real gc, so pretend that we had one
+        time.sleep(1)
+        junkdrawer._gc_cumulative_time += 1
+
+
+def test_does_not_count_gc_as_part_of_invariants():
+    with capture_observations() as ls:
+        run_state_machine_as_test(
+            SlowGCInInvariant,
+            settings=settings(max_examples=5, stateful_step_count=5),
+        )
+
+    timings = [x.timing for x in ls if x.type == "test_case" and x.timing]
+    assert timings
+    for timing in timings:
+        assert timing["overall:gc"] >= 1
+        assert timing["execute:invariant:collect"] < 1
+        assert timing["execute:test"] >= 0
 
 
 # BytestringProvider.draw_boolean divides [0, 127] as False and [128, 255]

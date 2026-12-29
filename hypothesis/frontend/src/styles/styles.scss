@@ -626,6 +626,22 @@ $mobile-breakpoint: 768px;
         }
     }
 
+    &__reset {
+        position: absolute;
+        padding: 4px 10px;
+        cursor: pointer;
+        font: inherit;
+        font-size: 0.85rem;
+        color: $color-primary;
+        background: white;
+        border: 1px solid #adb5bd;
+        border-radius: 6px;
+
+        &:hover {
+            background: #f1f3f5;
+        }
+    }
+
     &__selection {
         fill: $color-primary;
         fill-opacity: 0.1;
@@ -1135,6 +1151,8 @@ pre code.hljs {
     }
 
     &__stats {
+        overflow-x: auto;
+
         &__name {
             white-space: pre-wrap;
             word-break: break-word;

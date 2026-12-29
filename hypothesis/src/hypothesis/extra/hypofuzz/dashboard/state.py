@@ -49,6 +49,9 @@ from hypothesis.extra.hypofuzz.database import (
 )
 from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
 
+# keep in sync with dashboard.ts
+SKIP_EXCEPTIONS = ("Skipped", "SkipTest")
+
 # these two test dicts always contain the same values, just with different access
 # keys
 
@@ -81,6 +84,11 @@ def _add_patch(
     observation_type: Literal["covering", "failing"],
 ) -> None:
     assert COLLECTION_RESULT is not None
+    if observation_type == "failing" and any(
+        f"{name} at" in observation.status_reason for name in SKIP_EXCEPTIONS
+    ):
+        # we record skipping a test like a failure, but there's nothing to reproduce
+        return
     target = [
         target for target in COLLECTION_RESULT.fuzz_targets if target.nodeid == nodeid
     ]

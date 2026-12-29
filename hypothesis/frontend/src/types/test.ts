@@ -217,14 +217,15 @@ export class Test extends Dataclass<Test> {
   }
 
   get status() {
-    if (this.skipFailures.length > 0) {
-      return TestStatus.SKIPPED_DYNAMICALLY
-    }
     if (this.fatal_failure) {
       return TestStatus.FAILED_FATALLY
     }
-    if (this.failures.size > 0) {
+    // some inputs might skip the test while others fail
+    if (this.normalFailures.length > 0) {
       return TestStatus.FAILED
+    }
+    if (this.skipFailures.length > 0) {
+      return TestStatus.SKIPPED_DYNAMICALLY
     }
     if (this.linear_reports.length === 0) {
       return TestStatus.WAITING

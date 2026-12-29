@@ -1,13 +1,16 @@
 import { interpolate } from "d3-interpolate"
 import { MouseEvent, useEffect, useRef, useState } from "react"
 
-import { identityZoomState, MAX_SCALE, MIN_SCALE, ZoomState } from "./transform"
+import { identityZoomState, wheelZoom, ZoomState } from "./transform"
 
 interface UseZoomOptions {
   wheelSensitivity?: number
   containerRef: React.RefObject<HTMLElement | null>
   // distance from the left of the container to the plot area
   marginLeft: number
+  // size of the plot area
+  width: number
+  height: number
   onZoomEnd: () => void
   onDragEnd: () => void
 }
@@ -24,6 +27,8 @@ export function useZoom({
   wheelSensitivity = 0.0013,
   containerRef,
   marginLeft,
+  width,
+  height,
   onZoomEnd = () => {},
   onDragEnd = () => {},
 }: UseZoomOptions): UseZoomReturn {
@@ -87,8 +92,6 @@ export function useZoom({
     if (!container) return
 
     const handleWheel = (event: WheelEvent) => {
-      cancelAnimation()
-
       const rect = container.getBoundingClientRect()
       const mouseX = event.clientX - rect.left - marginLeft
 
@@ -98,11 +101,10 @@ export function useZoom({
       }
 
       const scaleFactor = 1 - event.deltaY * wheelSensitivity
-      const newScale = Math.max(
-        MIN_SCALE,
-        Math.min(MAX_SCALE, transform.scaleX * scaleFactor),
-      )
-      const wouldZoom = newScale !== transform.scaleX
+      const newTransform = wheelZoom(transform, scaleFactor, mouseX, width, height)
+      const wouldZoom =
+        newTransform.scaleX !== transform.scaleX ||
+        newTransform.scaleY !== transform.scaleY
 
       // Only treat as zooming when a zoom actually happens or we are in an active session
       if (wouldZoom || isZooming.current) {
@@ -110,19 +112,9 @@ export function useZoom({
         event.stopPropagation()
 
         if (wouldZoom) {
+          cancelAnimation()
           isZooming.current = true
-
-          const scaleRatio = newScale / transform.scaleX
-          const newX = mouseX - (mouseX - transform.x) * scaleRatio
-          // horizontal-only zoom; keep y unchanged
-          const newTransform = {
-            x: newX,
-            y: transform.y,
-            scaleX: newScale,
-            scaleY: transform.scaleY,
-          }
-          const constrainedTransform = newTransform
-          setTransformState(constrainedTransform)
+          setTransformState(newTransform)
         }
 
         // Debounce end-of-zoom notification
@@ -142,7 +134,7 @@ export function useZoom({
     return () => {
       container.removeEventListener("wheel", handleWheel)
     }
-  }, [transform, marginLeft, wheelSensitivity, cancelAnimation])
+  }, [transform, marginLeft, width, height, wheelSensitivity, cancelAnimation])
 
   const onMouseDown = (event: MouseEvent<HTMLElement>) => {
     if (event.button !== 0) return // Only accept left mouse button

@@ -18,6 +18,11 @@ function CopyControl({ text, title }: { text: string; title: string }) {
     }, 2000)
   }
 
+  // browsers only provide this over https, or for localhost
+  if (!navigator.clipboard) {
+    return null
+  }
+
   return (
     <div
       className={`patch__controls__control ${copySuccess ? "patch__controls__control--success" : ""}`}

@@ -36,7 +36,7 @@ import { max, min, navigateOnClick, readableNodeid } from "src/utils/utils"
 
 import { SampledPoint, sampleLinePoints } from "./quadtree"
 import { togetherReports } from "./together"
-import { zoomToBox } from "./transform"
+import { identityZoomState, ZoomState, zoomToBox } from "./transform"
 import { useBoxSelect } from "./useBoxSelect"
 import { useScales } from "./useScales"
 import { useZoom } from "./useZoom"
@@ -441,6 +441,8 @@ export function GraphComponent({
   const zoom = useZoom({
     containerRef,
     marginLeft: GRAPH_MARGIN.left,
+    width: graphWidth,
+    height: graphHeight,
     onZoomEnd: rebuildQuadtree,
     onDragEnd: rebuildQuadtree,
   })
@@ -459,6 +461,10 @@ export function GraphComponent({
   // if we don't do this, onDragEnd (but not onZoomEnd?!) refers to the `scales` from the previous
   // render, and our quadtree updates incorrectly.
   scalesRef.current = scales
+
+  const isZoomed = Object.entries(identityZoomState).some(
+    ([key, value]) => scales.constrainedTransform[key as keyof ZoomState] !== value,
+  )
 
   const boxSelect = useBoxSelect({
     containerRef,
@@ -681,6 +687,21 @@ export function GraphComponent({
           />
         </g>
       </svg>
+      {isZoomed && (
+        // the graph would otherwise handle these as a drag, or a click on a line
+        <button
+          className="coverage-graph__reset"
+          style={{ right: GRAPH_MARGIN.right + 8, bottom: GRAPH_MARGIN.bottom + 8 }}
+          onMouseDown={event => event.stopPropagation()}
+          onDoubleClick={event => event.stopPropagation()}
+          onClick={event => {
+            event.stopPropagation()
+            zoom.resetZoom()
+          }}
+        >
+          Reset zoom
+        </button>
+      )}
     </div>
   )
 }

@@ -38,7 +38,7 @@ function FailureStatusPill({ failure }: { failure: Failure }) {
       {failure.state === "shrunk" ? (
         <span className="pill pill__neutral">Fully shrunk</span>
       ) : failure.state === "unshrunk" ? (
-        <span className="pill pill__neutral">Still shrinking...</span>
+        <span className="pill pill__neutral">Not fully shrunk</span>
       ) : (
         // this case shouldn't happen
         <></>
@@ -111,7 +111,7 @@ function FatalFailureCard({ failure }: { failure: FatalFailure }) {
 
 export function TestPage() {
   const { nodeid } = useParams<{ nodeid: string }>()
-  const { tests } = useData(nodeid)
+  const { tests, testNotFound } = useData(nodeid)
   const containerRef = useRef<HTMLDivElement>(null)
   const [patches, setPatches] = useState<Map<string, PatchType[]> | null>(null)
 
@@ -147,7 +147,7 @@ export function TestPage() {
   }, [test])
 
   if (!nodeid || !test) {
-    return <div>Test not found</div>
+    return <div>{testNotFound ? "Test not found" : "Loading..."}</div>
   }
 
   const stats = getTestStats(test)

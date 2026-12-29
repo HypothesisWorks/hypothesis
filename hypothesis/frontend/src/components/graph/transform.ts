@@ -31,6 +31,9 @@ export interface Box {
 
 // don't zoom an axis which was dragged across by less than this many pixels
 const MIN_SELECTION = 8
+// nor one with less than this many pixels, if we dragged much further along the other
+const MIN_NARROW_SELECTION = 20
+const NARROW_RATIO = 5
 
 function selectInterval(
   start: number,
@@ -52,8 +55,14 @@ export function selectBox(
   width: number,
   height: number,
 ): Box | null {
-  const x = selectInterval(start.x, end.x, width)
-  const y = selectInterval(start.y, end.y, height)
+  let x = selectInterval(start.x, end.x, width)
+  let y = selectInterval(start.y, end.y, height)
+  if (x !== null && y !== null) {
+    const isNarrow = (length: number, other: number) =>
+      length < MIN_NARROW_SELECTION && length * NARROW_RATIO < other
+    if (isNarrow(x.length, y.length)) x = null
+    else if (isNarrow(y.length, x.length)) y = null
+  }
   if (x === null && y === null) return null
   return {
     x: x?.start ?? 0,
@@ -99,6 +108,35 @@ export function zoomToBox(
     height,
   )
   return { x, y, scaleX, scaleY }
+}
+
+/**
+ * Zoom by `factor`, keeping the point at `mouseX` in place.
+ *
+ * This only zooms in on the x axis. Zooming out applies to both axes, and stays within
+ * the graph, so that we always end up back at the whole graph.
+ */
+export function wheelZoom(
+  zoomState: ZoomState,
+  factor: number,
+  mouseX: number,
+  width: number,
+  height: number,
+): ZoomState {
+  const zoomAxis = (offset: number, scale: number, center: number, size: number) => {
+    const newScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, scale * factor))
+    const newOffset = center - (center - offset) * (newScale / scale)
+    return factor < 1
+      ? [Math.min(0, Math.max(size * (1 - newScale), newOffset)), newScale]
+      : [newOffset, newScale]
+  }
+
+  const { x, y, scaleX, scaleY } = zoomState
+  if (factor < 1 && scaleX === MIN_SCALE && scaleY === MIN_SCALE) return zoomState
+  const [newX, newScaleX] = zoomAxis(x, scaleX, mouseX, width)
+  const [newY, newScaleY] =
+    factor < 1 ? zoomAxis(y, scaleY, height / 2, height) : [y, scaleY]
+  return { x: newX, y: newY, scaleX: newScaleX, scaleY: newScaleY }
 }
 
 /** The scale from data to viewport coordinates, given the scale to base coordinates. */
