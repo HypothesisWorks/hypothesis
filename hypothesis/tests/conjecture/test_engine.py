@@ -1837,6 +1837,106 @@ def test_discards_invalid_db_entries_pareto():
     assert runner.call_count == 0
 
 
+def covering_runner(test, corpus, **kwargs):
+    db = InMemoryExampleDatabase()
+    runner = ConjectureRunner(
+        test,
+        settings=settings(
+            **{"database": db, "max_examples": 100, "backend": "hypothesis", **kwargs}
+        ),
+        database_key=b"stuff",
+        random=Random(0),
+    )
+    for choices in corpus:
+        db.save(runner.covering_key, choices_to_bytes(choices))
+    return runner
+
+
+@pytest.mark.parametrize("corpus_size", [0, 1, 99, 100, 200])
+def test_replays_covering_test_cases_before_generating(corpus_size):
+    seen = []
+    corpus = {10**6 + i for i in range(corpus_size)}
+    runner = covering_runner(
+        lambda data: seen.append(data.draw_integer()), [(n,) for n in corpus]
+    )
+    runner.run()
+
+    replayed = min(corpus_size, 100)
+    assert len(seen) == runner.valid_test_cases == 100
+    assert len(set(seen[:replayed])) == replayed
+    assert corpus.issuperset(seen[:replayed])
+    assert corpus.isdisjoint(seen[replayed:])
+    assert runner.exit_reason is ExitReason.max_examples
+    assert len(set(runner.database.fetch(runner.covering_key))) == corpus_size
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"phases": [Phase.generate]},
+        {"backend": "hypothesis-urandom"},
+    ],
+)
+def test_does_not_replay_covering_test_cases(kwargs):
+    seen = []
+    corpus = {10**6 + i for i in range(20)}
+    runner = covering_runner(
+        lambda data: seen.append(data.draw_integer()), [(n,) for n in corpus], **kwargs
+    )
+    runner.run()
+    assert corpus.isdisjoint(seen)
+
+
+def test_shrinks_failing_covering_test_case():
+    def test(data):
+        if data.draw_integer() >= 1000:
+            data.mark_interesting(interesting_origin())
+
+    runner = covering_runner(test, [(5,), (10**6,)], phases=[Phase.reuse])
+    runner.run()
+    # we didn't shrink this, so the next run should do so
+    assert runner.call_count == 2
+    assert list(runner.database.fetch(runner.unfinished_key))
+
+    runner = ConjectureRunner(
+        test, settings=settings(database=runner.database), database_key=b"stuff"
+    )
+    runner.run()
+    (failure,) = runner.interesting_test_cases.values()
+    assert failure.choices == (1000,)
+
+
+def test_does_not_replay_covering_test_cases_after_a_saved_failure():
+    seen = []
+
+    def test(data):
+        seen.append(data.draw_integer())
+        if seen[-1] == 7:
+            data.mark_interesting(interesting_origin())
+
+    runner = covering_runner(test, [(n,) for n in range(1000, 1020)])
+    runner.save_choices((7,))
+    runner.run()
+    assert set(seen) == {7}
+
+
+def test_generates_if_covering_test_cases_are_stale():
+    def test(data):
+        if data.draw_integer() >= 10**6:
+            data.mark_invalid()
+
+    corpus = [(10**6 + i,) for i in range(1000)]
+    runner = covering_runner(test, corpus, max_examples=1000)
+    # and we skip entries which we can't read
+    runner.database.save(runner.covering_key, bytes([255, 0]))
+    runner.replay_covering_test_cases()
+    assert runner.invalid_test_cases == 11
+
+    runner.run()
+    assert runner.valid_test_cases == 1000
+    assert len(set(runner.database.fetch(runner.covering_key))) == 1001
+
+
 # coverage tests for a few rare code paths in draw_integer
 @given(st.integers(min_value=2**2000))
 def test_integer_overflow_fallback(n):

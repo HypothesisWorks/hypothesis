@@ -27,6 +27,7 @@ from hypothesis.database import (
     ExampleDatabase,
     choices_from_bytes,
     choices_to_bytes,
+    covering_key,
     pareto_key,
     unshrunk_key,
 )
@@ -1034,6 +1035,11 @@ class ConjectureRunner:
         assert self.database_key is not None
         return pareto_key(self.database_key)
 
+    @property
+    def covering_key(self) -> bytes:
+        assert self.database_key is not None
+        return covering_key(self.database_key)
+
     def debug(self, message: str) -> None:
         if self.settings.verbosity >= Verbosity.debug:
             base_report(message)
@@ -1180,6 +1186,48 @@ class ConjectureRunner:
                         db.delete(self.pareto_key, existing)
                     if data.status == Status.INTERESTING:
                         break
+
+    def replay_covering_test_cases(self) -> None:
+        """Spend our budget on the covering test cases saved by HypoFuzz, if there
+        are any, before we generate new ones. Each of them reached some distinct
+        behavior, so we expect them to be more informative than random test cases.
+
+        HypoFuzz manages this corpus, so we never delete anything from it.
+        """
+        if (
+            not self.has_existing_test_cases()
+            or self.interesting_test_cases
+            # other backends choose their own test cases, and HypoFuzz's own
+            # backend already replays this corpus.
+            or self.settings.backend != "hypothesis"
+        ):
+            return
+
+        assert self.database is not None
+        corpus = list(self.database.fetch(self.covering_key))
+        remaining = self.settings.max_examples - self.valid_test_cases
+        if len(corpus) > remaining:
+            corpus = self.random.sample(corpus, remaining)
+        corpus.sort(key=shortlex)
+
+        valid = invalid = 0
+        for existing in corpus:
+            choices = choices_from_bytes(existing)
+            if choices is None:
+                continue
+            data = self.cached_test_function(choices, suffix_limit=None)
+            if data.status is Status.INTERESTING:
+                # unlike the failures we've saved, this might not be minimal
+                self.mark_shrinking_unfinished()
+                break
+            if data.status is Status.VALID:
+                valid += 1
+            else:
+                invalid += 1
+            # If the test has changed so much that most of the corpus is no longer
+            # valid, generate instead of giving up with too many invalid test cases.
+            if invalid > valid + 10:
+                break
 
     def exit_with(self, reason: ExitReason) -> None:
         if self.ignore_limits:
@@ -1608,6 +1656,7 @@ class ConjectureRunner:
         self._switch_to_hypothesis_provider = True
         with self._log_phase_statistics("reuse"):
             self.reuse_existing_test_cases()
+            self.replay_covering_test_cases()
         # Fast path for development: If the database gave us interesting
         # test cases from the previously stored shrunk key, don't try
         # shrinking it again as it's unlikely to work.
