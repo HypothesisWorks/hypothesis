@@ -182,7 +182,8 @@ if settings.get_current_profile_name() != "threading":
             monkeypatch.setattr(gc.hooks, "on_gc_minor", None)
             monkeypatch.setattr(gc.hooks, "on_gc_collect_step", None)
 
-        if hasattr(gc, "callbacks"):
+        # PyPy might also have gc.callbacks, but never calls them
+        if hasattr(gc, "callbacks") and not hasattr(gc, "hooks"):
             # Ensure that we've added our callback, and then replace it with one which
             # uses our fake clock.
             junkdrawer.gc_cumulative_time()
