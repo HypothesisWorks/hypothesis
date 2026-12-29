@@ -428,6 +428,15 @@ def test_observations_which_change_while_sending_them(dash):
     assert rolling["observations"] == []
     assert [o["representation"] for o in corpus["observations"]] == ["second"]
 
+    # and from then on, we send each change
+    recorder.sent.clear()
+    for event in changes:
+        trio.run(client.on_event, event)
+    assert recorder.types == [
+        DashboardEventType.ADD_OBSERVATIONS,
+        DashboardEventType.REMOVE_CORPUS_OBSERVATIONS,
+    ]
+
 
 def test_survives_failing_to_read_from_the_database(dash, monkeypatch, capsys):
     recorder = Recorder()
@@ -1056,6 +1065,10 @@ def test_ignores_events_for_what_it_already_has(dash):
         event = save(key, value, database_key=dash.key)
         assert state.dashboard_event(event) is not None
         assert state.dashboard_event(event) is None
+    # which was the corpus observation, that we can also only remove once
+    event = dataclasses.replace(event, type="delete")
+    assert state.dashboard_event(event) is not None
+    assert state.dashboard_event(event) is None
     # another report from the same moment is not the same report
     later = dataclasses.replace(report, timestamp=report.timestamp + 1)
     event = save(DatabaseEventKey.REPORT, later, database_key=dash.key)
