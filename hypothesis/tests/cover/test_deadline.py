@@ -203,6 +203,9 @@ def test_remove_gc_callback():
 def test_measures_time_spent_in_gc(monkeypatch):
     # we patch time.perf_counter to not advance during gc
     monkeypatch.setattr(junkdrawer, "_perf_counter", itertools.count(1).__next__)
+    if hasattr(gc, "hooks"):
+        # and disable our hooks on PyPy, so add them again
+        monkeypatch.setattr(junkdrawer, "_gc_initialized", False)
     before = gc_cumulative_time()
     gc.collect()
     assert gc_cumulative_time() > before

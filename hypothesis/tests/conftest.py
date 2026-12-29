@@ -177,6 +177,13 @@ if settings.get_current_profile_name() != "threading":
 
         monkeypatch.setattr(junkdrawer, "_perf_counter", time)
 
+        if hasattr(gc, "hooks"):  # pragma: no cover # only on PyPy
+            # These hooks are given the real duration, so there's no clock to freeze.
+            # Ensure that we've added ours, and then disable them.
+            junkdrawer.gc_cumulative_time()
+            monkeypatch.setattr(gc.hooks, "on_gc_minor", None)
+            monkeypatch.setattr(gc.hooks, "on_gc_collect_step", None)
+
         if hasattr(gc, "callbacks"):
             # ensure timer callback is added, then bracket it by freeze/unfreeze below
             junkdrawer.gc_cumulative_time()
