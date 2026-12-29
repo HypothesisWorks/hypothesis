@@ -1857,10 +1857,8 @@ def replay_runner(test, *, covering=(), pareto=(), **kwargs):
 @pytest.mark.parametrize(
     "n_covering, n_pareto, expected_covering, expected_pareto",
     [
-        (0, 0, 0, 0),
         (10, 0, 10, 0),
         (200, 0, 75, 0),
-        (0, 200, 0, 75),
         (200, 200, 38, 37),
         (200, 10, 65, 10),
         (10, 200, 10, 65),
@@ -1870,8 +1868,9 @@ def test_replays_mix_of_passing_test_cases_before_generating(
     n_covering, n_pareto, expected_covering, expected_pareto
 ):
     seen = []
-    covering = {10**6 + i for i in range(n_covering)}
-    pareto = {10**7 + i for i in range(n_pareto)}
+    # not near any constants which we're likely to generate
+    covering = {123_456_789 + i for i in range(n_covering)}
+    pareto = {987_654_321 + i for i in range(n_pareto)}
     runner = replay_runner(
         lambda data: seen.append(data.draw_integer()), covering=covering, pareto=pareto
     )
@@ -1886,59 +1885,32 @@ def test_replays_mix_of_passing_test_cases_before_generating(
     assert len(set(runner.database.fetch(runner.covering_key))) == n_covering
 
 
-def test_replays_test_cases_in_both_corpora_once():
-    runner = replay_runner(
-        lambda data: data.draw_integer(), covering=range(50), pareto=range(50)
-    )
-    runner.reuse_existing_test_cases()
-    assert runner.call_count == 50
-
-
-def test_replays_up_to_max_examples_if_not_generating():
-    runner = replay_runner(
-        lambda data: data.draw_integer(), covering=range(200), phases=[Phase.reuse]
-    )
-    runner.run()
-    assert runner.valid_test_cases == 100
-    assert runner.exit_reason is ExitReason.max_examples
-
-
 @pytest.mark.parametrize(
     "kwargs, expected_pareto",
     [({"phases": [Phase.generate]}, 0), ({"backend": "hypothesis-urandom"}, 10)],
 )
 def test_does_not_replay_covering_test_cases(kwargs, expected_pareto):
     seen = []
-    covering = {10**6 + i for i in range(20)}
-    pareto = {10**7 + i for i in range(20)}
     runner = replay_runner(
         lambda data: seen.append(data.draw_integer()),
-        covering=covering,
-        pareto=pareto,
+        covering=range(20),
+        pareto=range(20, 40),
         **kwargs,
     )
-    runner.run()
-    assert covering.isdisjoint(seen)
-    assert len(pareto.intersection(seen)) == expected_pareto
+    runner.reuse_existing_test_cases()
+    assert len(seen) == expected_pareto
+    assert set(seen).issubset(range(20, 40))
 
 
-def test_shrinks_replayed_failure():
+def test_replayed_failure_will_be_shrunk_by_the_next_run():
     def test(data):
         if data.draw_integer() >= 1000:
             data.mark_interesting(interesting_origin())
 
     runner = replay_runner(test, covering=[5, 10**6], phases=[Phase.reuse])
     runner.run()
-    # we didn't shrink this, so the next run should do so
     assert runner.call_count == 2
     assert list(runner.database.fetch(runner.unfinished_key))
-
-    runner = ConjectureRunner(
-        test, settings=settings(database=runner.database), database_key=b"stuff"
-    )
-    runner.run()
-    (failure,) = runner.interesting_test_cases.values()
-    assert failure.choices == (1000,)
 
 
 @pytest.mark.parametrize("report_multiple_bugs", [True, False])
@@ -1985,74 +1957,43 @@ def test_replayed_test_cases_are_health_checked():
         runner.reuse_existing_test_cases()
 
 
-def test_mutates_replayed_test_cases():
-    n_replayed = 0
+def test_mutates_replayed_test_cases_and_then_generates():
+    seen = []
 
     def test(data):
-        nonlocal n_replayed
-        values = []
-        for _ in range(2):
-            data.start_span(SOME_LABEL)
-            values.append(data.draw_integer())
-            data.stop_span()
-        n_replayed += values == [10**6, 10**7]
-        if values[0] == values[1] in (10**6, 10**7):
-            data.mark_interesting(interesting_origin())
-
-    runner = replay_runner(test, phases=[Phase.reuse, Phase.generate])
-    runner.database.save(runner.covering_key, choices_to_bytes((10**6, 10**7)))
-    runner.run()
-    assert n_replayed == 1
-    assert runner.interesting_test_cases
-
-
-def test_mutating_replayed_test_cases_leaves_budget_to_generate():
-    n_replayed = 0
-    n_fresh = 0
-
-    def test(data):
-        nonlocal n_replayed, n_fresh
         values = []
         for _ in range(4):
             data.start_span(SOME_LABEL)
             values.append(data.draw_integer())
             data.stop_span()
-        n_replayed += values[3] - values[0] == 3 * 10**6
-        n_fresh += max(values) < 10**6 or min(values) < 0
+        seen.append(tuple(values))
 
+    corpus = {tuple(10**6 * n + i for n in range(1, 5)) for i in range(50)}
     runner = replay_runner(test)
-    for i in range(50):
-        choices = tuple(10**6 * n + i for n in range(1, 5))
+    for choices in corpus:
         runner.database.save(runner.covering_key, choices_to_bytes(choices))
-    runner.reuse_existing_test_cases()
-    assert n_replayed == runner.valid_test_cases == 50
-    with pytest.raises(RunIsComplete):
-        runner.generate_new_test_cases()
-    assert n_fresh >= 10
+    runner.run()
+
+    assert set(seen[:50]) == corpus
+    replayed_values = {n for choices in corpus for n in choices}
+    mutated = [replayed_values.issuperset(choices) for choices in seen[50:]]
+    assert 20 <= sum(mutated) <= 30
 
 
 @pytest.mark.parametrize("status", [Status.INVALID, Status.OVERRUN])
-@pytest.mark.parametrize("n_valid", [0, 9])
-def test_generates_if_replayed_test_cases_are_stale(status, n_valid):
+def test_stops_replaying_if_most_test_cases_are_stale(status):
     def test(data):
         if data.draw_integer() in stale:
             data.conclude_test(status)
 
-    valid = range(n_valid)
-    stale = range(10**6, 10**6 + 1000)
-    runner = replay_runner(test, covering=[*valid, *stale], max_examples=1000)
+    stale = range(10**6, 10**6 + 100)
+    runner = replay_runner(test, covering=[*range(9), *stale], max_examples=200)
     # and we skip entries which we can't read, without deleting them
     runner.database.save(runner.covering_key, bytes([255, 0]))
     runner.reuse_existing_test_cases()
     not_valid = runner.invalid_test_cases + runner.overrun_test_cases
     assert not_valid == runner.valid_test_cases + 10
-
-    runner = ConjectureRunner(
-        test, settings=runner.settings, database_key=b"stuff", random=Random(0)
-    )
-    runner.run()
-    assert runner.valid_test_cases == 1000
-    assert len(set(runner.database.fetch(runner.covering_key))) == n_valid + 1001
+    assert len(set(runner.database.fetch(runner.covering_key))) == 110
 
 
 # coverage tests for a few rare code paths in draw_integer

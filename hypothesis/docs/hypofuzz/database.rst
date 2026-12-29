@@ -39,7 +39,7 @@ When HypoFuzz finds a failure, it writes it to the standard location in the Hypo
 
 .. _hypofuzz-replay:
 
-Hypothesis also replays the covering corpus when you run your tests without HypoFuzz. These inputs count towards |max_examples|, and are otherwise treated like any newly generated input. Hypothesis spends at most 75% of |max_examples| on replaying inputs, so if the corpus is larger than that, each run replays a random sample of it. To turn this off, along with replaying failures, remove |Phase.reuse| from |settings.phases|.
+Hypothesis also replays the covering corpus when you run your tests without HypoFuzz. This uses at most 75% of |max_examples|, with a random sample if the corpus is larger than that. To turn it off, along with replaying failures, remove |Phase.reuse| from |settings.phases|.
 
 The database is also the only way in which workers communicate. Each worker saves the inputs and failures that it finds, and how quickly it has been finding them, for the others to use. HypoFuzz only shares how quickly we discover behaviors between workers which are testing the same code, going by the current git commit and any uncommitted changes. Outside of a git repository, that is only the workers started by the same command.
 

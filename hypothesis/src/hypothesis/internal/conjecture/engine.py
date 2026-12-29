@@ -116,9 +116,6 @@ CACHE_SIZE: int = 10000
 MIN_TEST_CALLS: int = 10
 # Generation is a better use of a large budget than an optimiser which is stuck.
 MAX_VALID_WITHOUT_IMPROVEMENT: int = 500
-# The most of max_examples to spend on replaying (and then mutating) passing test
-# cases from the database, so that we always generate some new ones too.
-MAX_REPLAY_FRACTION: float = 0.75
 
 # we use this to isolate Hypothesis from interacting with the global random,
 # to make it easier to reason about our global random warning logic (see
@@ -373,8 +370,7 @@ class ConjectureRunner:
 
         self.reused_previously_shrunk_test_case: bool = False
         self.reused_failing_test_case: bool = False
-        # The passing test cases which we replayed from the database, to mutate
-        # as if we'd generated them.
+        # passing test cases from the database, to mutate as if we'd generated them
         self._replayed_test_cases: list[ConjectureResult] = []
 
         self.__pending_call_explanation: str | None = None
@@ -1169,76 +1165,69 @@ class ConjectureRunner:
                 ):
                     self.reused_previously_shrunk_test_case = True
 
-            self.reused_failing_test_case = bool(self.interesting_test_cases)
-            if not self.reused_failing_test_case:
-                self.replay_passing_test_cases()
+            if self.interesting_test_cases:
+                self.reused_failing_test_case = True
+                return
+
+            # Because self.database is not None (because self.has_existing_test_cases())
+            # and self.database_key is not None (because we fetched using it above),
+            # we can guarantee self.pareto_front is not None
+            assert self.pareto_front is not None
+
+            # If we've not found any interesting test cases so far we try some of
+            # the pareto front from the last run, and of HypoFuzz's covering corpus,
+            # evenly mixed if there are too many. We expect these to be more useful
+            # than random test cases, but otherwise treat them as if we'd generated them.
+            pareto_corpus = list(db.fetch(self.pareto_key))
+            covering_corpus = []
+            if self.settings.backend == "hypothesis":
+                covering_corpus = list(db.fetch(self.covering_key))
+            budget = max(0, self._replay_budget - self.valid_test_cases)
+            n_pareto = min(
+                len(pareto_corpus), max(budget // 2, budget - len(covering_corpus))
+            )
+            n_covering = min(len(covering_corpus), budget - n_pareto)
+            corpus = self.random.sample(pareto_corpus, n_pareto)
+            corpus += self.random.sample(covering_corpus, n_covering)
+            corpus.sort(key=shortlex)
+
+            self.health_check_state = HealthCheckState()
+            stale = 0
+            for existing in corpus:
+                # Move on if most of these are no longer valid, before we fail a
+                # health check which newly generated test cases might not.
+                if (
+                    stale >= len(self._replayed_test_cases) + 10
+                    or not self.should_generate_more()
+                ):
+                    break
+                # Deleting from the pareto key does nothing to covering test cases,
+                # which are for HypoFuzz to manage.
+                choices = choices_from_bytes(existing)
+                if choices is None:
+                    db.delete(self.pareto_key, existing)
+                    continue
+                data = self.cached_test_function(choices, suffix_limit=None)
+                if data not in self.pareto_front:
+                    db.delete(self.pareto_key, existing)
+                if data.status is Status.INTERESTING:
+                    # unlike the failures we've saved, this might not be minimal
+                    self.mark_shrinking_unfinished()
+                elif data.status is Status.VALID:
+                    assert isinstance(data, ConjectureResult)
+                    self._replayed_test_cases.append(data)
+                else:
+                    stale += 1
+            self.health_check_state = None
 
     @property
     def _replay_budget(self) -> int:
-        max_examples = self.settings.max_examples
+        """How many passing test cases from the database to run, including mutations."""
         if Phase.generate not in self.settings.phases:
-            return max_examples
-        if self.settings.backend != "hypothesis":
-            # leave most of the budget for the backend to choose test cases
-            return max(2, ceil(0.1 * max_examples))
-        return int(MAX_REPLAY_FRACTION * max_examples)
-
-    def replay_passing_test_cases(self) -> None:
-        """Replay the pareto front from the last run, and covering test cases saved
-        by HypoFuzz, or an even mix of samples from each if there are too many.
-
-        We expect these to be more informative than random test cases, but otherwise
-        treat them as if we'd just generated them.
-        """
-        db = self.database
-        assert db is not None
-        assert self.pareto_front is not None
-
-        pareto = set(db.fetch(self.pareto_key))
-        covering = set()
-        if self.settings.backend == "hypothesis":
-            # Other backends choose their own test cases, and HypoFuzz's backend
-            # already replays this corpus.
-            covering = set(db.fetch(self.covering_key)) - pareto
-
-        budget = max(0, self._replay_budget - self.valid_test_cases)
-        n_pareto = min(len(pareto), max(budget // 2, budget - len(covering)))
-        n_covering = min(len(covering), budget - n_pareto)
-        corpus = [
-            *self.random.sample(sorted(pareto), n_pareto),
-            *self.random.sample(sorted(covering), n_covering),
-        ]
-        corpus.sort(key=shortlex)
-
-        self.health_check_state = HealthCheckState()
-        stale = 0
-        for existing in corpus:
-            # If the test has changed so much that most of these are no longer valid,
-            # move on before we fail a health check or give up entirely. That would
-            # be misleading, because newly generated test cases might be fine.
-            if (
-                stale >= len(self._replayed_test_cases) + 10
-                or not self.should_generate_more()
-            ):
-                break
-            choices = choices_from_bytes(existing)
-            if choices is None:
-                # HypoFuzz manages the covering corpus, so we only clean up our own
-                if existing in pareto:
-                    db.delete(self.pareto_key, existing)
-                continue
-            data = self.cached_test_function(choices, suffix_limit=None)
-            if existing in pareto and data not in self.pareto_front:
-                db.delete(self.pareto_key, existing)
-            if data.status is Status.INTERESTING:
-                # unlike the failures we've saved, this might not be minimal
-                self.mark_shrinking_unfinished()
-            elif data.status is Status.VALID:
-                assert isinstance(data, ConjectureResult)
-                self._replayed_test_cases.append(data)
-            else:
-                stale += 1
-        self.health_check_state = None
+            return self.settings.max_examples
+        # other backends should choose most of their own test cases
+        fraction = 0.75 if self.settings.backend == "hypothesis" else 0.1
+        return int(fraction * self.settings.max_examples)
 
     def exit_with(self, reason: ExitReason) -> None:
         if self.ignore_limits:
@@ -1294,13 +1283,10 @@ class ConjectureRunner:
     def generate_new_test_cases(self) -> None:
         if Phase.generate not in self.settings.phases:
             return
-        if self.reused_failing_test_case:
+        if self.reused_failing_test_case or not self.should_generate_more():
             # The example database has failing test cases from a previous run,
             # so we'd rather report that they're still failing ASAP than take
             # the time to look for additional failures.
-            return
-        if not self.should_generate_more():
-            # we've already found a failure, by replaying passing test cases
             return
 
         self.debug("Generating new test cases")
