@@ -9,8 +9,10 @@
 # obtain one at https://mozilla.org/MPL/2.0/.
 
 import gc
-import itertools
 import re
+import signal
+import subprocess
+import sys
 import time
 
 import pytest
@@ -201,11 +203,44 @@ def test_remove_gc_callback():
     reason="can't tell when gc runs",
 )
 def test_measures_time_spent_in_gc(monkeypatch):
-    # we patch time.perf_counter to not advance during gc
-    monkeypatch.setattr(junkdrawer, "_perf_counter", itertools.count(1).__next__)
-    if hasattr(gc, "hooks"):
-        # and disable our hooks on PyPy, so add them again
-        monkeypatch.setattr(junkdrawer, "_gc_initialized", False)
+    # our fake clock replaces these while running tests, so add them again
+    monkeypatch.setattr(junkdrawer, "_gc_initialized", False)
     before = gc_cumulative_time()
-    gc.collect()
-    assert gc_cumulative_time() > before
+    try:
+        gc.collect()
+        assert gc_cumulative_time() > before
+    finally:
+        if hasattr(gc, "callbacks"):
+            remove_gc_callback(junkdrawer.gc_callback)
+
+
+INTERRUPT_DURING_GC = """
+import gc
+import signal
+import time
+
+from hypothesis.internal.conjecture.junkdrawer import gc_cumulative_time
+
+gc_cumulative_time()
+signal.signal(signal.SIGALRM, signal.default_int_handler)
+garbage = []
+for _ in range(100_000):
+    garbage.append([])
+    garbage[-1].append(garbage[-1])
+
+for _ in range(5):
+    deadline = time.monotonic() + 10
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.01)
+        while time.monotonic() < deadline:
+            gc.collect()
+    except KeyboardInterrupt:
+        continue
+    raise AssertionError("lost a KeyboardInterrupt")
+"""
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="no signals on Windows")
+@pytest.mark.skipif(PYPY, reason="PyPy itself can lose these")
+def test_does_not_lose_interrupts_during_gc():
+    subprocess.run([sys.executable, "-c", INTERRUPT_DURING_GC], check=True)

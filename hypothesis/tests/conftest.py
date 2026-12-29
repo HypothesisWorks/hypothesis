@@ -175,8 +175,6 @@ if settings.get_current_profile_name() != "threading":
         # non-determinism due to GC running at arbitrary times, we patch the GC observer
         # to NOT increment time.
 
-        monkeypatch.setattr(junkdrawer, "_perf_counter", time)
-
         if hasattr(gc, "hooks"):  # pragma: no cover # only on PyPy
             # These hooks are given the real duration, so there's no clock to freeze.
             # Ensure that we've added ours, and then disable them.
@@ -185,27 +183,36 @@ if settings.get_current_profile_name() != "threading":
             monkeypatch.setattr(gc.hooks, "on_gc_collect_step", None)
 
         if hasattr(gc, "callbacks"):
-            # ensure timer callback is added, then bracket it by freeze/unfreeze below
+            # Ensure that we've added our callback, and then replace it with one which
+            # uses our fake clock.
             junkdrawer.gc_cumulative_time()
+            gc.callbacks.remove(junkdrawer.gc_callback)
 
             _was_frozen = False
+            _gc_start = None
 
-            def _freezer(*_):
-                nonlocal _was_frozen, frozen
+            def _freezer(phase, _info):
+                nonlocal _was_frozen, _gc_start, frozen
+                if phase == "start":
+                    _gc_start = current_time
                 _was_frozen = frozen
                 frozen = True
 
-            def _unfreezer(*_):
-                nonlocal _was_frozen, frozen
+            def _unfreezer(phase, _info):
+                nonlocal _was_frozen, _gc_start, frozen
                 frozen = _was_frozen
+                if phase == "stop" and _gc_start is not None:
+                    junkdrawer._gc_cumulative_time += current_time - _gc_start
+                    _gc_start = None
 
-            gc.callbacks.insert(0, _freezer)  # freeze before gc callback
+            gc.callbacks.insert(0, _freezer)  # freeze before other callbacks
             gc.callbacks.append(_unfreezer)  # unfreeze after
 
             yield
 
             assert gc.callbacks.pop(0) == _freezer
             assert gc.callbacks.pop() == _unfreezer
+            gc.callbacks.insert(0, junkdrawer.gc_callback)
         else:  # pragma: no cover # branch never taken in CPython
             yield
 
