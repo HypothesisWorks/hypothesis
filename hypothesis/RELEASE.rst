@@ -29,3 +29,6 @@ And more generally:
 
 This patch also fixes the timings in :ref:`observability <observability>` reports for stateful
 tests, where we counted garbage collection during an invariant twice.
+
+Finally, |st.from_type| now only generates instances of the Python 3.15 ``sentinel`` builtin
+with names that are valid identifiers.

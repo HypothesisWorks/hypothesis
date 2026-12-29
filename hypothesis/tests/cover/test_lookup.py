@@ -1475,3 +1475,10 @@ def test_issue_4194_regression():
         temp_registered(typing.ForwardRef("A"), st.integers()),
     ):
         find_any(st.from_type(A))
+
+
+@pytest.mark.skipif(sys.version_info[:2] < (3, 15), reason="new builtin in 3.15")
+def test_sentinel_names_are_identifiers():
+    assert_all_examples(
+        from_type(builtins.sentinel), lambda x: x.__name__.isidentifier()
+    )
