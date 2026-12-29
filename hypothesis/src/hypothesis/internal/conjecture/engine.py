@@ -116,6 +116,9 @@ CACHE_SIZE: int = 10000
 MIN_TEST_CALLS: int = 10
 # Generation is a better use of a large budget than an optimiser which is stuck.
 MAX_VALID_WITHOUT_IMPROVEMENT: int = 500
+# The most of max_examples to spend on replaying (and then mutating) passing test
+# cases from the database, so that we always generate some new ones too.
+MAX_REPLAY_FRACTION: float = 0.75
 
 # we use this to isolate Hypothesis from interacting with the global random,
 # to make it easier to reason about our global random warning logic (see
@@ -369,6 +372,10 @@ class ConjectureRunner:
         ](CACHE_SIZE)
 
         self.reused_previously_shrunk_test_case: bool = False
+        self.reused_failing_test_case: bool = False
+        # The passing test cases which we replayed from the database, to mutate
+        # as if we'd generated them.
+        self._replayed_test_cases: list[ConjectureResult] = []
 
         self.__pending_call_explanation: str | None = None
         self._backend_found_failure: bool = False
@@ -1162,72 +1169,76 @@ class ConjectureRunner:
                 ):
                     self.reused_previously_shrunk_test_case = True
 
-            # Because self.database is not None (because self.has_existing_test_cases())
-            # and self.database_key is not None (because we fetched using it above),
-            # we can guarantee self.pareto_front is not None
-            assert self.pareto_front is not None
+            self.reused_failing_test_case = bool(self.interesting_test_cases)
+            if not self.reused_failing_test_case:
+                self.replay_passing_test_cases()
 
-            # If we've not found any interesting test cases so far we try some of
-            # the pareto front from the last run.
-            if len(corpus) < desired_size and not self.interesting_test_cases:
-                desired_extra = desired_size - len(corpus)
-                pareto_corpus = list(db.fetch(self.pareto_key))
-                if len(pareto_corpus) > desired_extra:
-                    pareto_corpus = self.random.sample(pareto_corpus, desired_extra)
-                pareto_corpus.sort(key=shortlex)
+    @property
+    def _replay_budget(self) -> int:
+        max_examples = self.settings.max_examples
+        if Phase.generate not in self.settings.phases:
+            return max_examples
+        if self.settings.backend != "hypothesis":
+            # leave most of the budget for the backend to choose test cases
+            return max(2, ceil(0.1 * max_examples))
+        return int(MAX_REPLAY_FRACTION * max_examples)
 
-                for existing in pareto_corpus:
-                    choices = choices_from_bytes(existing)
-                    if choices is None:
-                        db.delete(self.pareto_key, existing)
-                        continue
-                    data = self.cached_test_function(choices, suffix_limit=None)
-                    if data not in self.pareto_front:
-                        db.delete(self.pareto_key, existing)
-                    if data.status == Status.INTERESTING:
-                        break
+    def replay_passing_test_cases(self) -> None:
+        """Replay the pareto front from the last run, and covering test cases saved
+        by HypoFuzz, or an even mix of samples from each if there are too many.
 
-    def replay_covering_test_cases(self) -> None:
-        """Spend our budget on the covering test cases saved by HypoFuzz, if there
-        are any, before we generate new ones. Each of them reached some distinct
-        behavior, so we expect them to be more informative than random test cases.
-
-        HypoFuzz manages this corpus, so we never delete anything from it.
+        We expect these to be more informative than random test cases, but otherwise
+        treat them as if we'd just generated them.
         """
-        if (
-            not self.has_existing_test_cases()
-            or self.interesting_test_cases
-            # other backends choose their own test cases, and HypoFuzz's own
-            # backend already replays this corpus.
-            or self.settings.backend != "hypothesis"
-        ):
-            return
+        db = self.database
+        assert db is not None
+        assert self.pareto_front is not None
 
-        assert self.database is not None
-        corpus = list(self.database.fetch(self.covering_key))
-        remaining = self.settings.max_examples - self.valid_test_cases
-        if len(corpus) > remaining:
-            corpus = self.random.sample(corpus, remaining)
+        pareto = set(db.fetch(self.pareto_key))
+        covering = set()
+        if self.settings.backend == "hypothesis":
+            # Other backends choose their own test cases, and HypoFuzz's backend
+            # already replays this corpus.
+            covering = set(db.fetch(self.covering_key)) - pareto
+
+        budget = max(0, self._replay_budget - self.valid_test_cases)
+        n_pareto = min(len(pareto), max(budget // 2, budget - len(covering)))
+        n_covering = min(len(covering), budget - n_pareto)
+        corpus = [
+            *self.random.sample(sorted(pareto), n_pareto),
+            *self.random.sample(sorted(covering), n_covering),
+        ]
         corpus.sort(key=shortlex)
 
-        valid = invalid = 0
+        self.health_check_state = HealthCheckState()
+        stale = 0
         for existing in corpus:
+            # If the test has changed so much that most of these are no longer valid,
+            # move on before we fail a health check or give up entirely. That would
+            # be misleading, because newly generated test cases might be fine.
+            if (
+                stale >= len(self._replayed_test_cases) + 10
+                or not self.should_generate_more()
+            ):
+                break
             choices = choices_from_bytes(existing)
             if choices is None:
+                # HypoFuzz manages the covering corpus, so we only clean up our own
+                if existing in pareto:
+                    db.delete(self.pareto_key, existing)
                 continue
             data = self.cached_test_function(choices, suffix_limit=None)
+            if existing in pareto and data not in self.pareto_front:
+                db.delete(self.pareto_key, existing)
             if data.status is Status.INTERESTING:
                 # unlike the failures we've saved, this might not be minimal
                 self.mark_shrinking_unfinished()
-                break
-            if data.status is Status.VALID:
-                valid += 1
+            elif data.status is Status.VALID:
+                assert isinstance(data, ConjectureResult)
+                self._replayed_test_cases.append(data)
             else:
-                invalid += 1
-            # If the test has changed so much that most of the corpus is no longer
-            # valid, generate instead of giving up with too many invalid test cases.
-            if invalid > valid + 10:
-                break
+                stale += 1
+        self.health_check_state = None
 
     def exit_with(self, reason: ExitReason) -> None:
         if self.ignore_limits:
@@ -1283,15 +1294,17 @@ class ConjectureRunner:
     def generate_new_test_cases(self) -> None:
         if Phase.generate not in self.settings.phases:
             return
-        if self.interesting_test_cases:
+        if self.reused_failing_test_case:
             # The example database has failing test cases from a previous run,
             # so we'd rather report that they're still failing ASAP than take
             # the time to look for additional failures.
             return
+        if not self.should_generate_more():
+            # we've already found a failure, by replaying passing test cases
+            return
 
         self.debug("Generating new test cases")
 
-        assert self.should_generate_more()
         self._switch_to_hypothesis_provider = True
         zero_data = self.cached_test_function((), suffix="simplest")
         if zero_data.status > Status.OVERRUN:
@@ -1334,6 +1347,12 @@ class ConjectureRunner:
                 "for details.",
                 HealthCheck.large_base_example,
             )
+
+        if self.settings.backend == "hypothesis":
+            for data in self._replayed_test_cases:
+                if self.valid_test_cases >= self._replay_budget:
+                    break
+                self.generate_mutations_from(data)
 
         self.health_check_state = HealthCheckState()
 
@@ -1656,7 +1675,6 @@ class ConjectureRunner:
         self._switch_to_hypothesis_provider = True
         with self._log_phase_statistics("reuse"):
             self.reuse_existing_test_cases()
-            self.replay_covering_test_cases()
         # Fast path for development: If the database gave us interesting
         # test cases from the previously stored shrunk key, don't try
         # shrinking it again as it's unlikely to work.
