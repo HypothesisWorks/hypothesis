@@ -597,6 +597,7 @@ class SlowGCInInvariant(RuleBasedStateMachine):
         junkdrawer._gc_cumulative_time += 1
 
 
+@skipif_threading  # the total gc time is shared between threads
 def test_does_not_count_gc_as_part_of_invariants():
     with capture_observations() as ls:
         run_state_machine_as_test(
