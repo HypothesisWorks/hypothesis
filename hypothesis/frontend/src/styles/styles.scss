@@ -750,6 +750,7 @@ $mobile-breakpoint: 768px;
 
     &__svg {
         background: white;
+        overflow: visible; // axis labels can extend past the end of the axis
 
         .domain {
             stroke: #ccc;
@@ -872,6 +873,10 @@ $mobile-breakpoint: 768px;
     color: #666;
     text-decoration: none;
     margin-bottom: 15px;
+
+    @media (max-width: $mobile-breakpoint) {
+        margin-left: 30px; // avoid .toggle-sidebar
+    }
 
     &:hover {
         color: #2c3e50;

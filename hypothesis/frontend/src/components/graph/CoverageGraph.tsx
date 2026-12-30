@@ -132,20 +132,23 @@ function graphLines(
 // lifted from github's "blame" color scale for "time since now".
 //
 // including the commented-out colors makes the color a bit too extreme.
+const TIME_COLORS = [
+  // "rgb(255, 223, 182)",
+  "rgb(255, 198, 128)",
+  "rgb(240, 136, 62)",
+  "rgb(219, 109, 40)",
+  "rgb(189, 86, 29)",
+  "rgb(155, 66, 21)",
+  "rgb(118, 45, 10)",
+  "rgb(90, 30, 2)",
+  // "rgb(61, 19, 0)"
+]
+
 const timeColorScale = d3
   .scaleLinear<string>()
-  .domain([0, 1])
-  .range([
-    // "rgb(255, 223, 182)",
-    "rgb(255, 198, 128)",
-    "rgb(240, 136, 62)",
-    "rgb(219, 109, 40)",
-    "rgb(189, 86, 29)",
-    "rgb(155, 66, 21)",
-    "rgb(118, 45, 10)",
-    "rgb(90, 30, 2)",
-    // "rgb(61, 19, 0)"
-  ])
+  // d3 ignores any colors without a corresponding value in the domain
+  .domain(TIME_COLORS.map((_, index) => index / (TIME_COLORS.length - 1)))
+  .range(TIME_COLORS)
   .interpolate(d3.interpolateRgb)
 
 export enum WorkerView {
@@ -694,21 +697,11 @@ export function GraphComponent({
 }
 
 function ColorLegend() {
-  const colors = [
-    "rgb(255, 198, 128)",
-    "rgb(240, 136, 62)",
-    "rgb(219, 109, 40)",
-    "rgb(189, 86, 29)",
-    "rgb(155, 66, 21)",
-    "rgb(118, 45, 10)",
-    "rgb(90, 30, 2)",
-  ]
-
   return (
     <div className="coverage-graph__color-legend">
       <span>Older</span>
       <div style={{ display: "flex", gap: "2px" }}>
-        {colors.map((color, index) => (
+        {TIME_COLORS.map((color, index) => (
           <div
             key={index}
             className="coverage-graph__color-legend__square"

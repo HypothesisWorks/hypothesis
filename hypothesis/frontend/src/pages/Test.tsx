@@ -294,8 +294,8 @@ export function TestPage() {
         </div>
       </div>
       <CoverageGraph tests={new Map([[nodeid, test]])} canSeparate />
-      {test.normalFailures.map(failure => (
-        <FailureCard failure={failure} />
+      {test.normalFailures.map((failure, index) => (
+        <FailureCard key={index} failure={failure} />
       ))}
       {test.fatal_failure && <FatalFailureCard failure={test.fatal_failure} />}
       <Tyche test={test} />
