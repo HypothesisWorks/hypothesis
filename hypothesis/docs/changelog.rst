@@ -18,6 +18,16 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.183.4:
+
+--------------------
+6.183.4 - 2026-12-30
+--------------------
+
+This patch fixes an error from :func:`~hypothesis.strategies.from_type` for
+``collections.abc.Generator[int]`` and ``Generator[int, None]``. The omitted send and
+return types default to ``None`` since Python 3.13.
+
 .. _v6.183.3:
 
 --------------------
