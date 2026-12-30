@@ -27,7 +27,8 @@ export function sinceTimestamp(since: string, now: number): number {
   return new Date(`${since}T00:00`).getTime() / 1000
 }
 
-// Keep only the workers which started running each test at or after this timestamp.
+// Keep only the workers with any report for each test at or after this timestamp. We
+// keep all the reports of those workers, including any from before then.
 //
 // Tests with no remaining workers are kept, so their colors don't depend on the filter.
 export function workersSince(
@@ -38,7 +39,9 @@ export function workersSince(
     Array.from(tests.entries()).map(([nodeid, test]) => {
       const workers = Array.from(test.reports_by_worker.entries())
       const kept = workers.filter(
-        ([_, reports]) => reports.length > 0 && reports[0].timestamp >= timestamp,
+        ([_, reports]) =>
+          reports.length > 0 &&
+          reports[reports.length - 1].timestamp_monotonic! >= timestamp,
       )
       // avoid the cost of linearizing the reports again
       if (kept.length === workers.length) {

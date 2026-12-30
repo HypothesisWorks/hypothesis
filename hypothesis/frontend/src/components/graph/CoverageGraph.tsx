@@ -731,7 +731,7 @@ function SinceControl({
   const isDate = value !== SINCE_ALL && !(value in SINCE_PERIODS)
   return (
     <div className="coverage-graph__since">
-      <span>Workers since</span>
+      <span>Workers active since</span>
       <Toggle
         value={value}
         onChange={onChange}
@@ -745,7 +745,7 @@ function SinceControl({
       />
       <input
         type="date"
-        aria-label="Show workers since date"
+        aria-label="Show workers active since date"
         className={`coverage-graph__date${isDate ? " coverage-graph__date--active" : ""}`}
         value={isDate ? value : ""}
         onChange={event => onChange(event.target.value || SINCE_ALL)}
@@ -870,7 +870,9 @@ export function CoverageGraph({
       </div>
       <div className="coverage-graph__container">
         {allFiltered && (
-          <div className="coverage-graph__empty">No workers started in this period</div>
+          <div className="coverage-graph__empty">
+            No workers were active in this period
+          </div>
         )}
         <div
           className="coverage-graph__grid"

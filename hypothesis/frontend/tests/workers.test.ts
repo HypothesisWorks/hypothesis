@@ -42,7 +42,7 @@ test("sinceTimestamp", () => {
   )
 })
 
-test("workersSince filters by when the worker started", () => {
+test("workersSince keeps every report of workers which were active", () => {
   const original = from_workers(worker("a", 100), worker("b", 200), worker("c", 300))
   const tests = new Map([["nodeid", original]])
   const uuids = (timestamp: number) =>
@@ -51,13 +51,13 @@ test("workersSince filters by when the worker started", () => {
     )
 
   expect(workersSince(tests, -Infinity).get("nodeid")).toBe(original)
-  expect(uuids(201)).toEqual(["b", "c"])
-  // b has a later report, but had already started
-  expect(uuids(202)).toEqual(["c"])
+  // b started before this, but was still active
+  expect(uuids(202)).toEqual(["b", "c"])
+  expect(uuids(203)).toEqual(["c"])
   expect(uuids(1000)).toEqual([])
 
   // the remaining workers are linearized without those we removed
-  const filtered = workersSince(tests, 201).get("nodeid")!
+  const filtered = workersSince(tests, 202).get("nodeid")!
   expect(filtered.linear_elapsed_time(null)).toEqual([1, 2, 3, 4])
   expect(original.linear_reports.length).toBe(6)
 })
