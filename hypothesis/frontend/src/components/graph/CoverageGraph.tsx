@@ -1,5 +1,4 @@
 import {
-  faCircleDot,
   faClock,
   faCodeBranch,
   faFingerprint,
@@ -125,25 +124,6 @@ function graphLines(
         }
       }
     }
-  } else if (viewSetting === WorkerView.LATEST) {
-    for (const [nodeid, test] of tests.entries()) {
-      const recentReports = max(
-        Array.from(test.reports_by_worker.values()),
-        reports => reports[0].elapsed_time,
-      )
-
-      if (recentReports) {
-        lines.push({
-          nodeid: nodeid,
-          url: `/tests/${encodeURIComponent(nodeid)}`,
-          reports: recentReports.map(report => GraphReport.fromReport(nodeid, report)),
-          // use the same color as the linearized view
-          color: reportsColor(nodeid),
-          isActive: false,
-          status: test.status,
-        })
-      }
-    }
   }
 
   return lines
@@ -171,7 +151,6 @@ const timeColorScale = d3
 export enum WorkerView {
   TOGETHER = "linearized",
   SEPARATE = "individual",
-  LATEST = "latest",
 }
 
 // where each line starts on the x axis, for WorkerView.SEPARATE
@@ -183,8 +162,8 @@ export enum WorkerAlignment {
 interface Props {
   tests: Map<string, Test>
   filterString?: string
-  workerViews?: WorkerView[]
-  workerViewSetting: string
+  // whether to offer WorkerView.SEPARATE
+  canSeparate?: boolean
 }
 
 function graphReports(test: Test): GraphReport[] {
@@ -328,14 +307,6 @@ const workerToggleContent = {
       </>
     ),
     mobileContent: <FontAwesomeIcon icon={faUsers} />,
-  },
-  [WorkerView.LATEST]: {
-    content: (
-      <>
-        <FontAwesomeIcon icon={faCircleDot} /> Latest
-      </>
-    ),
-    mobileContent: <FontAwesomeIcon icon={faCircleDot} />,
   },
 }
 
@@ -786,11 +757,10 @@ function SinceControl({
 export function CoverageGraph({
   tests,
   filterString = "",
-  workerViews = [WorkerView.TOGETHER, WorkerView.SEPARATE, WorkerView.LATEST],
-  workerViewSetting,
+  canSeparate = false,
 }: Props) {
   let [viewSetting, setWorkerView] = useSetting<WorkerView>(
-    workerViewSetting,
+    "graph_worker_view_test",
     WorkerView.TOGETHER,
   )
 
@@ -817,8 +787,9 @@ export function CoverageGraph({
     Array.from(visibleTests.values()).every(test => test.reports_by_worker.size === 0)
   const disabled = workers.size == 1
   // force view setting to be the default WorkerView.TOGETHER if we're disabled, to avoid
-  // confusing people that they can't switch away from the default
-  if (disabled) {
+  // confusing people that they can't switch away from the default. Also ignore any saved
+  // setting for a view which no longer exists.
+  if (disabled || !canSeparate || viewSetting !== WorkerView.SEPARATE) {
     viewSetting = WorkerView.TOGETHER
   }
 
@@ -876,23 +847,25 @@ export function CoverageGraph({
               </span>
             </span>
           )}
-          <span className="tooltip">
-            <Toggle
-              value={viewSetting}
-              onChange={setWorkerView}
-              options={workerViews.map(view => ({
-                value: view,
-                content: workerToggleContent[view].content,
-                mobileContent: workerToggleContent[view].mobileContent,
-              }))}
-              disabled={disabled}
-            />
-            {disabled && (
-              <span className="tooltip__text">
-                Switching display mode requires multiple workers
-              </span>
-            )}
-          </span>
+          {canSeparate && (
+            <span className="tooltip">
+              <Toggle
+                value={viewSetting}
+                onChange={setWorkerView}
+                options={Object.values(WorkerView).map(view => ({
+                  value: view,
+                  content: workerToggleContent[view].content,
+                  mobileContent: workerToggleContent[view].mobileContent,
+                }))}
+                disabled={disabled}
+              />
+              {disabled && (
+                <span className="tooltip__text">
+                  Switching display mode requires multiple workers
+                </span>
+              )}
+            </span>
+          )}
         </div>
       </div>
       <div className="coverage-graph__container">
