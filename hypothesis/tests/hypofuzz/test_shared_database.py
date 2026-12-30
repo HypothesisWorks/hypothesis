@@ -726,6 +726,21 @@ def test_avoids_targets_with_a_large_corpus_to_replay(db):
     assert worker._choose_target() is a
 
 
+def test_withdraws_its_commitment_if_interrupted_while_switching(db, monkeypatch):
+    worker, (target,) = worker_with_targets(db, 1)
+
+    def interrupt():
+        assert target.has_commitment
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(worker, "setup", lambda: None)
+    monkeypatch.setattr(target, "_enter_fixtures", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        worker.start()
+    (saved,) = db.progress.fetch(target.database_key)
+    assert saved.committed_seconds == 0
+
+
 def test_counts_the_backlog_of_a_target_we_come_back_to(db, worker_and_peer):
     target, _ = worker_and_peer
     target.provider._choices_queue.clear()

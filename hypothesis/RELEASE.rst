@@ -11,4 +11,5 @@ It also fixes two bugs where pressing ctrl-c, or terminating a
 :doc:`HypoFuzz </hypofuzz/index>` worker, could be ignored or hang. The interrupt was
 lost if it arrived during garbage collection while we were measuring coverage, and
 could leave :class:`~hypothesis.database.BackgroundWriteDatabase` waiting forever for
-its writes to finish.
+its writes to finish. A worker which is stopped while switching between tests also
+no longer tells other workers that it's about to fuzz the next one.
