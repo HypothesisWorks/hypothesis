@@ -1897,7 +1897,8 @@ def test_does_not_replay_covering_test_cases(kwargs, expected_pareto):
         pareto=range(20, 40),
         **kwargs,
     )
-    runner.reuse_existing_test_cases()
+    with runner._with_switch_to_hypothesis_provider(True):  # as in .run()
+        runner.reuse_existing_test_cases()
     assert len(seen) == expected_pareto
     assert set(seen).issubset(range(20, 40))
 
