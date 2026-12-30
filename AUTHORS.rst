@@ -10,6 +10,7 @@ their individual contributions.
 
 * `A. Jesse Jiryu Davis <https://github.com/ajdavis>`_
 * `Aaron Meurer <https://github.com/asmeurer>`_
+* `Aayaan Khan <https://github.com/Akay-74>`_
 * `Adam Johnson <https://github.com/adamchainz>`_
 * `Adam Matan <https://github.com/adamatan/adamatan>_`
 * `Adam Sven Johnson <https://www.github.com/pkqk>`_

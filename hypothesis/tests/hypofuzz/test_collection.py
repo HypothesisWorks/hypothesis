@@ -10,6 +10,11 @@
 
 """Tests for the hypofuzz library."""
 
+import json
+import os
+import subprocess
+import sys
+import textwrap
 from types import SimpleNamespace
 
 import pytest
@@ -391,3 +396,146 @@ def test_exits_without_a_database(tmp_path):
     ):
         collect_tests([str(path)])
     assert err.value.code == NO_DATABASE_MESSAGE
+
+
+# Each test records the database key it runs with under a plain pytest run.
+RECORD_KEY = """
+import json
+import os
+
+from hypothesis.internal.reflection import function_digest
+
+
+def record_key(test):
+    nodeid = os.environ["PYTEST_CURRENT_TEST"].rsplit(" ", 1)[0]
+    path = os.environ["RECORD_KEYS_TO"]
+    with open(path, encoding="utf-8") as f:
+        keys = json.load(f)
+    keys[nodeid] = function_digest(test.hypothesis.inner_test).hex()
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(keys, f)
+"""
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        pytest.param(
+            """
+            @given(st.integers())
+            def test_plain(n):
+                record_key(test_plain)
+            """,
+            id="plain",
+        ),
+        pytest.param(
+            """
+            @pytest.mark.parametrize("p", [1, 2])
+            @given(st.integers())
+            def test_marked(p, n):
+                record_key(test_marked)
+            """,
+            id="parametrize-mark",
+        ),
+        pytest.param(
+            """
+            @pytest.mark.parametrize("p", [1, 2])
+            class TestClass:
+                @given(st.integers())
+                def test_class_marked(self, p, n):
+                    record_key(TestClass.test_class_marked)
+            """,
+            id="class-parametrize-mark",
+        ),
+        pytest.param(
+            """
+            @pytest.fixture(params=[1, 2], scope="module")
+            def p(request):
+                return request.param
+
+            @given(st.integers())
+            def test_fixture(p, n):
+                record_key(test_fixture)
+            """,
+            id="parametrized-fixture",
+        ),
+        pytest.param(
+            """
+            @pytest.fixture(params=[1, 2], scope="module", autouse=True)
+            def p(request):
+                return request.param
+
+            @given(st.integers())
+            def test_autouse_fixture(n):
+                record_key(test_autouse_fixture)
+            """,
+            id="parametrized-autouse-fixture",
+        ),
+        pytest.param(
+            """
+            @pytest.fixture(params=[1, 2], scope="module")
+            def p(request):
+                return request.param
+
+            @settings(
+                suppress_health_check=[
+                    HealthCheck.function_scoped_fixture,
+                    HealthCheck.differing_executors,
+                ]
+            )
+            @given(st.integers())
+            def test_suppressed(p, n):
+                record_key(test_suppressed)
+            """,
+            id="parametrized-fixture-suppressed-health-checks",
+        ),
+        pytest.param(
+            """
+            class TestPlainClass:
+                @given(st.integers())
+                def test_method(self, n):
+                    record_key(TestPlainClass.test_method)
+            """,
+            id="plain-method",
+        ),
+        pytest.param(
+            """
+            import unittest
+
+            class TestCase(unittest.TestCase):
+                @given(st.integers())
+                def test_unittest(self, n):
+                    record_key(TestCase.test_unittest)
+            """,
+            id="unittest",
+        ),
+    ],
+)
+def test_database_keys_match_pytest_plugin(tmp_path, code):
+    # HypoFuzz saves failures and covering test cases under the database key of
+    # each test, so that a plain pytest run replays them. That only works if
+    # both use the same key. See https://github.com/HypothesisWorks/hypothesis/issues/5114
+    code = (
+        "import pytest\n"
+        "from hypothesis import HealthCheck, given, settings, strategies as st\n"
+        + RECORD_KEY
+        + textwrap.dedent(code)
+    )
+    path = write_test_for_this_process(tmp_path, code)
+    fuzzed = {
+        target.nodeid: target.database_key.hex()
+        for target in collect_tests([str(path)]).fuzz_targets
+    }
+
+    keys_path = tmp_path / "keys.json"
+    keys_path.write_text("{}", encoding="utf-8")
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", str(path)],
+        env=os.environ | {"RECORD_KEYS_TO": str(keys_path)},
+        check=True,
+        capture_output=True,
+    )
+    tested = json.loads(keys_path.read_text(encoding="utf-8"))
+
+    assert fuzzed
+    assert fuzzed == tested

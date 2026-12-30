@@ -63,6 +63,29 @@ def has_true_skipif(item: Item) -> tuple[bool, str | None]:
     return (False, None)
 
 
+def _plugin_adds_digest(item: pytest.Function, test_settings: settings) -> bool:
+    """Whether our pytest plugin adds the node id to this test's database key.
+
+    This must match the check in ``pytest_runtest_call`` in
+    ``_hypothesis_pytestplugin``, so that HypoFuzz and a plain pytest run use
+    the same database key for the same test.
+    """
+    if item.get_closest_marker("parametrize") is not None:
+        return True
+    # The plugin only looks for parametrized fixtures if these health checks
+    # are not both suppressed.
+    if set(test_settings.suppress_health_check).issuperset(
+        {HealthCheck.function_scoped_fixture, HealthCheck.differing_executors}
+    ):
+        return False
+    fixtureinfo = item._request._fixturemanager.getfixtureinfo(
+        node=item, func=item.function, cls=None
+    )
+    return any(
+        fx.params for fx_defs in fixtureinfo.name2fixturedefs.values() for fx in fx_defs
+    )
+
+
 @dataclass
 class CollectionResult:
     fuzz_targets: list["FuzzTarget"]
@@ -207,11 +230,14 @@ class _ItemsCollector:
                         settings=runTest.__self__.settings if pytest8 else None,
                     )
                 else:
-                    # our pytest plugin would normally add this. Necessary to
-                    # distinguish pytest.mark.parametrize.
-                    item.obj.hypothesis.inner_test._hypothesis_internal_add_digest = (
-                        item.nodeid.encode()
-                    )
+                    # Our pytest plugin adds the node id to the database key of
+                    # parametrized tests, to tell their invocations apart. Do the
+                    # same, and only then, so that a plain pytest run replays
+                    # what we save.
+                    if _plugin_adds_digest(item, test_settings):
+                        item.obj.hypothesis.inner_test._hypothesis_internal_add_digest = (
+                            item.nodeid.encode()
+                        )
                     target = item.obj
 
                 if getattr(target, "__self__", None) is not None:
