@@ -34,7 +34,8 @@ export function DataLines({
 
         return (
           <path
-            key={`line-${line.url || "no-url"}`}
+            // workers can share a url
+            key={`line-${line.url || "no-url"}-${line.reports[0]?.worker_uuid}`}
             d={pathData}
             fill="none"
             stroke={line.color}

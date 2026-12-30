@@ -40,6 +40,13 @@ import { identityZoomState, ZoomState, zoomToBox } from "./transform"
 import { useBoxSelect } from "./useBoxSelect"
 import { useScales } from "./useScales"
 import { useZoom } from "./useZoom"
+import {
+  offsetAt,
+  SINCE_ALL,
+  SINCE_PERIODS,
+  sinceTimestamp,
+  workersSince,
+} from "./workers"
 
 export const DISTANCE_THRESHOLD = 24
 const GRAPH_HEIGHT = 270
@@ -57,7 +64,7 @@ const d3 = {
 function graphLines(
   tests: Map<string, Test>,
   viewSetting: WorkerView,
-  workers_after: number | null,
+  alignment: WorkerAlignment,
   reportsColor: (nodeid: string) => string,
 ): GraphLine[] {
   let lines: GraphLine[] = []
@@ -66,7 +73,7 @@ function graphLines(
     lines = Array.from(tests.entries())
       .sortKey(([nodeid, test]) => nodeid)
       .map(([nodeid, test]) => {
-        let reports = graphReports(test, workers_after)
+        let reports = graphReports(test)
         reports = togetherReports(test.reports_by_worker, reports)
         return {
           nodeid: nodeid,
@@ -101,11 +108,15 @@ function graphLines(
     for (const [nodeid, test] of tests.entries()) {
       for (const workerReports of test.reports_by_worker.values()) {
         if (workerReports.length > 0) {
+          const offset =
+            alignment === WorkerAlignment.OFFSET
+              ? offsetAt(test, workerReports[0].timestamp_monotonic!)
+              : null
           lines.push({
             nodeid: nodeid,
             url: `/tests/${encodeURIComponent(nodeid)}`,
             reports: workerReports.map(report =>
-              GraphReport.fromReport(nodeid, report),
+              GraphReport.fromReport(nodeid, report, offset),
             ),
             color: timeColor(workerReports[0].timestamp),
             isActive: false,
@@ -163,18 +174,23 @@ export enum WorkerView {
   LATEST = "latest",
 }
 
+// where each line starts on the x axis, for WorkerView.SEPARATE
+export enum WorkerAlignment {
+  ALIGNED = "aligned",
+  OFFSET = "offset",
+}
+
 interface Props {
   tests: Map<string, Test>
   filterString?: string
-  workers_after?: number | null
   workerViews?: WorkerView[]
   workerViewSetting: string
 }
 
-function graphReports(test: Test, workers_after: number | null): GraphReport[] {
+function graphReports(test: Test): GraphReport[] {
   // zip up linear_status_counts, linear_elapsed_time, and linear_reports.
-  const linearStatusCounts = test.linear_status_counts(workers_after)
-  const linearElapsedTime = test.linear_elapsed_time(workers_after)
+  const linearStatusCounts = test.linear_status_counts(null)
+  const linearElapsedTime = test.linear_elapsed_time(null)
   const reports: GraphReport[] = []
   for (let i = 0; i < linearStatusCounts.length; i++) {
     const report = test.linear_reports[i]
@@ -338,14 +354,14 @@ type HoveredState = {
 export function GraphComponent({
   tests,
   filterString = "",
-  workers_after = null,
   viewSetting,
+  alignment,
   boxSelectEnabled,
 }: {
   tests: Map<string, Test>
   filterString?: string
-  workers_after?: number | null
   viewSetting: WorkerView
+  alignment: WorkerAlignment
   boxSelectEnabled: boolean
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -381,8 +397,8 @@ export function GraphComponent({
   // pretty sure this is a react compiler bug, because this useMemo is necessary to avoid graphLines
   // being called on every render.
   const lines = useMemo(
-    () => graphLines(tests, viewSetting, workers_after, reportsColor),
-    [tests, viewSetting, workers_after],
+    () => graphLines(tests, viewSetting, alignment, reportsColor),
+    [tests, viewSetting, alignment],
   )
   let filteredLines = lines
   if (filterString) {
@@ -734,16 +750,58 @@ function ColorLegend() {
   )
 }
 
+function SinceControl({
+  value,
+  onChange,
+}: {
+  value: string
+  onChange: (value: string) => void
+}) {
+  const isDate = value !== SINCE_ALL && !(value in SINCE_PERIODS)
+  return (
+    <div className="coverage-graph__since">
+      <span>Workers since</span>
+      <Toggle
+        value={value}
+        onChange={onChange}
+        options={[
+          { value: SINCE_ALL, content: "All" },
+          ...Object.keys(SINCE_PERIODS).map(period => ({
+            value: period,
+            content: period,
+          })),
+        ]}
+      />
+      <input
+        type="date"
+        aria-label="Show workers since date"
+        className={`coverage-graph__date${isDate ? " coverage-graph__date--active" : ""}`}
+        value={isDate ? value : ""}
+        onChange={event => onChange(event.target.value || SINCE_ALL)}
+      />
+    </div>
+  )
+}
+
 export function CoverageGraph({
   tests,
   filterString = "",
-  workers_after = null,
   workerViews = [WorkerView.TOGETHER, WorkerView.SEPARATE, WorkerView.LATEST],
   workerViewSetting,
 }: Props) {
   let [viewSetting, setWorkerView] = useSetting<WorkerView>(
     workerViewSetting,
     WorkerView.TOGETHER,
+  )
+
+  const [alignment, setAlignment] = useSetting<WorkerAlignment>(
+    "graph_worker_alignment",
+    WorkerAlignment.ALIGNED,
+  )
+  const [since, setSince] = useSetting<string>("graph_since", SINCE_ALL)
+  const visibleTests = useMemo(
+    () => workersSince(tests, sinceTimestamp(since, Date.now() / 1000)),
+    [tests, since],
   )
 
   const [boxSelectEnabled, setBoxSelectEnabled] = useState(false)
@@ -754,6 +812,9 @@ export function CoverageGraph({
       Array.from(test.reports_by_worker.values()),
     ),
   )
+  const allFiltered =
+    workers.size > 0 &&
+    Array.from(visibleTests.values()).every(test => test.reports_by_worker.size === 0)
   const disabled = workers.size == 1
   // force view setting to be the default WorkerView.TOGETHER if we're disabled, to avoid
   // confusing people that they can't switch away from the default
@@ -769,6 +830,8 @@ export function CoverageGraph({
       <div
         style={{
           display: "flex",
+          flexWrap: isMobile ? "wrap" : "nowrap",
+          gap: "10px",
           justifyContent:
             viewSetting === WorkerView.SEPARATE ? "space-between" : "flex-end",
           alignItems: viewSetting === WorkerView.SEPARATE ? "center" : "default",
@@ -777,6 +840,7 @@ export function CoverageGraph({
       >
         {viewSetting === WorkerView.SEPARATE && <ColorLegend />}
         <div className="coverage-graph__controls">
+          <SinceControl value={since} onChange={setSince} />
           {/* dragging needs a mouse */}
           {!isMobile && (
             <span className="tooltip">
@@ -793,6 +857,22 @@ export function CoverageGraph({
               <span className="tooltip__text">
                 Drag to zoom to a region, or hold shift while dragging. Double click the
                 graph to reset.
+              </span>
+            </span>
+          )}
+          {viewSetting === WorkerView.SEPARATE && (
+            <span className="tooltip">
+              <Toggle
+                value={alignment}
+                onChange={setAlignment}
+                options={[
+                  { value: WorkerAlignment.ALIGNED, content: "Aligned" },
+                  { value: WorkerAlignment.OFFSET, content: "Offset" },
+                ]}
+              />
+              <span className="tooltip__text">
+                Start each worker at zero, or offset it by the total from all workers
+                before it started
               </span>
             </span>
           )}
@@ -816,6 +896,9 @@ export function CoverageGraph({
         </div>
       </div>
       <div className="coverage-graph__container">
+        {allFiltered && (
+          <div className="coverage-graph__empty">No workers started in this period</div>
+        )}
         <div
           className="coverage-graph__grid"
           style={{ marginRight: "15px", flex: 1, height: "auto" }}
@@ -824,10 +907,10 @@ export function CoverageGraph({
           <LabelY />
           {/* top right */}
           <GraphComponent
-            tests={tests}
+            tests={visibleTests}
             viewSetting={viewSetting}
+            alignment={alignment}
             boxSelectEnabled={boxSelectEnabled && !isMobile}
-            workers_after={workers_after}
             filterString={filterString}
           />
           {/* bottom left */}
