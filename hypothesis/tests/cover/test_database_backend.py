@@ -11,6 +11,9 @@
 import os
 import re
 import shutil
+import signal
+import subprocess
+import sys
 import tempfile
 import time
 import zipfile
@@ -47,7 +50,7 @@ from hypothesis.database import (
     choices_to_bytes,
 )
 from hypothesis.errors import HypothesisDeprecationWarning, HypothesisWarning
-from hypothesis.internal.compat import WINDOWS
+from hypothesis.internal.compat import PYPY, WINDOWS
 from hypothesis.internal.conjecture.choice import choice_equal
 from hypothesis.stateful import (
     Bundle,
@@ -528,6 +531,41 @@ def test_background_write_database_survives_failed_writes():
     db._join()
     with pytest.raises(OSError, match="disk full"):
         db.save(b"a", b"other")
+
+
+INTERRUPT_BACKGROUND_WRITES = """
+import faulthandler
+import signal
+
+from hypothesis.database import BackgroundWriteDatabase, InMemoryExampleDatabase
+
+faulthandler.dump_traceback_later(30, exit=True)
+signal.signal(signal.SIGALRM, signal.default_int_handler)
+db = BackgroundWriteDatabase(InMemoryExampleDatabase())
+db.save(b"k", b"v")
+
+
+def write_until_interrupted():
+    while True:
+        db.save(b"k", b"v")
+        db.fetch(b"k")
+
+
+for i in range(2000):
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.0001 + (i % 100) / 1_000_000)
+        write_until_interrupted()
+    except KeyboardInterrupt:
+        pass
+    assert set(db.fetch(b"k")) == {b"v"}
+"""
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="no signals on Windows")
+@pytest.mark.skipif(PYPY, reason="where SimpleQueue is written in Python")
+@skipif_emscripten
+def test_background_write_database_survives_interrupts():
+    subprocess.run([sys.executable, "-c", INTERRUPT_BACKGROUND_WRITES], check=True)
 
 
 def test_background_write_database():
