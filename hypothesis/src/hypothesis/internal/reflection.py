@@ -26,7 +26,7 @@ from io import StringIO
 from random import _inst as global_random_instance
 from tokenize import COMMENT, generate_tokens, untokenize
 from types import EllipsisType, ModuleType
-from typing import TYPE_CHECKING, Any, TypeVar, Union
+from typing import TYPE_CHECKING, Any, ForwardRef, TypeVar, Union, get_args
 
 from hypothesis.errors import HypothesisWarning
 from hypothesis.internal import lambda_sources
@@ -79,6 +79,18 @@ def _clean_source(src: str) -> bytes:
     return "\n".join(x.rstrip() for x in src.splitlines() if x.rstrip()).encode()
 
 
+def _contains_forward_ref(annotation: Any) -> bool:
+    if isinstance(annotation, ForwardRef):
+        return True
+    # Callable's parameter types are returned as a list by get_args().
+    return any(
+        any(_contains_forward_ref(item) for item in arg)
+        if isinstance(arg, list)
+        else _contains_forward_ref(arg)
+        for arg in get_args(annotation)
+    )
+
+
 def function_digest(function: Any) -> bytes:
     """Returns a string that is stable across multiple invocations across
     multiple processes and is prone to changing significantly in response to
@@ -104,7 +116,21 @@ def function_digest(function: Any) -> bytes:
     try:
         # This is additional to the source code because it can include the effects
         # of decorators, or of post-hoc assignment to the .__signature__ attribute.
-        hasher.update(repr(get_signature(function)).encode())
+        sig = get_signature(function)
+        if sys.version_info >= (3, 15):
+            # Nested ForwardRefs can include their owner's address in repr().
+            # Use the string form only for affected signatures, so existing
+            # database keys for ordinary annotations remain unchanged.
+            annotations = [p.annotation for p in sig.parameters.values()]
+            annotations.append(sig.return_annotation)
+            if any(
+                not isinstance(a, ForwardRef) and _contains_forward_ref(a)
+                for a in annotations
+            ):
+                from annotationlib import Format
+
+                sig = inspect.signature(function, annotation_format=Format.STRING)
+        hasher.update(repr(sig).encode())
     except Exception:
         pass
     try:

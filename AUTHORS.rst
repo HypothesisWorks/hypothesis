@@ -163,6 +163,7 @@ their individual contributions.
 * `Nick Collins <https://github.com/nickcollins>` _
 * `Nick Muoh <https://github.com/OdinTech3>`_ (nickspirit3@gmail.com)
 * `Nicolas Erni <https://www.github.com/ThunderKey>`_
+* `nikatose <https://github.com/nikatose>`_
 * `Nikita Sobolev <https://github.com/sobolevn>`_ (mail@sobolevn.me)
 * `Oleg Höfling <https://github.com/hoefling>`_ (oleg.hoefling@gmail.com)
 * `patrick-immometrica <https://github.com/patrick-immometrica>`_

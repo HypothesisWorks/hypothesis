@@ -8,6 +8,9 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import hashlib
+import inspect
+import subprocess
 import sys
 from copy import deepcopy
 from datetime import time
@@ -21,6 +24,7 @@ from inspect import (
     signature,
 )
 from textwrap import dedent
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, Mock, NonCallableMagicMock, NonCallableMock
 
 import pytest
@@ -45,6 +49,9 @@ from hypothesis.internal.reflection import (
     source_exec_as_module,
 )
 from hypothesis.strategies._internal.lazy import LazyStrategy
+
+if TYPE_CHECKING:
+    from decimal import Decimal
 
 
 def do_conversion_test(f, args, kwargs):
@@ -242,6 +249,59 @@ def test_digest_returns_the_same_value_for_two_calls():
     assert function_digest(test_simple_conversion) == function_digest(
         test_simple_conversion
     )
+
+
+@pytest.mark.skipif(sys.version_info < (3, 15), reason="Python 3.15 ForwardRef repr")
+@pytest.mark.parametrize(
+    "parameter_annotation, return_annotation",
+    [
+        ("dict[str, Decimal]", "None"),
+        ("list[tuple[int, Decimal]]", "None"),
+        ("Callable[[Decimal], int]", "None"),
+        ("int", "list[Decimal]"),
+    ],
+)
+def test_derandomized_examples_with_nested_forward_refs(
+    parameter_annotation, return_annotation
+):
+    code = dedent(
+        f"""\
+        from collections.abc import Callable
+        from hypothesis import given, settings, strategies as st
+        from hypothesis.internal.reflection import function_digest
+
+        seen = []
+
+        @settings(derandomize=True, database=None, max_examples=20)
+        @given(st.integers())
+        def test(x: {parameter_annotation}) -> {return_annotation}:
+            seen.append(x)
+
+        test()
+        print(function_digest(test.hypothesis.inner_test).hex())
+        print(seen)
+        """
+    )
+    command = [sys.executable, "-c", code]
+    assert subprocess.check_output(command) == subprocess.check_output(command)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 15), reason="Python 3.15 ForwardRef repr")
+def test_digest_keeps_ordinary_signature():
+    def f(x: list[int], y: Decimal, z: str = "default") -> None:
+        pass
+
+    expected = hashlib.sha384(reflection._clean_source(inspect.getsource(f)))
+    expected.update(repr(get_signature(f)).encode())
+    assert function_digest(f) == expected.digest()
+
+
+@pytest.mark.skipif(sys.version_info < (3, 15), reason="Python 3.15 ForwardRef repr")
+def test_digest_distinguishes_unresolved_annotations():
+    ns1, ns2 = {}, {}
+    exec("def f(x: list[Decimal]): pass", ns1)
+    exec("def f(x: list[Fraction]): pass", ns2)
+    assert function_digest(ns1["f"]) != function_digest(ns2["f"])
 
 
 def test_can_digest_a_built_in_function():
