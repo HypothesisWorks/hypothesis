@@ -224,6 +224,8 @@ def fn_ktest(*fnkwargs):
     (st.ip_addresses, {"v": 6, "network": "127.0.0.0/8"}),
     (st.ip_addresses, {"network": b"127.0.0.0/8"}),  # only unicode strings are valid
     (st.ip_addresses, {"network": b"::/64"}),
+    (st.ip_addresses, {"network": "not a network"}),
+    (st.ip_addresses, {"network": "127.0.0.1/24"}),  # host bits set
     (st.randoms, {"use_true_random": "False"}),
     (st.randoms, {"note_method_calls": "True"}),
 )

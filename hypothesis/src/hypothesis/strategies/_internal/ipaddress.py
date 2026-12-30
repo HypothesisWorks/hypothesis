@@ -141,7 +141,10 @@ def ip_addresses(
             return six
         return four | six
     if isinstance(network, str):
-        network = ip_network(network)
+        try:
+            network = ip_network(network)
+        except ValueError as err:
+            raise InvalidArgument(f"Invalid network={network!r}: {err}") from err
     check_type((IPv4Network, IPv6Network), network, "network")
     assert isinstance(network, (IPv4Network, IPv6Network))  # for Mypy
     if v not in (None, network.version):
