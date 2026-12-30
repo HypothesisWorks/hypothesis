@@ -51,10 +51,11 @@ import types
 import weakref
 from collections import defaultdict
 from dataclasses import dataclass
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 from typing import Any, NamedTuple, Self, TypeAlias
 
+from hypothesis._native.internal.branches import pause_for_gc, resume_after_gc
 from hypothesis.internal.compat import PYPY
 from hypothesis.internal.conjecture.junkdrawer import remove_gc_callback
 from hypothesis.internal.escalation import belongs_to, is_hypothesis_file
@@ -263,30 +264,10 @@ def _local_events(fname: str) -> int:
     return events
 
 
-def _pause_for_gc(phase: str, info: dict[str, int]) -> None:
-    global _collecting, _collecting_lines, _paused
-    if phase != "start" or _paused is not None:
-        return
-    if HAS_MONITORING:
-        if _owner == threading.get_ident():
-            _paused = (_collecting, _collecting_lines)
-            _collecting = _collecting_lines = None
-    else:  # pragma: no cover  # only on Python < 3.12
-        trace = sys.gettrace()
-        if isinstance(getattr(trace, "__self__", None), Tracer):
-            _paused = trace
-            sys.settrace(None)
-
-
-def _resume_after_gc(phase: str, info: dict[str, int]) -> None:
-    global _collecting, _collecting_lines, _paused
-    if phase != "stop" or _paused is None:
-        return
-    if HAS_MONITORING:
-        _collecting, _collecting_lines = _paused
-    else:  # pragma: no cover  # only on Python < 3.12
-        sys.settrace(_paused)
-    _paused = None
+# Native, because Python discards any exception from these callbacks, including the
+# KeyboardInterrupt from a signal handler which runs as a Python function starts.
+_pause_for_gc = partial(pause_for_gc, globals())
+_resume_after_gc = partial(resume_after_gc, globals())
 
 
 def _add_gc_callbacks() -> None:

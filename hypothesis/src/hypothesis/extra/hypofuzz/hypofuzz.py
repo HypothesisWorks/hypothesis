@@ -745,6 +745,11 @@ class FuzzTarget:
             self.database_key, self._saved_progress, replaces=previous
         )
 
+    @property
+    def has_commitment(self) -> bool:
+        progress = self._saved_progress
+        return progress is not None and progress.committed_seconds > 0
+
     def refresh(self) -> None:
         """Read what other workers have saved about this target, and save what
         they should know from us if we haven't switched away from it for a while."""
@@ -981,7 +986,9 @@ class FuzzWorker:
             # writing what we found.
             for target in self.targets.values():
                 try:
-                    if target is self._current_target:
+                    # We might have been about to switch to a target, having already
+                    # told other workers that we'd spend some time on it.
+                    if target is self._current_target or target.has_commitment:
                         target.save_progress()
                     target.database.flush()
                     if target.provider.db is not None:

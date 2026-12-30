@@ -104,7 +104,10 @@ def function_digest(function: Any) -> bytes:
     try:
         # This is additional to the source code because it can include the effects
         # of decorators, or of post-hoc assignment to the .__signature__ attribute.
-        hasher.update(repr(get_signature(function)).encode())
+        # Reprs of e.g. default values or ForwardRef owners may contain memory
+        # addresses, which we strip because they differ between processes.
+        sig = re.sub(r" at 0x[0-9a-fA-F]+", "", repr(get_signature(function)))
+        hasher.update(sig.encode())
     except Exception:
         pass
     try:
