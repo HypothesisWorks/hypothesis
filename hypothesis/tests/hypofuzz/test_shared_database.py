@@ -12,6 +12,7 @@
 of Hypothesis, in the same environment, or even running at the same time."""
 
 import dataclasses
+import itertools
 import json
 import math
 import subprocess
@@ -32,6 +33,7 @@ from hypothesis.extra.hypofuzz.database import (
     FailureState,
     HypofuzzDatabase,
     HypofuzzEncoder,
+    ObservationStatus,
     Phase,
     WorkerProgress,
 )
@@ -384,6 +386,231 @@ def test_refresh_finds_what_we_were_not_told_about(db, broken):
     assert list(ours.provider._inbox) == inbox
 
 
+def test_leaves_a_test_while_another_worker_shrinks_its_failure(db, monkeypatch):
+    now = time.time()
+    monkeypatch.setattr(hypofuzz, "wall_time", lambda: now)
+    worker, (a, b) = worker_with_targets(db, 2)
+    a.peers.update(progress(committed_seconds=1000))
+    a.unshrunk_at = now
+    assert count_choices(worker) == [0, 200]
+    # and we wait if there's nothing else to do
+    b.failed_fatally = True
+    assert worker._choose_target() is None
+    worker.step()
+    assert a.provider.corpus is None
+
+    # until they're done
+    a.peers.update(progress(sequence=1, committed_seconds=0))
+    assert worker._choose_target() is a
+    # but what they're shrinking might be fixed in our version of the code
+    a.peers.update(progress(sequence=2, committed_seconds=1000, code_version="v0"))
+    a.unshrunk_at = now
+    assert worker._choose_target() is a
+    # or if we haven't heard from them for too long
+    a.peers.update(progress(sequence=3, committed_seconds=1000))
+    assert worker._choose_target() is None
+    now += 4 * hypofuzz.SHRINK_HEARTBEAT
+    assert worker._choose_target() is a
+
+
+def test_stops_a_step_once_another_worker_is_shrinking(db, broken, monkeypatch):
+    broken(False)
+    monkeypatch.setattr(hypofuzz, "MIN_COMMITMENT", 60)
+    worker, (target,) = worker_with_targets(db, 1)
+    run_one = target.run_one
+
+    def run_one_then_hear():
+        run_one()
+        target.peers.update(progress())
+        target.unshrunk_at = time.time()
+
+    monkeypatch.setattr(target, "run_one", run_one_then_hear)
+    worker.step()
+    assert target.provider.ninputs == 1
+
+
+@pytest.mark.parametrize("started", [True, False])
+def test_abandoned_failures_come_first(db, broken, monkeypatch, started):
+    now = time.perf_counter()
+    monkeypatch.setattr(hypofuzz, "perf_counter", lambda: now)
+    worker, (target,) = worker_with_targets(db, 1)
+    other = FuzzTarget.from_hypothesis_test(rare_event, database=db)
+    other.rate.update(behaviors=1000, seconds=1)
+    worker.targets["better"] = other
+    if started:
+        broken(False)
+        worker._switch_to_target(target)
+        target.run_one()
+        broken(True)
+    target.rate.update(behaviors=0, seconds=10_000)
+
+    peer = new_target(sometimes_broken, db)
+    with monkeypatch.context() as patch:
+        patch.setattr(FuzzTarget, "_shrink_failures", lambda self, found: None)
+        run_until_failure(peer)
+    target.peers.update(progress())
+    target.refresh()
+    assert worker._choose_target() is other
+    target.peers.update(progress(sequence=1, committed_seconds=0))
+    # we give other workers a chance to take over first
+    assert worker._choose_target() is other
+    assert now < target.take_over_at < now + 4 * hypofuzz.SHRINK_HEARTBEAT
+    now = target.take_over_at
+    worker.step()
+    assert failures(db, target) == {FailureState.SHRUNK: [(1000,)]}
+
+
+def test_shrinking_replaces_everything_saved_for_that_failure(db):
+    @given(st.integers())
+    def test(n):
+        assert n < 1000
+        if n <= -1000:
+            raise ValueError
+
+    def run(target, n):
+        target.provider._enqueue(provider.QueuePriority.COVERING, (n,))
+        while target.provider._choices_queue and not target.has_found_failure:
+            target.run_one()
+
+    ours, peers = new_target(test, db), new_target(test, db)
+    run(ours, 0)
+    # as if this worker was stopped before it could shrink what it found
+    peers._shrink_failures = lambda found: None
+    run(peers, 7000)
+    peers.provider.db.flush()
+    assert failures(db, ours) == {FailureState.UNSHRUNK: [(7000,)]}
+    # and then we find the same failure by trying to make this positive
+    run(ours, -5000)
+    found = failures(db, ours)
+    assert found.keys() == {FailureState.SHRUNK}
+    assert sorted(found[FailureState.SHRUNK]) == [(-1000,), (1000,)]
+
+
+def test_deletes_our_failure_if_another_worker_deleted_its_observation(db, monkeypatch):
+    target = new_target(sometimes_broken, db)
+    execute = target._execute_observed
+
+    def delete_then_execute(result):
+        # as if they were cleaning up while we saved the same input
+        observations = db.failure_observations(state=FailureState.UNSHRUNK)
+        for choices, observation in target._unshrunk_failures():
+            observations.delete(target.database_key, choices, observation)
+        return execute(result)
+
+    monkeypatch.setattr(target, "_execute_observed", delete_then_execute)
+    run_until_failure(target)
+    assert failures(db, target) == {FailureState.SHRUNK: [(1000,)]}
+
+
+def test_does_not_replay_an_unshrunk_failure_which_was_since_shrunk(
+    db, monkeypatch, worker_and_peer
+):
+    ours, peers = worker_and_peer
+    shrink = FuzzTarget._shrink_failures
+
+    def refresh_first(self, found):
+        ours.refresh()
+        assert ours.provider._received_failures
+        shrink(self, found)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FuzzTarget, "_shrink_failures", refresh_first)
+        run_until_failure(peers)
+    monkeypatch.setattr(FuzzTarget, "_shrink_failures", never_shrink)
+    ours.run_one()
+    assert ours.has_found_failure
+
+
+@pytest.fixture
+def record_partial_shrinks(db, monkeypatch):
+    """Record the inputs with an unshrunk failure after we save each of them."""
+    monkeypatch.setattr(hypofuzz, "SHRINK_HEARTBEAT", 0)
+    entry = db.failures(state=FailureState.UNSHRUNK)
+    saved = []
+    save = entry.save
+
+    def record(key, choices, observation):
+        # we only delete what we saved before once we've replaced it
+        assert not saved or saved[-1] in entry.fetch(key)
+        save(key, choices, observation)
+        assert observation.status is ObservationStatus.FAILED
+        assert str(choices[0]) in observation.representation.replace("_", "")
+        if choices not in saved:
+            saved.append(choices)
+
+    monkeypatch.setattr(entry, "save", record)
+    return saved
+
+
+def test_saves_partial_shrinks(db, broken, monkeypatch, record_partial_shrinks):
+    target = new_target(sometimes_broken, db)
+    execute = target._execute_once
+
+    def execute_until_saved(data):
+        if len(record_partial_shrinks) == 2:
+            raise KeyboardInterrupt
+        execute(data)
+
+    monkeypatch.setattr(target, "_execute_once", execute_until_saved)
+    with pytest.raises(KeyboardInterrupt):
+        run_until_failure(target)
+    first, second = record_partial_shrinks
+    assert abs(second[0]) < abs(first[0])
+    # we replace what we saved before, and another worker can carry on from there
+    assert failures(db, target) == {FailureState.UNSHRUNK: [second]}
+    new_target(sometimes_broken, db).run_one()
+    assert failures(db, target) == {FailureState.SHRUNK: [(1000,)]}
+
+
+def test_does_not_save_flaky_partial_shrinks(
+    db, broken, monkeypatch, record_partial_shrinks
+):
+    target = new_target(sometimes_broken, db)
+    execute = target._execute_observed
+
+    def execute_fixed(result):
+        broken(False)
+        try:
+            return execute(result)
+        finally:
+            broken(True)
+
+    monkeypatch.setattr(target, "_execute_observed", execute_fixed)
+    run_until_failure(target)
+    assert not record_partial_shrinks
+    # so we still have what we first found
+    assert failures(db, target).keys() == {FailureState.UNSHRUNK}
+
+
+def test_saves_a_heartbeat_while_shrinking(db, monkeypatch):
+    # each execution takes four seconds
+    now = 0.0
+
+    @given(st.lists(st.integers(), min_size=5))
+    def test(ls):
+        nonlocal now
+        now += 4
+        assert sum(ls) < 1000
+
+    monkeypatch.setattr(hypofuzz, "perf_counter", lambda: now)
+    monkeypatch.setattr(hypofuzz, "wall_time", lambda: now)
+    entry = db.failures(state=FailureState.UNSHRUNK)
+    save = entry.save
+    times = []
+
+    def record(key, choices, observation):
+        times.append(observation.run_start)
+        save(key, choices, observation)
+
+    monkeypatch.setattr(entry, "save", record)
+    run_until_failure(new_target(test, db))
+    # whether or not we've made any progress since the last one
+    gaps = [b - a for a, b in itertools.pairwise([*times, now])]
+    assert len(gaps) >= 2
+    assert min(gaps[:-1]) >= hypofuzz.SHRINK_HEARTBEAT
+    assert max(gaps) < 2 * hypofuzz.SHRINK_HEARTBEAT
+
+
 def test_retries_a_failure_whose_observation_is_not_saved_yet(db, worker_and_peer):
     ours, _ = worker_and_peer
     shrunk = db.failures(state=FailureState.SHRUNK)
@@ -435,8 +662,8 @@ def test_peer_progress(monkeypatch):
     peers.update(progress(sequence=0, committed_seconds=0))
     assert peers.count_active == 1
 
-    now = time.perf_counter()
-    monkeypatch.setattr(hypofuzz, "perf_counter", lambda: now + 61)
+    now = time.time()
+    monkeypatch.setattr(hypofuzz, "wall_time", lambda: now + 61)
     assert peers.count_active == 0
     # hearing the same thing again doesn't mean that it's still running
     peers.update(progress(sequence=1))
@@ -553,13 +780,22 @@ def test_b(n):
     monkeypatch.chdir(tmp_path)
     a, _ = collect_tests([path.name]).fuzz_targets
     db.progress.save(a.database_key, progress(), replaces=None)
+    unshrunk = db.failures(state=FailureState.UNSHRUNK)
+    failure = dataclasses.replace(minimal(observations()), run_start=1.0)
+    unshrunk.save(a.database_key, (5,), failure)
 
     worker = FuzzWorker(pytest_args=[path.name])
     worker.setup()
     a, b = worker.targets.values()
     # what was saved before we started
     assert a.peers.by_worker.keys() == {"peer"}
+    assert a.take_over_at is not None
+    assert b.take_over_at is None
     # what we're told about
+    unshrunk.save(a.database_key, (5,), dataclasses.replace(failure, run_start=2.0))
+    assert a.unshrunk_at == 2
+    unshrunk.delete(a.database_key, (5,))
+    a.take_over_at = None
     db.progress.save(a.database_key, progress(worker_uuid="told"), replaces=None)
     assert a.peers.by_worker.keys() == {"peer", "told"}
     # and what we aren't

@@ -61,6 +61,7 @@ from hypothesis.extra.hypofuzz.bayes import (
     thompson_sample,
 )
 from hypothesis.extra.hypofuzz.collection import collect_tests
+from hypothesis.extra.hypofuzz.corpus import Choices
 from hypothesis.extra.hypofuzz.database import (
     ChoicesT,
     DatabaseEvent,
@@ -108,6 +109,10 @@ from hypothesis.internal.scrutineer import explanatory_lines
 
 # 1 hour
 SHRINK_TIMEOUT = 60 * 60
+# While shrinking, how often in seconds to save the smallest failure so far. Other
+# workers leave the test to us until we've been quiet for four times this long. Each
+# then takes over at a random time in the next four, so that they don't all do so.
+SHRINK_HEARTBEAT = 30
 # The least time in seconds for which we commit to a choice, beyond what it
 # costs to switch to it. For a test without fixtures, switching costs so little
 # that this is all which limits how often we choose.
@@ -159,8 +164,7 @@ class PeerProgress:
 
     def __init__(self) -> None:
         self.by_worker: dict[str, WorkerProgress] = {}
-        # When each will have done what it committed to, by our own clock. Others
-        # might disagree about the time.
+        # when each will have done what it committed to
         self._busy_until: dict[str, float] = {}
         # We use this every time we choose a target, but there might be progress from
         # many workers, so keep it until something changes.
@@ -175,23 +179,28 @@ class PeerProgress:
         ):
             return
         self.by_worker[uuid] = progress
-        # It might be long since a worker which was killed saved this.
-        remaining = progress.timestamp + progress.committed_seconds - wall_time()
-        if progress.committed_seconds and remaining > -MAX_CLOCK_SKEW:
-            self._busy_until[uuid] = perf_counter() + min(
-                progress.committed_seconds, remaining + MAX_CLOCK_SKEW
-            )
-        else:
-            self._busy_until.pop(uuid, None)
+        # It might be long since a worker which was killed saved this, and others
+        # might disagree with us about the time.
+        self._busy_until[uuid] = progress.committed_seconds + min(
+            wall_time(), progress.timestamp + MAX_CLOCK_SKEW
+        )
         self._version += 1
 
     @property
     def count_active(self) -> int:
         """How many other workers are fuzzing this test, going by how long each
         said that it would."""
-        now = perf_counter()
+        now = wall_time()
         # list(), because the database's listener thread calls update()
         return sum(now < until for until in list(self._busy_until.values()))
+
+    def is_active(self, *, code_version: str) -> bool:
+        """Whether anyone else is testing this version of the code."""
+        now = wall_time()
+        return any(
+            now < until and self.by_worker[uuid].code_version == code_version
+            for uuid, until in list(self._busy_until.items())
+        )
 
     def summary(self, *, code_version: str) -> PeerSummary:
         key = (self._version, code_version)
@@ -277,6 +286,11 @@ class FuzzTarget:
         self.provider.is_shared = lambda: self.peers.count_active > 0
         self.code_version = ""
         self._saved_progress: WorkerProgress | None = None
+        # when a worker last saved an unshrunk failure, if there is one
+        self.unshrunk_at = -math.inf
+        # When we'll shrink that, if nobody else does first. This is infinite while
+        # someone is shrinking it.
+        self.take_over_at: float | None = None
 
     def _fail_fatally(self, exception: BaseException) -> NoReturn:
         cause: BaseException | None = exception
@@ -506,11 +520,38 @@ class FuzzTarget:
         # logic needs to be extracted / unified somehow
         self.provider._start_phase(Phase.SHRINK)
         self.save_progress(committed_seconds=SHRINK_TIMEOUT)
+        # wait until we've saved what we found, so that we can't delete it too early
+        assert self.provider.db is not None
+        self.provider.db.flush()
+        unshrunk = self.database.failures(state=FailureState.UNSHRUNK)
+        saved = {found.interesting_origin: found.choices}
+        save_at = perf_counter() + SHRINK_HEARTBEAT
+
+        def execute(data: ConjectureData) -> None:
+            nonlocal save_at
+            self._execute_once(data)
+            if perf_counter() < save_at:
+                return
+            for origin, smallest in list(runner.interesting_test_cases.items()):
+                observed, observation = self._execute_observed(smallest)
+                if observed.interesting_origin != origin:
+                    continue  # flaky, so what we saved before is as good
+                unshrunk.save(
+                    self.database_key,
+                    smallest.choices,
+                    Observation.from_hypothesis(observation),
+                )
+                previous = saved.get(origin, smallest.choices)
+                saved[origin] = smallest.choices
+                if Choices(previous) != Choices(smallest.choices):
+                    unshrunk.delete(self.database_key, previous)
+            save_at = perf_counter() + SHRINK_HEARTBEAT
+
         # The runner creates its own data without our provider, so these
         # executions are not observed. Nor do we give it our database: we write
         # failures there ourselves.
         runner = ConjectureRunner(
-            self._execute_once, random=self.random, settings=settings(deadline=None)
+            execute, random=self.random, settings=settings(deadline=None)
         )
         shrinkers: dict[InterestingOrigin, Shrinker] = {}
         # The provider's elapsed_time does not advance for unobserved executions.
@@ -537,29 +578,17 @@ class FuzzTarget:
             # order in which it runs its lines, which the explanation needs.
             if origin in shrinkers:  # unless we ran out of time first
                 target = shrinkers[origin].shrink_target
-            data = ConjectureData.for_choices(target.choices)
-            data.span_comments = target.span_comments
-            observations: list[TestCaseObservation | InfoObservation] = []
-            # We collect lines from this ourselves, so it needn't trace anything.
-            data.observability = dataclasses.replace(
-                self.provider.observability,
-                coverage=False,
-                callbacks=(observations.append,),
-            )
             with Tracer(lines=True, all_files=True) as tracer:
-                self._execute_once(data)
+                data, observation = self._execute_observed(target)
             if data.interesting_origin != origin:
-                # The test is flaky. If this was the failure we found first, we
-                # keep that unshrunk, since it has a traceback.
+                # The test is flaky. If we have saved this failure, we keep that
+                # unshrunk, since it has a traceback.
                 continue
             explanation = explanatory_lines(
                 self.state.explain_traces, origin, tracer.lines, self.state.settings
             )
             # We save before deleting, so that the failure is never missing if
             # we are stopped part way or the dashboard reads in between.
-            observation = observations[-1]
-            assert isinstance(observation, TestCaseObservation)
-            observation = dataclasses.replace(observation, run_start=wall_time())
             self.database.failures(state=FailureState.SHRUNK).save(
                 self.database_key,
                 data.choices,
@@ -567,12 +596,41 @@ class FuzzTarget:
                     observation, explanation="\n".join(explanation) or None
                 ),
             )
-            if origin == found.interesting_origin:
-                self.database.failures(state=FailureState.UNSHRUNK).delete(
-                    self.database_key, found.choices
-                )
+            if origin in saved:
+                unshrunk.delete(self.database_key, saved[origin])
+            # and any from a worker which we took over from
+            for choices, known in self._unshrunk_failures():
+                if known.status_reason == str(origin):
+                    unshrunk.delete(self.database_key, choices)
         self.save_report()
         self.save_progress()
+
+    def _unshrunk_failures(self) -> list[tuple[ChoicesT, Observation]]:
+        state = FailureState.UNSHRUNK
+        observations = self.database.failure_observations(state=state)
+        return [
+            (choices, observation)
+            for choices in self.database.failures(state=state).fetch(self.database_key)
+            if (observation := observations.fetch(self.database_key, choices))
+        ]
+
+    def _execute_observed(
+        self, target: ConjectureData | ConjectureResult
+    ) -> tuple[ConjectureData, TestCaseObservation]:
+        """Run an input again, for an observation of it to save."""
+        data = ConjectureData.for_choices(target.choices)
+        data.span_comments = target.span_comments
+        observations: list[TestCaseObservation | InfoObservation] = []
+        # Our caller collects lines if it needs them, so this needn't trace anything.
+        data.observability = dataclasses.replace(
+            self.provider.observability,
+            coverage=False,
+            callbacks=(observations.append,),
+        )
+        self._execute_once(data)
+        observation = observations[-1]
+        assert isinstance(observation, TestCaseObservation)
+        return data, dataclasses.replace(observation, run_start=wall_time())
 
     def _execute_once(self, data: ConjectureData) -> None:
         # Who observes this test case is up to data.observability. Data from
@@ -698,7 +756,22 @@ class FuzzTarget:
                 self.database.progress.delete(self.database_key, progress)
             else:
                 self.peers.update(progress)
+        self.unshrunk_at = max(
+            (failure.run_start for _, failure in self._unshrunk_failures()),
+            default=-math.inf,
+        )
         self.provider.refresh()
+
+    @property
+    def is_shrunk_by_peer(self) -> bool:
+        """Whether another worker is shrinking a failure of this test. We don't wait
+        for one with different code, where this might not have been fixed yet."""
+        # abs(), because their clock might be ahead of ours
+        return abs(
+            wall_time() - self.unshrunk_at
+        ) < 4 * SHRINK_HEARTBEAT and self.peers.is_active(
+            code_version=self.code_version
+        )
 
     @property
     def has_found_failure(self) -> bool:
@@ -752,6 +825,9 @@ class FuzzWorker:
             if event.key is DatabaseEventKey.PROGRESS:
                 if event.type == "save":
                     target.peers.update(event.value)
+            elif event.key is DatabaseEventKey.FAILURE_UNSHRUNK_OBSERVATION:
+                if event.type == "save":
+                    target.unshrunk_at = event.value.run_start
             else:
                 target.provider.on_event(event)
 
@@ -799,12 +875,30 @@ class FuzzWorker:
         self._current_target = target
         self._switch_cost.update(perf_counter() - start)
 
-    def _choose_target(self) -> FuzzTarget:
+    def _choose_target(self) -> FuzzTarget | None:
         """Choose the target which we expect to discover the most behaviors, if
-        we fuzz it for long enough to make switching to it worthwhile."""
-        targets = self.valid_targets
-        current = self._current_target
+        we fuzz it for long enough to make switching to it worthwhile. This is None
+        if other workers are shrinking a failure of every valid target."""
         now = perf_counter()
+        targets = []
+        for target in self.valid_targets:
+            if target.is_shrunk_by_peer:
+                target.take_over_at = math.inf
+                continue
+            if target.take_over_at == math.inf:
+                # they've either finished, or were stopped before they could
+                target.refresh()
+                self._schedule_take_over(target)
+            if target.take_over_at is None:
+                targets.append(target)
+            elif target.take_over_at <= now:
+                # We'd rather shrink a known failure than look for others.
+                target.take_over_at = None
+                self._choose_target_at = now + MIN_COMMITMENT
+                return target
+        if not targets:
+            return None
+        current = self._current_target
         if current in targets and now < self._choose_target_at:
             assert current is not None
             return current
@@ -860,6 +954,12 @@ class FuzzWorker:
             # workers, to make them less likely to choose it as well.
             chosen.save_progress(committed_seconds=horizon)
         return chosen
+
+    def _schedule_take_over(self, target: FuzzTarget) -> None:
+        target.take_over_at = None
+        if target.unshrunk_at > -math.inf:
+            delay = self.random.random() * 4 * SHRINK_HEARTBEAT
+            target.take_over_at = perf_counter() + delay
 
     def _refresh(self) -> None:
         # At most one target each time, so that this is never slow for long.
@@ -922,16 +1022,17 @@ class FuzzWorker:
         now = perf_counter()
         for target in self.targets.values():
             target.refresh()
+            if len(self.targets) > 1:  # or we'd have nothing to do until then
+                self._schedule_take_over(target)
             self._to_refresh.append((now + REFRESH_INTERVAL, target))
 
     def step(self, *, budget: float = math.inf) -> None:
         """Fuzz one of our targets for a while, stopping early after ``budget``
         seconds."""
         deadline = perf_counter() + budget
-        if self.valid_targets:
-            target = self._choose_target()
-            self._refresh()
-
+        target = self._choose_target()
+        self._refresh()
+        if target is not None:
             try:
                 self._switch_to_target(target)
                 # We come back to check on everything else at least this often, or
@@ -942,6 +1043,10 @@ class FuzzWorker:
                         # stop as soon as we find a failure. We don't need to
                         # check target.failed_fatally, that's done by the
                         # try/except.
+                        break
+                    if target.is_shrunk_by_peer:
+                        # We'd most likely find the same failure. Once they're done
+                        # we'll replay it, and stop if it affects us too.
                         break
                     target.run_one()
                     if perf_counter() > deadline:
