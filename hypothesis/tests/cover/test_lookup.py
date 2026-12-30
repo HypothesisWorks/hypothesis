@@ -249,6 +249,21 @@ def test_Generator(x: typing.Generator[Elem, None, ElemValue]):
         assert isinstance(stop.value, ElemValue)
 
 
+@pytest.mark.skipif(sys.version_info < (3, 13), reason="PEP 696 defaults")
+@pytest.mark.parametrize("args", [int, (int, None)])
+@pytest.mark.parametrize("typ", [collections.abc.Generator, typing.Generator])
+def test_generator_with_default_type_args(typ, args):
+    @given(from_type(typ[args]))
+    def inner(gen):
+        try:
+            while True:
+                assert isinstance(next(gen), int)
+        except StopIteration as stop:
+            assert stop.value is None
+
+    inner()
+
+
 def test_Optional_minimises_to_None():
     assert minimal(from_type(typing.Optional[int]), lambda ex: True) is None
 
