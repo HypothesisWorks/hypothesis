@@ -264,8 +264,7 @@ def test_digest_returns_the_same_value_for_two_calls():
 def test_derandomized_examples_with_nested_forward_refs(
     parameter_annotation, return_annotation
 ):
-    code = dedent(
-        f"""\
+    code = dedent(f"""\
         from collections.abc import Callable
         from hypothesis import given, settings, strategies as st
         from hypothesis.internal.reflection import function_digest
@@ -280,8 +279,7 @@ def test_derandomized_examples_with_nested_forward_refs(
         test()
         print(function_digest(test.hypothesis.inner_test).hex())
         print(seen)
-        """
-    )
+        """)
     command = [sys.executable, "-c", code]
     assert subprocess.check_output(command) == subprocess.check_output(command)
 

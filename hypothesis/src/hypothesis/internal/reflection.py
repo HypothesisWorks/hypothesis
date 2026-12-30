@@ -84,9 +84,11 @@ def _contains_forward_ref(annotation: Any) -> bool:
         return True
     # Callable's parameter types are returned as a list by get_args().
     return any(
-        any(_contains_forward_ref(item) for item in arg)
-        if isinstance(arg, list)
-        else _contains_forward_ref(arg)
+        (
+            any(_contains_forward_ref(item) for item in arg)
+            if isinstance(arg, list)
+            else _contains_forward_ref(arg)
+        )
         for arg in get_args(annotation)
     )
 
