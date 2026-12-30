@@ -219,9 +219,14 @@ import gc
 import signal
 import time
 
+from hypothesis.internal.branches import Tracer
 from hypothesis.internal.conjecture.junkdrawer import gc_cumulative_time
 
 gc_cumulative_time()
+tracer = Tracer(branches=True, lines=True)
+callbacks = len(gc.callbacks)
+tracer.__enter__()
+assert len(gc.callbacks) == callbacks + 2
 signal.signal(signal.SIGALRM, signal.default_int_handler)
 garbage = []
 for _ in range(100_000):

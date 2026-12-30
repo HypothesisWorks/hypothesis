@@ -8,12 +8,15 @@
 // v. 2.0. If a copy of the MPL was not distributed with this file, You can
 // obtain one at https://mozilla.org/MPL/2.0/.
 
+mod branches;
 mod cathetus;
 mod conjecture;
 mod floats;
 
 #[pyo3::pymodule]
 pub(crate) mod internal {
+    #[pymodule_export]
+    use super::branches::branches;
     #[pymodule_export]
     use super::cathetus::cathetus;
     #[pymodule_export]
