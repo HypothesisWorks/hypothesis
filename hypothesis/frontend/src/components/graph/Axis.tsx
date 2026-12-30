@@ -1,10 +1,6 @@
 import { ScaleContinuousNumeric, scaleLinear, scaleSymlog } from "d3-scale"
 
-interface ZoomState {
-  x: number
-  y: number
-  scaleX: number
-}
+import { ZoomState } from "./transform"
 
 interface AxisProps {
   // viewport scale with zoom transformations applied
@@ -18,6 +14,9 @@ interface AxisProps {
   zoomState: ZoomState
 }
 
+// hide any labels closer than this to the previous one, in pixels
+const MIN_LABEL_SPACING = { bottom: 40, left: 14 }
+
 interface Tick {
   offset: number
   name: string
@@ -25,9 +24,9 @@ interface Tick {
 
 function formatTick(value: number): string {
   if (value >= 1_000_000) {
-    return `${Math.floor(value / 1_000_000)}M`
+    return `${(value / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 6 })}M`
   } else if (value >= 1000) {
-    return `${Math.floor(value / 1000)}k`
+    return `${(value / 1000).toLocaleString()}k`
   } else if (value > 0) {
     return value.toLocaleString()
   } else {
@@ -58,22 +57,26 @@ function getTicks({
     ]
   } else {
     visibleDomain = [
-      baseScale.invert(range[0] - zoomState.y),
-      baseScale.invert(range[1] - zoomState.y),
+      baseScale.invert((range[0] - zoomState.y) / zoomState.scaleY),
+      baseScale.invert((range[1] - zoomState.y) / zoomState.scaleY),
     ]
   }
 
   let tickValues = baseScale
+    .copy()
     .domain(visibleDomain)
     .range(range)
     .ticks(tickCount)
     // don't show negative tick values
     .filter(value => value >= 0)
 
-  return tickValues.map(value => ({
-    offset: viewportScale(value),
-    name: formatTick(value),
-  }))
+  let previous = -Infinity
+  return tickValues.map(value => {
+    const offset = viewportScale(value)
+    const hasSpace = Math.abs(offset - previous) >= MIN_LABEL_SPACING[orientation]
+    if (hasSpace) previous = offset
+    return { offset, name: hasSpace ? formatTick(value) : "" }
+  })
 }
 
 export function Axis({

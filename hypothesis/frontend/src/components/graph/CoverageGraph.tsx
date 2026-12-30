@@ -23,11 +23,11 @@ import { zoomIdentity as d3_zoomIdentity } from "d3-zoom"
 import { Set } from "immutable"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useNavigate } from "react-router-dom"
+import BoxSelectIcon from "src/assets/box-select.svg?react"
 import { Axis } from "src/components/graph/Axis"
 import { DataLines } from "src/components/graph/DataLines"
 import { GraphLine, GraphReport } from "src/components/graph/types"
 import { Toggle } from "src/components/Toggle"
-// import BoxSelect from "src/assets/box-select.svg?react"
 import { useIsMobile } from "src/hooks/useIsMobile"
 import { useSetting } from "src/hooks/useSetting"
 import { Test } from "src/types/test"
@@ -36,6 +36,8 @@ import { max, min, navigateOnClick, readableNodeid } from "src/utils/utils"
 
 import { SampledPoint, sampleLinePoints } from "./quadtree"
 import { togetherReports } from "./together"
+import { identityZoomState, ZoomState, zoomToBox } from "./transform"
+import { useBoxSelect } from "./useBoxSelect"
 import { useScales } from "./useScales"
 import { useZoom } from "./useZoom"
 
@@ -325,7 +327,7 @@ const GRAPH_MARGIN = {
   top: 5,
   right: 5,
   bottom: 25,
-  left: 40,
+  left: 55,
 }
 
 type HoveredState = {
@@ -338,11 +340,13 @@ export function GraphComponent({
   filterString = "",
   workers_after = null,
   viewSetting,
+  boxSelectEnabled,
 }: {
   tests: Map<string, Test>
   filterString?: string
   workers_after?: number | null
   viewSetting: WorkerView
+  boxSelectEnabled: boolean
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const quadtreeRef = useRef<Quadtree<SampledPoint> | null>(null)
@@ -363,7 +367,6 @@ export function GraphComponent({
     "fingerprints",
   )
   const navigate = useNavigate()
-  const isMobile = useIsMobile()
   const tooltip = useTooltip()
   const [containerWidth, setContainerWidth] = useState(800)
   const [hoveredState, setHoveredState] = useState<HoveredState>(null)
@@ -436,9 +439,10 @@ export function GraphComponent({
   }
 
   const zoom = useZoom({
-    minScale: 1,
-    maxScale: 50,
     containerRef,
+    marginLeft: GRAPH_MARGIN.left,
+    width: graphWidth,
+    height: graphHeight,
     onZoomEnd: rebuildQuadtree,
     onDragEnd: rebuildQuadtree,
   })
@@ -457,6 +461,23 @@ export function GraphComponent({
   // if we don't do this, onDragEnd (but not onZoomEnd?!) refers to the `scales` from the previous
   // render, and our quadtree updates incorrectly.
   scalesRef.current = scales
+
+  const isZoomed = Object.entries(identityZoomState).some(
+    ([key, value]) => scales.constrainedTransform[key as keyof ZoomState] !== value,
+  )
+
+  const boxSelect = useBoxSelect({
+    containerRef,
+    margin: GRAPH_MARGIN,
+    width: graphWidth,
+    height: graphHeight,
+    onSelect: box => {
+      // the box is relative to what's currently displayed, which might have changed
+      // since the start of the drag
+      const current = scalesRef.current!.constrainedTransform
+      zoom.animateZoom(current, zoomToBox(current, box, graphWidth, graphHeight))
+    },
+  })
 
   useEffect(() => {
     rebuildQuadtree()
@@ -483,11 +504,15 @@ export function GraphComponent({
         width: "100%",
         height: `${GRAPH_HEIGHT}px`,
         userSelect: "none",
-        cursor: activeLine ? "pointer" : "default",
+        cursor: activeLine ? "pointer" : boxSelectEnabled ? "crosshair" : "default",
       }}
       onMouseDown={event => {
         mouseDownPosRef.current = { x: event.clientX, y: event.clientY }
-        zoom.onMouseDown(event)
+        if (boxSelectEnabled || event.shiftKey) {
+          boxSelect.onMouseDown(event)
+        } else {
+          zoom.onMouseDown(event)
+        }
       }}
       onDoubleClick={zoom.onDoubleClick}
       onClick={event => {
@@ -512,6 +537,12 @@ export function GraphComponent({
         const rect = event.currentTarget.getBoundingClientRect()
         const mouseX = event.clientX - rect.left - GRAPH_MARGIN.left
         const mouseY = event.clientY - rect.top - GRAPH_MARGIN.top
+
+        if (boxSelect.box) {
+          setHoveredState(null)
+          tooltip.hideTooltip("coverage-graph")
+          return
+        }
 
         if (!quadtreeRef.current) return
 
@@ -633,6 +664,9 @@ export function GraphComponent({
                 strokeWidth={1.5}
               />
             )}
+            {boxSelect.box && (
+              <rect className="coverage-graph__selection" {...boxSelect.box} />
+            )}
           </g>
 
           <Axis
@@ -653,6 +687,21 @@ export function GraphComponent({
           />
         </g>
       </svg>
+      {isZoomed && (
+        // the graph would otherwise handle these as a drag, or a click on a line
+        <button
+          className="coverage-graph__reset"
+          style={{ right: GRAPH_MARGIN.right + 8, bottom: GRAPH_MARGIN.bottom + 8 }}
+          onMouseDown={event => event.stopPropagation()}
+          onDoubleClick={event => event.stopPropagation()}
+          onClick={event => {
+            event.stopPropagation()
+            zoom.resetZoom()
+          }}
+        >
+          Reset zoom
+        </button>
+      )}
     </div>
   )
 }
@@ -697,6 +746,9 @@ export function CoverageGraph({
     WorkerView.TOGETHER,
   )
 
+  const [boxSelectEnabled, setBoxSelectEnabled] = useState(false)
+  const isMobile = useIsMobile()
+
   const workers = Set(
     Array.from(tests.values()).flatMap(test =>
       Array.from(test.reports_by_worker.values()),
@@ -724,23 +776,44 @@ export function CoverageGraph({
         }}
       >
         {viewSetting === WorkerView.SEPARATE && <ColorLegend />}
-        <span className="tooltip">
-          <Toggle
-            value={viewSetting}
-            onChange={setWorkerView}
-            options={workerViews.map(view => ({
-              value: view,
-              content: workerToggleContent[view].content,
-              mobileContent: workerToggleContent[view].mobileContent,
-            }))}
-            disabled={disabled}
-          />
-          {disabled && (
-            <span className="tooltip__text">
-              Switching display mode requires multiple workers
+        <div className="coverage-graph__controls">
+          {/* dragging needs a mouse */}
+          {!isMobile && (
+            <span className="tooltip">
+              <button
+                className={`coverage-graph__icon ${
+                  boxSelectEnabled ? "coverage-graph__icon--active" : ""
+                }`}
+                aria-label="Box select"
+                aria-pressed={boxSelectEnabled}
+                onClick={() => setBoxSelectEnabled(!boxSelectEnabled)}
+              >
+                <BoxSelectIcon />
+              </button>
+              <span className="tooltip__text">
+                Drag to zoom to a region, or hold shift while dragging. Double click the
+                graph to reset.
+              </span>
             </span>
           )}
-        </span>
+          <span className="tooltip">
+            <Toggle
+              value={viewSetting}
+              onChange={setWorkerView}
+              options={workerViews.map(view => ({
+                value: view,
+                content: workerToggleContent[view].content,
+                mobileContent: workerToggleContent[view].mobileContent,
+              }))}
+              disabled={disabled}
+            />
+            {disabled && (
+              <span className="tooltip__text">
+                Switching display mode requires multiple workers
+              </span>
+            )}
+          </span>
+        </div>
       </div>
       <div className="coverage-graph__container">
         <div
@@ -753,6 +826,7 @@ export function CoverageGraph({
           <GraphComponent
             tests={tests}
             viewSetting={viewSetting}
+            boxSelectEnabled={boxSelectEnabled && !isMobile}
             workers_after={workers_after}
             filterString={filterString}
           />

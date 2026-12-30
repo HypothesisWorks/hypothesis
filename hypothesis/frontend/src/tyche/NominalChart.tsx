@@ -72,8 +72,10 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
   const { filters, setFilters } = useFilters()
   const { showTooltip, hideTooltip, moveTooltip } = useTooltip()
 
+  const filterKey = `nominal-${feature.key}`
+
   function getSelectedValues() {
-    const nominalFilters = filters.get(feature.key) || []
+    const nominalFilters = filters.get(filterKey) || []
     if (nominalFilters.length === 0) {
       return Set<string>()
     }
@@ -102,7 +104,7 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
 
     let valueName
     if (newSelection.size === 1) {
-      valueName = newSelection.first()!
+      valueName = `${newSelection.first()}`
     } else {
       valueName = newSelection.map(value => `${value}`).join(" or ")
     }
@@ -118,7 +120,7 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
               return value === feature.getValue(obs)
             })
           },
-          `nominal-${feature.key}`,
+          filterKey,
           {
             selectedValues: newSelection,
           },
@@ -127,7 +129,7 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
     }
 
     const newFilters = new Map(filters)
-    newFilters.set(feature.key, nominalFilters)
+    newFilters.set(filterKey, nominalFilters)
     setFilters(newFilters)
   }
 
@@ -150,9 +152,10 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
 
     data = new Map(
       [...data.entries()].sortKey(([value, _count]) => {
-        if (value === PRESENT_STRING) return 0
-        if (value === NOT_PRESENT_STRING) return 1
-        return value
+        if (value === PRESENT_STRING) return [0, 0]
+        if (value === NOT_PRESENT_STRING) return [0, 1]
+        // numbers aren't ordered relative to strings
+        return typeof value === "number" ? [1, value] : [2, `${value}`]
       }),
     )
 
@@ -260,6 +263,7 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
           .text(value)
           .style("font-size", "14px")
           .style("font-weight", "bold")
+          .style("pointer-events", "none") // clicking the label selects the bar
         xAccumulator += barWidth
       })
 
@@ -275,7 +279,7 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
         .style("font-size", "13px")
     } else {
       // add some margin inset for the graph proper so the axes don't get cut off
-      const margin = { top: 5, right: 5, bottom: 30, left: 10 }
+      const margin = { top: 5, right: 5, bottom: 30, left: 45 }
       const innerWidth = width - margin.left - margin.right
       const innerHeight = height - margin.top - margin.bottom
 
@@ -347,8 +351,8 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
       g.append("g").call(
         d3
           .axisLeft(y)
-          .ticks(7)
-          .tickFormat(d => Math.round(Number(d)).toString()),
+          .tickValues(y.ticks(7).filter(Number.isInteger))
+          .tickFormat(d => d.toString()),
       )
 
       g.append("text")

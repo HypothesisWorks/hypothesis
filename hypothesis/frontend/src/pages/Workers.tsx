@@ -380,6 +380,15 @@ export function WorkersPage() {
     }
   }
 
+  if (workers.length === 0) {
+    return (
+      <div className="card">
+        <div className="card__header">Workers</div>
+        <div className="card__body">No workers yet</div>
+      </div>
+    )
+  }
+
   const onWorkerClick = (uuid: string) => {
     setExpandedWorkers(prev => {
       const newSet = new Set(prev)
@@ -409,7 +418,7 @@ export function WorkersPage() {
           <div className="workers__controls">
             <div className="workers__durations">
               {TIME_PERIODS.map((period, index) => {
-                const available = index <= firstLargerPeriod
+                const available = firstLargerPeriod === -1 || index <= firstLargerPeriod
                 return (
                   <div
                     key={index}

@@ -438,6 +438,21 @@ def test_observations_which_change_while_sending_them(dash):
     ]
 
 
+def test_test_websocket_sends_its_test_once_loaded(dash):
+    recorder = Recorder()
+    client = websocket.TestWebsocket(recorder, dash.nodeid)
+    trio.run(client.send_tests, state.TESTS)
+    assert recorder.sent == []
+    dash.load()
+    for _ in range(2):
+        trio.run(client.send_tests, state.TESTS)
+        assert recorder.types == [
+            DashboardEventType.ADD_TESTS,
+            DashboardEventType.ADD_OBSERVATIONS,
+            DashboardEventType.ADD_OBSERVATIONS,
+        ]
+
+
 def test_survives_failing_to_read_from_the_database(dash, monkeypatch, capsys):
     recorder = Recorder()
     websockets.add(websocket.OverviewWebsocket(recorder))
@@ -978,6 +993,12 @@ def test_patch_forgets_evicted_covering_examples(add_examples):
     ]
     patching.discard_examples("test_b[2]", "covering", keep=set())
     assert patching.make_patch("covering") is None
+
+
+def test_no_patch_for_skipped_tests(add_examples):
+    add_examples("test_a", "failing", "test_a(n=5)", reason="Skipped at test.py:1")
+    assert patching.available_patches() == {}
+    assert patching.make_patch("failing") is None
 
 
 def test_combined_patch_skips_files_outside_the_working_directory(

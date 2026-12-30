@@ -987,7 +987,7 @@ if sys.version_info[:2] < (3, 14):
 if sys.version_info[:2] >= (3, 15):
     _global_type_lookup[builtins.sentinel] = st.builds(  # type: ignore
         builtins.sentinel,  # type: ignore
-        st.text(),
+        st.text().filter(str.isidentifier),
     )
 
 

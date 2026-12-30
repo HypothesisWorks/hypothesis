@@ -609,6 +609,13 @@ $mobile-breakpoint: 768px;
         align-items: center;
         justify-content: center;
         padding: 0px 4px;
+        background: none;
+        border: none;
+
+        svg {
+            width: 18px;
+            height: 18px;
+        }
 
         &:hover {
             opacity: 1;
@@ -617,6 +624,29 @@ $mobile-breakpoint: 768px;
         &--active {
             opacity: 1;
         }
+    }
+
+    &__reset {
+        position: absolute;
+        padding: 4px 10px;
+        cursor: pointer;
+        font: inherit;
+        font-size: 0.85rem;
+        color: $color-primary;
+        background: white;
+        border: 1px solid #adb5bd;
+        border-radius: 6px;
+
+        &:hover {
+            background: #f1f3f5;
+        }
+    }
+
+    &__selection {
+        fill: $color-primary;
+        fill-opacity: 0.1;
+        stroke: $color-primary;
+        stroke-dasharray: 4 2;
     }
 
     &__label {
@@ -680,27 +710,6 @@ $mobile-breakpoint: 768px;
     &__container {
         display: flex;
         align-items: flex-start;
-    }
-
-    &__controls {
-        display: flex;
-        flex-direction: column;
-        gap: 20px;
-
-        &__section {
-            &__header {
-                font-size: 14px;
-                text-align: center;
-                font-weight: 600;
-                margin-bottom: 8px;
-            }
-
-            &__controls {
-                display: flex;
-                flex-direction: column;
-                gap: 8px;
-            }
-        }
     }
 
     &__svg {
@@ -1137,6 +1146,38 @@ pre code.hljs {
                 font-size: 1rem;
                 font-weight: 600;
                 line-height: 1.3;
+            }
+        }
+    }
+
+    &__stats {
+        overflow-x: auto;
+
+        &__name {
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+
+        &__number {
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+
+        &__bar {
+            position: relative;
+            min-width: 6rem;
+            font-variant-numeric: tabular-nums;
+
+            &__fill {
+                position: absolute;
+                height: 100%;
+                border-radius: 3px;
+                background: rgba(107, 138, 181, 0.35);
+            }
+
+            &__label {
+                position: relative;
+                padding-left: 6px;
             }
         }
     }

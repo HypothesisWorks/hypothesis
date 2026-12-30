@@ -38,6 +38,9 @@ from hypothesis.extra.hypofuzz.database import (
     ReportWithDiff,
 )
 
+# keep in sync with DataProvider.tsx
+CLOSE_NOT_FOUND = 4404
+
 websockets: set["HypofuzzWebsocket"] = set()
 
 
@@ -173,12 +176,16 @@ class TestWebsocket(HypofuzzWebsocket):
     def __init__(self, websocket: WebSocket, nodeid: str) -> None:
         super().__init__(websocket)
         self.nodeid = nodeid
+        self._sent_test = False
         # the types of observation which we've sent, or started to
         self._sent_observations: set[ObservationType] = set()
 
     async def send_tests(self, tests: dict[str, Test]) -> None:
-        if self.nodeid not in tests:
+        # We might connect while this test is loading, and then be asked to send it both
+        # by websocket_route and once it has loaded. The client would show it twice.
+        if self.nodeid not in tests or self._sent_test:
             return
+        self._sent_test = True
         test = tests[self.nodeid]
         # send the test first
         test_data = AddTestsEvent(
@@ -269,10 +276,16 @@ async def broadcast_event(event: DashboardEventT) -> None:
 
 async def websocket_route(websocket: WebSocket) -> None:
     assert state.db is not None
+    assert state.COLLECTION_RESULT is not None
 
     nodeid = websocket.query_params.get("nodeid")
-    if nodeid is not None and nodeid not in state.TESTS:
-        # requesting a test page that doesn't exist
+    if nodeid is not None and not any(
+        target.nodeid == nodeid for target in state.COLLECTION_RESULT.fuzz_targets
+    ):
+        # requesting a test page that doesn't exist. Tell the client not to retry,
+        # which it can only see if we accept the connection first.
+        await websocket.accept()
+        await websocket.close(code=CLOSE_NOT_FOUND)
         return
 
     hypofuzz_websocket: HypofuzzWebsocket = (
