@@ -66,6 +66,17 @@ class WorkerIdentity(FromJSON):
     __str__ = __repr__
 
 
+@dataclass(frozen=True, slots=False)
+class KnownKey(FromJSON):
+    """A database key that a test has had. It changes whenever the test is edited."""
+
+    nodeid: str
+    # base64-encoded, like Report.database_key
+    database_key: str
+    # when we first fuzzed the test with this key
+    first_seen: float
+
+
 class ObservationStatus(Enum):
     PASSED = "passed"
     FAILED = "failed"

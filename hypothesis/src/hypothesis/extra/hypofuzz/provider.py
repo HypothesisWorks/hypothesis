@@ -13,7 +13,7 @@ import math
 import time
 from base64 import b64encode
 from collections import Counter, deque
-from collections.abc import Callable, Generator, Set
+from collections.abc import Callable, Generator, Sequence, Set
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum, IntEnum
@@ -118,6 +118,14 @@ class QueuePriority(IntEnum):
     # is a corpus element from another worker.
     COVERING_REPLAY = 4
     COVERING = 5
+    # INHERITED is a corpus element or failure from another version of this test. We
+    # don't know whether it's of any use, unlike everything above.
+    INHERITED = 6
+
+
+# How many other versions of a test to replay inputs from. We rarely need more than one,
+# because that has usually inherited whatever was useful from those before it.
+MAX_INHERITED_VERSIONS = 5
 
 
 class InputSource(Enum):
@@ -246,6 +254,10 @@ class HypofuzzProvider(PrimitiveProvider):
         self.database_key: bytes | None = database_key
         self.corpus: Corpus | None = None
         self.db: HypofuzzDatabase | None = None
+        # the keys for other versions of this test, most recent first, and those which
+        # we'll have replayed everything from once we've finished with the queue.
+        self.other_keys: Sequence[bytes] = ()
+        self._inheriting: set[bytes] = set()
 
         self._choices_queue: SortedList[QueueElement] = SortedList(
             key=lambda x: (x[0], choices_size(x[1]))
@@ -360,6 +372,8 @@ class HypofuzzProvider(PrimitiveProvider):
             self._enqueue(QueuePriority.COVERING_REPLAY, choices)
             self._loaded_for_replay.add(Choices(choices))
 
+        self._inherit()
+
         # Report that we've started this fuzz target
         self.db.save(test_keys_key, self.database_key)
         # clear out any fatal failures now that we've successfully started this
@@ -377,6 +391,36 @@ class HypofuzzProvider(PrimitiveProvider):
             self.phase = None
 
         self._started = True
+
+    def _inherit(self) -> None:
+        """Replay what we found for other versions of this test, because most edits
+        don't make much difference to which inputs are interesting.
+
+        We only do this once for each version. After that, any which are useful are in
+        our own corpus. The version that they're from might still be in use, e.g. on
+        another branch, so leave everything there as it is.
+        """
+        assert self.db is not None
+        assert self.database_key is not None
+        done = self.db.inherited.fetch(self.database_key) | {self.database_key}
+        count = 0
+        inputs = set()
+        for key in self.other_keys:
+            if key in done | self._inheriting:
+                continue
+            if count == MAX_INHERITED_VERSIONS:
+                break
+            count += 1
+            # and we don't need to look at whatever that version has replayed
+            self._inheriting |= ({key} | self.db.inherited.fetch(key)) - done
+            found = [
+                *self.db.failures(state=FailureState.UNSHRUNK).fetch(key),
+                *self.db.failures(state=FailureState.SHRUNK).fetch(key),
+                *self.db.corpus.fetch(key),
+            ]
+            inputs |= set(map(Choices, found))
+        for choices in inputs - self._loaded_for_replay:
+            self._enqueue(QueuePriority.INHERITED, tuple(choices))
 
     def _enqueue(
         self,
@@ -530,7 +574,7 @@ class HypofuzzProvider(PrimitiveProvider):
 
             self._start_phase(
                 Phase.REPLAY
-                if priority is QueuePriority.COVERING_REPLAY
+                if priority in (QueuePriority.COVERING_REPLAY, QueuePriority.INHERITED)
                 # don't switch out of Phase.REPLAY during stability re-executions
                 # TODO also consider not switching out of replay when executing
                 # queued failures?
@@ -538,6 +582,12 @@ class HypofuzzProvider(PrimitiveProvider):
                 else Phase.GENERATE
             )
             return (choices, priority, extra_queue_data)
+
+        # inherited inputs come last, so we've now replayed them all
+        assert self.db is not None
+        assert self.database_key is not None
+        while self._inheriting:
+            self.db.inherited.save(self.database_key, self._inheriting.pop())
 
         # If the queue was empty, we make a new choice sequence. That might be to
         # improve on the score for a target. If not, it's either an edit to an input
