@@ -41,6 +41,11 @@ from _pytest.nodes import Item
 from _pytest.python import Class
 from _pytest.unittest import TestCaseFunction
 
+try:
+    from _pytest.tmpdir import tmppath_result_key
+except ImportError:  # pytest < 7.3
+    tmppath_result_key = None  # type: ignore
+
 import hypothesis
 from hypothesis import HealthCheck, Verbosity, settings
 from hypothesis.core import (
@@ -410,6 +415,10 @@ class FuzzTarget:
         # The item's request remembers the fixtures it set up, even after they
         # were torn down, so we need a fresh one each time we come back.
         self.pytest_item._initrequest()
+        if tmppath_result_key is not None:
+            # Tearing down tmp_path requires the results of the test, which pytest
+            # records in a hook that we don't call.
+            self.pytest_item.stash.setdefault(tmppath_result_key, {})
         if isinstance(self.pytest_item.parent, Class):
             # Per pytest, every test execution gets its own class instance.
             self.pytest_item._obj = None
@@ -466,7 +475,7 @@ class FuzzTarget:
 
         self.state = self._new_state(extra_kwargs=extra_kwargs)
 
-    def _exit_fixtures(self) -> None:
+    def _exit_fixtures(self, *, next_target: "FuzzTarget | None" = None) -> None:
         if self.pytest_item is None:
             return
 
@@ -476,9 +485,10 @@ class FuzzTarget:
             if test_case is not None:
                 test_case.tearDown()
         finally:
-            # we're only working with a single item, so we can just teardown
-            # everything in order by passing None.
-            self.pytest_item.session._setupstate.teardown_exact(None)
+            # This keeps any fixtures with a scope that the next item is also in.
+            self.pytest_item.session._setupstate.teardown_exact(
+                None if next_target is None else next_target.pytest_item
+            )
 
     def new_conjecture_data(self, *, choices: ChoicesT | None = None) -> ConjectureData:
         if choices is not None:
@@ -864,7 +874,7 @@ class FuzzWorker:
             previous.save_report()
             previous.save_progress()
             try:
-                previous._exit_fixtures()
+                previous._exit_fixtures(next_target=target)
             except failure_exceptions_to_catch() as e:
                 # an error in teardown is an error in that test, not this one.
                 with contextlib.suppress(FailedFatally):

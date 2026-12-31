@@ -126,4 +126,6 @@ def _fuzz_impl(n_processes: int, pytest_args: tuple[str, ...]) -> None:
 
     run_workers(pytest_args, n_processes=n_processes)
 
-    print("Found a failing input for every test!", file=sys.stderr)
+    print(
+        "Nothing left to fuzz: every test has failed or been skipped.", file=sys.stderr
+    )

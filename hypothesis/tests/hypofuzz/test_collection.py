@@ -340,7 +340,10 @@ def test_collects_blanket_suppressed_health_checks():
 def test_notes_items_which_are_not_functions():
     collector = _ItemsCollector()
     database = BackgroundWriteDatabase(InMemoryExampleDatabase())
-    session = SimpleNamespace(items=[SimpleNamespace(nodeid="README.rst::doctest")])
+    session = SimpleNamespace(
+        config=SimpleNamespace(),
+        items=[SimpleNamespace(nodeid="README.rst::doctest")],
+    )
     with local_settings(settings(database=database)):
         collector.pytest_collection_finish(session)
     assert collector.not_collected == {
