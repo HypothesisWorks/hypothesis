@@ -57,8 +57,15 @@ SKIP_EXCEPTIONS = ("Skipped", "SkipTest")
 
 # nodeid: Test
 TESTS: dict[str, "Test"] = {}
-# database_key: loaded
-LOADING_STATE: dict[bytes, bool] = {}
+# The nodeids of tests for which we've loaded the observations too. We do that last,
+# because the overview doesn't need them.
+OBSERVATIONS_LOADED: set[str] = set()
+# {nodeid: events}, for whatever changes before we've loaded what it would change.
+_DEFERRED: dict[str, list[DatabaseEvent]] = defaultdict(list)
+OBSERVATION_KEYS = (
+    DatabaseEventKey.ROLLING_OBSERVATION,
+    DatabaseEventKey.CORPUS_OBSERVATION,
+)
 COLLECTION_RESULT: CollectionResult | None = None
 db: HypofuzzDatabase | None = None
 # This only matters for the versions of a test from before we started, so we only read it
@@ -153,12 +160,30 @@ def _is_same_run(
 
 def dashboard_events(db_event: DatabaseEvent) -> list[DashboardEventT]:
     """Update every test with the key of this event, and return the changes."""
-    return [
-        event
-        for nodeid in _targets(db_event.database_key)
-        if (test := TESTS.get(nodeid)) is not None
-        and (event := dashboard_event(test, db_event)) is not None
+    events = [
+        _update_test(nodeid, db_event) for nodeid in _targets(db_event.database_key)
     ]
+    return [event for event in events if event is not None]
+
+
+def _update_test(nodeid: str, db_event: DatabaseEvent) -> DashboardEventT | None:
+    if nodeid not in TESTS or (
+        db_event.key in OBSERVATION_KEYS and nodeid not in OBSERVATIONS_LOADED
+    ):
+        # we might or might not have already read this from the database
+        _DEFERRED[nodeid].append(db_event)
+        return None
+    return dashboard_event(TESTS[nodeid], db_event)
+
+
+def _handle_deferred(nodeid: str) -> None:
+    # We haven't shown anyone what these would change, so there's nothing to tell them.
+    for db_event in _DEFERRED.pop(nodeid, []):
+        try:
+            _update_test(nodeid, db_event)
+        except Exception:
+            # we'll find this when we next refresh
+            traceback.print_exc()
 
 
 def dashboard_event(test: Test, db_event: DatabaseEvent) -> DashboardEventT | None:
@@ -332,18 +357,12 @@ def handle_listener_event(listener_event: ListenerEventT) -> list[DashboardEvent
     if db_event is None:
         return []
 
-    if not LOADING_STATE.get(db_event.database_key, False):
-        # we haven't loaded initial state from this test yet in
-        # load_initial_state.
-        return []
-
     return dashboard_events(db_event)
 
 
 def missed_events(test: Test) -> list[DatabaseEvent]:
     """Events for whatever is in the database but not in our state. The database
-    doesn't promise to tell us about every change, and we ignore those to a test
-    while we're loading it."""
+    doesn't promise to tell us about every change."""
     assert db is not None
     database_key = test.database_key_bytes
     is_shown = _shown_by(test.nodeid, database_key)
@@ -497,14 +516,36 @@ def _get_reports(
     return reports_by_worker
 
 
+def loading_order() -> list[FuzzTarget]:
+    """Every test, starting with those which were fuzzed most recently."""
+    assert db is not None
+    assert COLLECTION_RESULT is not None
+
+    def last_active(target: FuzzTarget) -> float:
+        # There's only one of these for each recent worker, so unlike reports this
+        # is quick to read.
+        progress = db.progress.fetch(target.database_key)
+        return max((p.timestamp for p in progress), default=0.0)
+
+    return sorted(COLLECTION_RESULT.fuzz_targets, key=last_active, reverse=True)
+
+
 def load_initial_state(fuzz_target: FuzzTarget) -> None:
+    """Load everything about this test."""
+    set_test(load_test(fuzz_target))
+    set_observations(fuzz_target.nodeid, *load_observations(fuzz_target))
+
+
+def load_test(fuzz_target: FuzzTarget) -> Test:
+    """Load everything about this test except for its observations. This doesn't change
+    our state, so it's safe to call from any thread."""
     try:
-        TESTS[fuzz_target.nodeid] = _load_test(fuzz_target)
+        return _load_test(fuzz_target)
     except Exception:
         # We can still show the other tests. We'll look for everything that's missing
         # from this one when we next refresh.
         traceback.print_exc()
-        TESTS[fuzz_target.nodeid] = Test(
+        return Test(
             database_key=fuzz_target.database_key_str,
             nodeid=fuzz_target.nodeid,
             rolling_observations=[],
@@ -521,7 +562,62 @@ def _load_test(fuzz_target: FuzzTarget) -> Test:
     # source code of the test changes. This is only for the latest database key =
     # source code version, see other_versions() for the others.
     key = fuzz_target.database_key
+    is_shown = _shown_by(fuzz_target.nodeid, key)
+    reports_by_worker = _get_reports(fuzz_target.nodeid, key, is_shown)
+    failures = get_failures(fuzz_target.nodeid, key)
+    for _state, observation in failures.values():
+        _add_patch(fuzz_target.nodeid, observation, "failing")
+    return Test(
+        database_key=fuzz_target.database_key_str,
+        nodeid=fuzz_target.nodeid,
+        rolling_observations=[],
+        corpus_observations={},
+        # we're abusing this argument rn. post-init the reports have type
+        # ReportWithDiff, but at pre-init they have type Report. We should
+        # split this into two attributes, one for Report which we pass at init
+        # and one for ReportWithDiff which is set/stored post-init.
+        reports_by_worker=reports_by_worker,  # type: ignore
+        failures=failures,
+        fatal_failure=_get_fatal_failure(fuzz_target.nodeid, key),
+    )
 
+
+def set_test(test: Test) -> None:
+    TESTS[test.nodeid] = test
+    _handle_deferred(test.nodeid)
+
+
+def load_observations(
+    fuzz_target: FuzzTarget,
+) -> tuple[list[Observation], dict[bytes, list[Observation]]]:
+    """The rolling and corpus observations of this test. Like load_test, this is safe to
+    call from any thread."""
+    try:
+        return _load_observations(fuzz_target)
+    except Exception:
+        traceback.print_exc()
+        return [], {}
+
+
+def set_observations(
+    nodeid: str,
+    rolling: list[Observation],
+    corpus: dict[bytes, list[Observation]],
+) -> None:
+    TESTS[nodeid].rolling_observations = rolling
+    TESTS[nodeid].corpus_observations = corpus
+    OBSERVATIONS_LOADED.add(nodeid)
+    # backfill our patches for our worker thread to take care of computing
+    for (observation,) in corpus.values():
+        _add_patch(nodeid, observation, "covering")
+    _handle_deferred(nodeid)
+
+
+def _load_observations(
+    fuzz_target: FuzzTarget,
+) -> tuple[list[Observation], dict[bytes, list[Observation]]]:
+    assert db is not None
+    key = fuzz_target.database_key
     is_shown = _shown_by(fuzz_target.nodeid, key)
     rolling_observations = [
         observation
@@ -540,28 +636,7 @@ def _load_test(fuzz_target: FuzzTarget) -> Test:
         )
     }
 
-    reports_by_worker = _get_reports(fuzz_target.nodeid, key, is_shown)
-    failures = get_failures(fuzz_target.nodeid, key)
-    fatal_failure = _get_fatal_failure(fuzz_target.nodeid, key)
-
-    # backfill our patches for our worker thread to take care of computing
-    for _state, observation in failures.values():
-        _add_patch(fuzz_target.nodeid, observation, "failing")
-    for (observation,) in corpus_observations.values():
-        _add_patch(fuzz_target.nodeid, observation, "covering")
-    return Test(
-        database_key=fuzz_target.database_key_str,
-        nodeid=fuzz_target.nodeid,
-        rolling_observations=rolling_observations,
-        corpus_observations=corpus_observations,
-        # we're abusing this argument rn. post-init the reports have type
-        # ReportWithDiff, but at pre-init they have type Report. We should
-        # split this into two attributes, one for Report which we pass at init
-        # and one for ReportWithDiff which is set/stored post-init.
-        reports_by_worker=reports_by_worker,  # type: ignore
-        failures=failures,
-        fatal_failure=fatal_failure,
-    )
+    return rolling_observations, corpus_observations
 
 
 def other_versions(nodeid: str) -> list[Test]:

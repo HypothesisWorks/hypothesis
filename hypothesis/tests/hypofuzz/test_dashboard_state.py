@@ -14,6 +14,7 @@ import dataclasses
 import json
 import subprocess
 import threading
+from collections import defaultdict
 from queue import Empty
 from types import SimpleNamespace
 
@@ -60,6 +61,7 @@ from tests.hypofuzz.common import (
     write_test_for_this_process,
 )
 from tests.hypofuzz.test_database import observations, reports
+from tests.hypofuzz.test_shared_database import PROGRESS
 
 OTHER_KEY = b"k" * DatabaseEvent.DATABASE_KEY_LENGTH
 OBSERVATION = dataclasses.replace(
@@ -105,8 +107,9 @@ def dash(monkeypatch, no_patches):
     monkeypatch.setattr(state, "COLLECTION_RESULT", collected)
     monkeypatch.setattr(state, "db", db)
     monkeypatch.setattr(state, "KNOWN_KEYS", None)
-    for name in ["TESTS", "LOADING_STATE"]:
-        monkeypatch.setattr(state, name, {})
+    monkeypatch.setattr(state, "TESTS", {})
+    monkeypatch.setattr(state, "OBSERVATIONS_LOADED", set())
+    monkeypatch.setattr(state, "_DEFERRED", defaultdict(list))
     yield SimpleNamespace(
         db=db,
         key=target.database_key,
@@ -322,7 +325,6 @@ def listen(request, dash):
 
     def listen():
         dash.load()
-        state.LOADING_STATE[dash.key] = True
         dash.db._db.add_listener(on_event)
         return events
 
@@ -608,7 +610,7 @@ def serve(dash, *, save=lambda: None, client):
     port = free_port()
 
     def wait_until_loaded():
-        wait_for(lambda: state.LOADING_STATE.get(dash.key), interval=0.01)
+        wait_for(lambda: dash.nodeid in state.OBSERVATIONS_LOADED, interval=0.01)
 
     async def main():
         with trio.fail_after(WAIT):
@@ -1163,43 +1165,123 @@ def test_ignores_events_for_what_it_already_has(dash):
 
 
 def test_dashboard_finds_what_was_saved_while_loading(dash, monkeypatch):
-    recorder = Recorder()
-    websockets.add(websocket.OverviewWebsocket(recorder))
+    overview, page = Recorder(), Recorder()
+    websockets.add(websocket.OverviewWebsocket(overview))
+    websockets.add(websocket.TestWebsocket(page, dash.nodeid))
     report = dataclasses.replace(REPORT, nodeid=dash.nodeid, database_key=dash.key_str)
-    load_initial_state = state.load_initial_state
+    observation = dataclasses.replace(OBSERVATION, property=dash.nodeid)
 
-    def load_then_save(fuzz_target):
-        load_initial_state(fuzz_target)
+    def save_after(name, save):
+        load = getattr(state, name)
+
+        def load_then_save(fuzz_target):
+            result = load(fuzz_target)
+            save()
+            return result
+
+        monkeypatch.setattr(state, name, load_then_save)
+
+    def save_all():
         dash.db.reports.save(dash.key, report)
+        dash.db.rolling_observations.save(dash.key, observation, discard_over=10)
 
-    monkeypatch.setattr(state, "load_initial_state", load_then_save)
-    serve(
-        dash,
-        client=lambda port: wait_for(
-            lambda: DashboardEventType.ADD_REPORTS in recorder.types, interval=0.01
-        ),
+    def save_covering():
+        dash.db.corpus.save(dash.key, (1,))
+        dash.db.corpus_observations.save(dash.key, (1,), observation)
+
+    save_after("load_test", save_all)
+    save_after("load_observations", save_covering)
+    serve(dash, client=lambda port: None)
+    test = state.TESTS[dash.nodeid]
+    assert len(test.linear_reports) == 1
+    assert test.rolling_observations == [observation]
+    assert test.all_corpus_observations == [observation]
+    assert not state._DEFERRED
+
+    # and nobody has been sent anything twice
+    for recorder in [overview, page]:
+        reports = [r for e in recorder.sent for r in e.get("reports", [])]
+        assert len(reports) == 1
+    assert [len(e["observations"]) for e in page.sent if "observations" in e] == [1, 1]
+
+
+def test_survives_an_error_from_what_changed_while_loading(dash, monkeypatch, capsys):
+    event = DatabaseEvent(
+        type="delete",
+        database_key=dash.key,
+        key=DatabaseEventKey.FAILURE_SHRUNK_OBSERVATION,
+        value=None,
     )
-    assert len(state.TESTS[dash.nodeid].linear_reports) == 1
+    assert state.dashboard_events(event) == []
+
+    def fail(*args, **kwargs):
+        raise ConnectionError
+
+    monkeypatch.setattr(state, "discard_examples", fail)
+    dash.load()
+    assert "ConnectionError" in capsys.readouterr().err
+    assert dash.nodeid in state.OBSERVATIONS_LOADED
 
 
-def test_only_sends_missed_events_once(dash, monkeypatch):
-    # handle_event might show an event after we find it, but before we send it
+def test_loads_what_is_most_useful_first(dash, monkeypatch):
+    targets = [
+        SimpleNamespace(
+            nodeid=f"test_{i}",
+            database_key=(key := bytes([i]) * DatabaseEvent.DATABASE_KEY_LENGTH),
+            database_key_str=convert_db_key(key, to="str"),
+        )
+        for i in range(4)
+    ]
+    monkeypatch.setattr(state, "COLLECTION_RESULT", CollectionResult(targets, {}))
+    for i in [1, 2]:
+        dash.db.progress.save(
+            targets[i].database_key,
+            dataclasses.replace(PROGRESS, timestamp=float(i)),
+            replaces=None,
+        )
+    ordered = state.loading_order()
+    assert [t.nodeid for t in ordered] == ["test_2", "test_1", "test_0", "test_3"]
+
+    loaded = []
+    for name in ["load_test", "load_observations"]:
+
+        def load(target, *, name=name, load=getattr(state, name)):
+            loaded.append((name, target.nodeid))
+            if len(loaded) == 2:
+                # someone opens the page for this test
+                websockets.add(websocket.TestWebsocket(Recorder(), "test_3"))
+            return load(target)
+
+        monkeypatch.setattr(state, name, load)
+    trio.run(dashboard.Loader(ordered).run)
+    assert loaded == [
+        ("load_test", "test_2"),
+        ("load_test", "test_1"),
+        ("load_test", "test_3"),
+        ("load_observations", "test_3"),
+        ("load_test", "test_0"),
+        ("load_observations", "test_2"),
+        ("load_observations", "test_1"),
+        ("load_observations", "test_0"),
+    ]
+
+
+def test_overview_updates_stability_once_observations_are_loaded(dash):
+    observation = dataclasses.replace(
+        OBSERVATION, property=dash.nodeid, stability=Stability.STABLE
+    )
+    for i in range(20):
+        dash.db.rolling_observations.save(
+            dash.key,
+            dataclasses.replace(observation, run_start=float(i)),
+            discard_over=300,
+        )
     recorder = Recorder()
     websockets.add(websocket.OverviewWebsocket(recorder))
-    report = dataclasses.replace(REPORT, nodeid=dash.nodeid, database_key=dash.key_str)
-    missed_events = state.missed_events
-
-    def find_then_handle(test):
-        dash.db.reports.save(dash.key, report)
-        (event,) = missed_events(test)
-        assert state.dashboard_event(state.TESTS[dash.nodeid], event) is not None
-        return [event]
-
-    monkeypatch.setattr(state, "missed_events", find_then_handle)
-    (target,) = state.COLLECTION_RESULT.fuzz_targets
-    trio.run(dashboard.load_initial_state, target)
-    assert DashboardEventType.ADD_REPORTS not in recorder.types
-    assert len(state.TESTS[dash.nodeid].linear_reports) == 1
+    trio.run(dashboard.Loader(state.loading_order()).run)
+    assert recorder.sent[-1]["type"] == DashboardEventType.ADD_REPORTS
+    assert recorder.sent[-1]["reports"] == []
+    assert recorder.sent[-1]["stability"] == 1
 
 
 def test_dashboard_refreshes_without_writing(dash, monkeypatch, capsys):
@@ -1218,9 +1300,8 @@ def test_dashboard_refreshes_without_writing(dash, monkeypatch, capsys):
 
     def missed_events_with_outage(test):
         calls.append(test)
-        # The first call is part of loading the test. If we then fail to refresh,
-        # we carry on and try again later.
-        if len(calls) == 2:
+        # If we fail to refresh, we carry on and try again later.
+        if len(calls) == 1:
             raise ConnectionError
         return missed_events(test)
 
@@ -1429,7 +1510,6 @@ def test_shows_only_what_each_test_found(
 
     if live:
         load()
-        state.LOADING_STATE[dash.key] = True
         dash.db._db.add_listener(state.handle_listener_event)
     dash.db.reports.save(dash.key, report)
     dash.db.rolling_observations.save(dash.key, observation, discard_over=10)

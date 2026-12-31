@@ -154,6 +154,10 @@ class HypofuzzWebsocket:
     async def send_tests(self, tests: dict[str, Test]) -> None:
         raise NotImplementedError
 
+    async def send_observations(self, test: Test) -> None:
+        """Called once we've loaded the observations of a test, after send_tests."""
+        raise NotImplementedError
+
     async def on_event(self, event: DashboardEventT) -> None:
         raise NotImplementedError
 
@@ -201,6 +205,18 @@ class OverviewWebsocket(HypofuzzWebsocket):
                 await self.send_event(report_event)
 
             await broadcast_event(TestLoadFinishedEvent(nodeids=[test.nodeid]))
+
+    async def send_observations(self, test: Test) -> None:
+        # we only show what they say about the stability of the test
+        if test.stability is not None:
+            await self.send_event(
+                AddReportsEvent(
+                    nodeid=test.nodeid,
+                    worker_uuid="",
+                    reports=[],
+                    stability=test.stability,
+                )
+            )
 
     async def on_event(self, event: DashboardEventT) -> None:
         # skip observations to the websocket page
@@ -256,14 +272,30 @@ class TestWebsocket(HypofuzzWebsocket):
             )
             await self.send_event(report_event)
 
-        # then its observations.
-        await self._send_observations("rolling", test.rolling_observations)
-        # look this up only once we've sent the last one, since it might have changed
-        await self._send_observations("corpus", test.all_corpus_observations)
+        # then its observations, or if we're still loading them then we'll be asked to
+        # send them later.
+        if self.nodeid in state.OBSERVATIONS_LOADED:
+            await self._send_all_observations(test)
 
         await broadcast_event(TestLoadFinishedEvent(nodeids=[self.nodeid]))
         # This is less important, and we have to load it first
         await self._send_other_versions()
+
+    async def send_observations(self, test: Test) -> None:
+        if test.nodeid != self.nodeid or not self._sent_test or self._sent_observations:
+            return
+        await self._send_all_observations(test)
+        # this also depends on them
+        await self.send_event(
+            AddReportsEvent(
+                nodeid=self.nodeid, worker_uuid="", reports=[], stability=test.stability
+            )
+        )
+
+    async def _send_all_observations(self, test: Test) -> None:
+        await self._send_observations("rolling", test.rolling_observations)
+        # look this up only once we've sent the last one, since it might have changed
+        await self._send_observations("corpus", test.all_corpus_observations)
 
     async def _send_other_versions(self) -> None:
         try:
