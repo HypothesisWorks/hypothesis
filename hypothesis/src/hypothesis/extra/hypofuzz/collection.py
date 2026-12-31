@@ -208,7 +208,9 @@ class _ItemsCollector:
                         settings=runTest.__self__.settings if pytest8 else None,
                     )
                 else:
-                    # our pytest plugin only does this when running the test.
+                    # Items can share an inner_test, so this only lasts until we
+                    # collect the next one; FuzzTarget computes the key right away.
+                    # Our pytest plugin does the same just before running each test.
                     set_database_key_digest(item)
                     target = item.obj
 
