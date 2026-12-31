@@ -25,8 +25,10 @@ For the observations of each test:
 
 And more generally:
 
-- The dashboard no longer crashes if you rename or move a stateful test, or import one
-  into another file. If we can't load a test, we still show the others.
+- The dashboard no longer crashes if tests with identical source code share a
+  :ref:`database <database>` entry, and shows only what each of them found. If you move
+  or rename a test, it keeps its history. If we can't load a test, we still show the
+  others.
 - A client which stops responding, such as a suspended laptop, no longer prevents others
   from getting live updates.
 - Tests are no longer shown as running long after they stopped.

@@ -339,7 +339,9 @@ def test_deleting_failures(dash, listen, monkeypatch):
     scans = []
     get_failures = state.get_failures
     monkeypatch.setattr(
-        state, "get_failures", lambda key: scans.append(key) or get_failures(key)
+        state,
+        "get_failures",
+        lambda *args: scans.append(args) or get_failures(*args),
     )
 
     # We're already showing the shrunk failure when the unshrunk one is deleted, so
@@ -1237,7 +1239,7 @@ def test_dashboard_refreshes_without_writing(dash, monkeypatch, capsys):
 
 @pytest.fixture
 def shared_key(monkeypatch, dash):
-    """Two tests with the same key, as if a stateful test was imported elsewhere."""
+    """Two tests with the same key, because they have identical source code."""
     (target,) = state.COLLECTION_RESULT.fuzz_targets
     other = SimpleNamespace(
         nodeid="other",
@@ -1293,7 +1295,7 @@ def test_tests_which_share_a_key(dash, shared_key, live):
             DatabaseEventKey.ROLLING_OBSERVATION, observation, database_key=dash.key
         )
         events = state.dashboard_events(event)
-        assert [e.nodeid for e in events] == [first, second]
+        assert [e.nodeid for e in events] == [first]
         save_all()
 
     shown = {
@@ -1310,9 +1312,9 @@ def test_tests_which_share_a_key(dash, shared_key, live):
         },
         second: {"worker": [(second, 2)]},
     }
-    for test in state.TESTS.values():
+    for nodeid, test in state.TESTS.items():
         test._check_invariants()
-        assert test.rolling_observations == [observation]
+        assert test.rolling_observations == [observation] * (nodeid == first)
         assert state.missed_events(test) == []
 
 
@@ -1320,7 +1322,7 @@ def test_shows_other_tests_if_one_fails_to_load(dash, monkeypatch, capsys):
     report = dataclasses.replace(REPORT, nodeid=dash.nodeid, database_key=dash.key_str)
     dash.db.reports.save(dash.key, report)
 
-    def fail(key):
+    def fail(*args):
         raise ConnectionError
 
     with monkeypatch.context() as m:
@@ -1397,3 +1399,49 @@ def test_discarding_an_example_which_is_still_in_the_queue(add_examples, monkeyp
     monkeypatch.setattr(patching, "check_pending_patches", discard_then_check)
     add_examples("test_a", "failing", "test_a(n=5)")
     assert patching.available_patches() == {}
+
+
+@pytest.mark.parametrize("live", [True, False])
+@pytest.mark.parametrize("saved_for", ["second", "elsewhere", "not collected"])
+def test_shows_only_what_each_test_found(
+    dash, shared_key, monkeypatch, live, saved_for
+):
+    # There's another test which exists, but no longer has this key since it was edited
+    # or skipped. That's not the same as being renamed.
+    first, second = shared_key
+    elsewhere = SimpleNamespace(nodeid="elsewhere", database_key=OTHER_KEY)
+    collected = CollectionResult(
+        [elsewhere, first, second], {"not collected": {"status_reason": "skip"}}
+    )
+    monkeypatch.setattr(state, "COLLECTION_RESULT", collected)
+    nodeid = second.nodeid if saved_for == "second" else saved_for
+
+    observation = dataclasses.replace(OBSERVATION, property=nodeid)
+    report = dataclasses.replace(REPORT, nodeid=nodeid, database_key=dash.key_str)
+
+    def load():
+        for target in shared_key:
+            state.load_initial_state(target)
+
+    if live:
+        load()
+        state.LOADING_STATE[dash.key] = True
+        dash.db._db.add_listener(state.handle_listener_event)
+    dash.db.reports.save(dash.key, report)
+    dash.db.rolling_observations.save(dash.key, observation, discard_over=10)
+    dash.db.corpus.save(dash.key, (1,))
+    dash.db.corpus_observations.save(dash.key, (1,), observation)
+    dash.db.failures(state=FailureState.SHRUNK).save(dash.key, (2,), observation)
+    dash.db.fatal_failures.save(dash.key, FatalFailure(nodeid, "traceback"))
+    if not live:
+        load()
+
+    for target in shared_key:
+        test = state.TESTS[target.nodeid]
+        expected = target.nodeid == nodeid
+        assert len(test.linear_reports) == expected
+        assert len(test.rolling_observations) == expected
+        assert len(test.all_corpus_observations) == expected
+        assert len(test.failures) == expected
+        assert (test.fatal_failure is not None) == expected
+        assert state.missed_events(test) == []
