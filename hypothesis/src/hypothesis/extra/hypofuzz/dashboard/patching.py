@@ -142,7 +142,11 @@ def _check_for_patch(
     triple = _get_triple(test_function, examples, observation_type)
     if _format_patch([triple], observation_type) is not None:
         with _lock:
-            AVAILABLE[nodeid].add(observation_type)
+            # it might have been discarded while it was in the queue
+            if any(
+                key[0] == nodeid for key in EXAMPLES[test_function][observation_type]
+            ):
+                AVAILABLE[nodeid].add(observation_type)
 
 
 def _worker() -> None:

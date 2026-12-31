@@ -29,6 +29,7 @@ from hypothesis.database import ListenerEventT
 from hypothesis.extra.hypofuzz.dashboard import state
 from hypothesis.extra.hypofuzz.dashboard.api import api_routes
 from hypothesis.extra.hypofuzz.dashboard.patching import start_patching_thread
+from hypothesis.extra.hypofuzz.dashboard.test import Test
 from hypothesis.extra.hypofuzz.dashboard.websocket import (
     broadcast_event,
     websocket_routes,
@@ -55,13 +56,13 @@ async def serve_app(app: Any, host: str, port: int) -> None:
 async def handle_event(receive_channel: MemoryReceiveChannel[ListenerEventT]) -> None:
     async for listener_event in receive_channel:
         try:
-            event = state.handle_listener_event(listener_event)
+            events = state.handle_listener_event(listener_event)
         except Exception:
             # This might read from the database. If that fails, we'll find whatever
             # we missed when we next refresh.
             traceback.print_exc()
             continue
-        if event is not None:
+        for event in events:
             await broadcast_event(event)
 
 
@@ -76,12 +77,20 @@ async def load_initial_state(fuzz_target: FuzzTarget) -> None:
         # of reports as they're loaded, etc. Would need trio.from_thread inside
         # state.load_initial_state.
         await websocket.send_tests({test.nodeid: test})
-    await refresh(fuzz_target.database_key)
+    await try_refresh(test)
 
 
-async def refresh(database_key: bytes) -> None:
-    for db_event in await trio.to_thread.run_sync(state.missed_events, database_key):
-        event = state.dashboard_event(db_event)
+async def try_refresh(test: Test) -> None:
+    try:
+        await refresh(test)
+    except Exception:
+        # the database might be back by the next time we try
+        traceback.print_exc()
+
+
+async def refresh(test: Test) -> None:
+    for db_event in await trio.to_thread.run_sync(state.missed_events, test):
+        event = state.dashboard_event(test, db_event)
         if event is not None:
             await broadcast_event(event)
 
@@ -92,11 +101,7 @@ async def load_and_refresh(fuzz_target: FuzzTarget) -> None:
         await trio.sleep(REFRESH_INTERVAL)
         async with _refreshing:
             start = perf_counter()
-            try:
-                await refresh(fuzz_target.database_key)
-            except Exception:
-                # the database might be back by the next time we try
-                traceback.print_exc()
+            await try_refresh(state.TESTS[fuzz_target.nodeid])
             # so that we spend most of our time on serving the dashboard
             await trio.sleep(10 * (perf_counter() - start))
 

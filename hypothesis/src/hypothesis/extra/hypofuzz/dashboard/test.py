@@ -126,10 +126,8 @@ class Test:
         )
 
         for worker_uuid, reports in self.reports_by_worker.items():
-            assert {r.nodeid for r in reports} == {self.nodeid}, (
-                self.nodeid,
-                {r.nodeid for r in reports},
-            )
+            # this might not be our nodeid, if the test was renamed
+            assert len({r.nodeid for r in reports}) == 1, {r.nodeid for r in reports}
             assert {r.database_key for r in reports} == {self.database_key}, (
                 self.database_key,
                 {r.database_key for r in reports},

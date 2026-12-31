@@ -10,8 +10,11 @@
 
 import dataclasses
 import json
+import math
 from typing import Any
 
+import anyio
+from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 from starlette.routing import WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
@@ -40,6 +43,9 @@ from hypothesis.extra.hypofuzz.database import (
 
 # keep in sync with DataProvider.tsx
 CLOSE_NOT_FOUND = 4404
+
+# How long in seconds to wait for a client to accept a message, before we give up on it.
+SEND_TIMEOUT = 60
 
 websockets: set["HypofuzzWebsocket"] = set()
 
@@ -79,23 +85,54 @@ def _sample_reports(
     return by_worker
 
 
-class HypofuzzWebsocket:
+class Outbox:
+    """Sends messages to a client from a separate task, so that a client which has
+    stopped reading, such as a suspended laptop, doesn't delay the others."""
+
     def __init__(self, websocket: WebSocket) -> None:
         self.websocket = websocket
+        self._sending_since: float | None = None
+        self._send: MemoryObjectSendStream[str]
+        self._receive: MemoryObjectReceiveStream[str]
+        self._send, self._receive = anyio.create_memory_object_stream(math.inf)
 
-    async def accept(self) -> None:
-        await self.websocket.accept()
+    async def send_text(self, text: str) -> None:
+        if (
+            self._sending_since is not None
+            and anyio.current_time() - self._sending_since > SEND_TIMEOUT
+        ):
+            # Don't use any more memory for this client. If it starts reading again,
+            # we close the connection so that it reconnects and gets the latest state.
+            self._send.close()
+            while self._receive.statistics().current_buffer_used:
+                self._receive.receive_nowait()
+        # raises an exception if closed
+        await self._send.send(text)
 
-    async def receive_json(self) -> None:
-        await self.websocket.receive_json()
+    async def run(self) -> None:
+        async with self._send, self._receive:
+            try:
+                async for text in self._receive:
+                    self._sending_since = anyio.current_time()
+                    await self.websocket.send_text(text)
+                    self._sending_since = None
+                await self.websocket.close()
+            except Exception:
+                # The client went away before we noticed. How we're told depends
+                # on the server and its version, and it's no reason to stop.
+                pass
+
+
+class HypofuzzWebsocket:
+    def __init__(self, websocket: WebSocket | Outbox) -> None:
+        self.websocket = websocket
 
     async def send_json(self, data: Any) -> None:
         text = json.dumps(data, cls=HypofuzzEncoder)
         try:
             await self.websocket.send_text(text)
         except Exception:
-            # The client went away before we noticed. How we're told depends
-            # on the server and its version, and it's no reason to stop.
+            # the client went away, or we gave up on it
             websockets.discard(self)
 
     async def send_event(self, event: DashboardEventT) -> None:
@@ -107,9 +144,6 @@ class HypofuzzWebsocket:
             },
         }
         await self.send_json(data)
-
-    async def on_connect(self) -> None:
-        pass
 
     async def send_tests(self, tests: dict[str, Test]) -> None:
         raise NotImplementedError
@@ -173,7 +207,7 @@ class OverviewWebsocket(HypofuzzWebsocket):
 
 
 class TestWebsocket(HypofuzzWebsocket):
-    def __init__(self, websocket: WebSocket, nodeid: str) -> None:
+    def __init__(self, websocket: WebSocket | Outbox, nodeid: str) -> None:
         super().__init__(websocket)
         self.nodeid = nodeid
         self._sent_test = False
@@ -288,21 +322,25 @@ async def websocket_route(websocket: WebSocket) -> None:
         await websocket.close(code=CLOSE_NOT_FOUND)
         return
 
+    outbox = Outbox(websocket)
     hypofuzz_websocket: HypofuzzWebsocket = (
-        TestWebsocket(websocket, nodeid)
+        TestWebsocket(outbox, nodeid)
         if nodeid is not None
-        else OverviewWebsocket(websocket)
+        else OverviewWebsocket(outbox)
     )
-    await hypofuzz_websocket.accept()
+    await websocket.accept()
     websockets.add(hypofuzz_websocket)
 
-    await hypofuzz_websocket.on_connect()
-    await hypofuzz_websocket.send_tests(state.TESTS)
-
     try:
-        while True:
-            await hypofuzz_websocket.receive_json()
-    except WebSocketDisconnect:
+        async with anyio.create_task_group() as task_group:
+            task_group.start_soon(outbox.run)
+            await hypofuzz_websocket.send_tests(state.TESTS)
+            try:
+                while True:
+                    await websocket.receive_json()
+            except WebSocketDisconnect:
+                task_group.cancel_scope.cancel()
+    finally:
         websockets.discard(hypofuzz_websocket)
 
 
