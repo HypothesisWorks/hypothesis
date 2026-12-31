@@ -156,8 +156,8 @@ export function Table<T>({
         </div>
       )}
       {mobileRow !== undefined && isMobile ? (
-        pagedData.map(item => (
-          <div key={getKey ? getKey(item) : undefined}>{mobileRow(item)}</div>
+        pagedData.map((item, index) => (
+          <div key={getKey ? getKey(item) : index}>{mobileRow(item)}</div>
         ))
       ) : (
         <table className="table__table">
@@ -177,6 +177,7 @@ export function Table<T>({
                       <div className="table__sort">
                         {[SortOrder.ASC, SortOrder.DESC].map(order => (
                           <div
+                            key={order}
                             className={`table__sort__arrow table__sort__arrow--${
                               order === SortOrder.ASC ? "asc" : "desc"
                             } ${
@@ -200,11 +201,11 @@ export function Table<T>({
             </tr>
           </thead>
           <tbody>
-            {pagedData.map(item => {
+            {pagedData.map((item, index) => {
               const rowValue = row(item)
               console.assert(rowValue.length === headers.length)
               return (
-                <tr key={getKey ? getKey(item) : undefined}>
+                <tr key={getKey ? getKey(item) : index}>
                   {rowValue.map((cell, colIndex) => (
                     <td key={colIndex}>{cell}</td>
                   ))}

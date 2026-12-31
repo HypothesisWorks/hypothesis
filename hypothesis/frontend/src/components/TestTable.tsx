@@ -201,6 +201,7 @@ export function TestTable({ tests, onFilterChange }: Props) {
     )
   }
 
+  // keep in sync with CoverageGraph
   function filterStrings(test: Test) {
     return [test.nodeid, statusStrings[test.status]]
   }

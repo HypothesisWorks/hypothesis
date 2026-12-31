@@ -41,8 +41,9 @@ function formatInputsPerSecond(perSecond: number): string {
 }
 
 function formatStability(value: number): string {
-  // we don't have enough confidence for anything beyond the decimal place
-  return (value * 100).toFixed(0)
+  // we don't have enough confidence for anything beyond the decimal
+  // place. Only show 100% if it really is stable.
+  return Math.min(Math.round(value * 100), 99).toString()
 }
 
 export function formatNumber(value: number): string {
@@ -58,7 +59,11 @@ export function formatNumber(value: number): string {
   }
 
   const suffixes = ["k", "M", "B"]
-  const magnitude = Math.min(Math.floor(Math.log10(abs) / 3), suffixes.length)
+  let magnitude = Math.min(Math.floor(Math.log10(abs) / 3), suffixes.length)
+  // use 1.0M, not 1000k
+  if (Math.round(abs / 1000 ** magnitude) === 1000 && magnitude < suffixes.length) {
+    magnitude++
+  }
   const divisor = 1000 ** magnitude
   const scaled = abs / divisor
 

@@ -142,6 +142,13 @@ const WorkerBar = ({
   hideTooltip: (id: string) => void
   moveTooltip: (x: number, y: number, id: string) => void
 }) => {
+  const onSegmentClick = (event: React.MouseEvent, segment: Segment) => {
+    navigateOnClick(event, `/tests/${encodeURIComponent(segment.nodeid)}`, navigate)
+    // prevent the worker click handler from firing (which would distractingly
+    // expand the worker details for this worker during navigation)
+    event.stopPropagation()
+  }
+
   return (
     <div
       key={worker.uuid}
@@ -157,16 +164,8 @@ const WorkerBar = ({
             key={index}
             className="workers__timeline__segment"
             style={segmentStyle(segment)}
-            onClick={event => {
-              navigateOnClick(
-                event,
-                `/tests/${encodeURIComponent(segment.nodeid)}`,
-                navigate,
-              )
-              // prevent the worker click handler from firing (which would distractingly
-              // expand the worker details for this worker during navigation)
-              event.stopPropagation()
-            }}
+            onClick={event => onSegmentClick(event, segment)}
+            onAuxClick={event => onSegmentClick(event, segment)}
             onMouseEnter={event =>
               showTooltip(
                 readableNodeid(segment.nodeid),
@@ -342,7 +341,8 @@ export function WorkersPage() {
       }
     }
 
-    return [trimmedMin ?? range[0], trimmedMax ?? range[1]]
+    // the first segment might have started before this period
+    return [Math.max(range[0], trimmedMin ?? range[0]), trimmedMax ?? range[1]]
   }
 
   const sliderRange = getSliderRange()

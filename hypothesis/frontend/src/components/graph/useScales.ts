@@ -95,15 +95,12 @@ export function useScales(
     .range([0, width])
 
   const baseY = (scaleSettingY === "log" ? d3_scaleSymlog() : d3_scaleLinear())
-    .domain([0, max(data.map(r => yValue(r))) || 0])
+    .domain([0, max(data.map(r => yValue(r))) || 1])
     .range([height, 0])
 
-  const constrainedTransform = getConstrainedTransform({
-    zoomState,
-    bounds,
-    baseX,
-    baseY,
-  })
+  const constrain = (zoomState: ZoomState) =>
+    getConstrainedTransform({ zoomState, bounds, baseX, baseY })
+  const constrainedTransform = constrain(zoomState)
 
   const { x, y, scaleX, scaleY } = constrainedTransform
   const viewportX = zoomScale(baseX, x, scaleX)
@@ -116,6 +113,7 @@ export function useScales(
     baseY,
     viewportX,
     viewportY,
+    constrain,
     constrainedTransform,
   }
 }

@@ -433,6 +433,7 @@ $mobile-breakpoint: 768px;
 
         &__link {
             color: var(--secondary-color, #888);
+            white-space: nowrap;
             font-size: 0.9em;
             text-decoration: none;
             padding-top: 4px;
@@ -596,9 +597,44 @@ $mobile-breakpoint: 768px;
 
     &__controls {
         display: flex;
+        flex-wrap: wrap;
         gap: 10px;
         align-items: center;
         justify-content: flex-end;
+    }
+
+    &__since {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+        font-size: 0.9em;
+        color: #666;
+    }
+
+    &__date {
+        padding: 3px 6px;
+        font: inherit;
+        color: #666;
+        background: white;
+        border: 1px solid #d1d9e0;
+        border-radius: 4px;
+
+        &--active {
+            color: $color-primary;
+            border-color: $color-primary;
+        }
+    }
+
+    &__empty {
+        position: absolute;
+        inset: 0;
+        z-index: 1; // above the background of the graph
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #666;
+        pointer-events: none;
     }
 
     &__icon {
@@ -708,12 +744,14 @@ $mobile-breakpoint: 768px;
     }
 
     &__container {
+        position: relative;
         display: flex;
         align-items: flex-start;
     }
 
     &__svg {
         background: white;
+        overflow: visible; // axis labels can extend past the end of the axis
 
         .domain {
             stroke: #ccc;
@@ -836,6 +874,10 @@ $mobile-breakpoint: 768px;
     color: #666;
     text-decoration: none;
     margin-bottom: 15px;
+
+    @media (max-width: $mobile-breakpoint) {
+        margin-left: 30px; // avoid .toggle-sidebar
+    }
 
     &:hover {
         color: #2c3e50;
@@ -1428,6 +1470,7 @@ pre code.hljs {
         border-radius: 4px;
         cursor: pointer;
         user-select: none;
+        touch-action: none; // drag the thumbs, instead of scrolling
     }
 
     &__range {

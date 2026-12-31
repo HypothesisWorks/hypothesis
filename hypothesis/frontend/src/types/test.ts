@@ -87,30 +87,6 @@ export class Test extends Dataclass<Test> {
     this._check_invariants()
   }
 
-  static fromJson(data: any): Test {
-    return new Test(
-      data.database_key,
-      data.nodeid,
-      // observations will be updated later by another websocket event
-      [],
-      [],
-      new Map(
-        Object.entries(data.failures).map(([key, value]) => [
-          key,
-          Failure.fromJson(value),
-        ]),
-      ),
-      data.fatal_failure,
-      new Map(
-        Object.entries(data.reports_by_worker).map(([key, value]) => [
-          key,
-          (value as any[]).map(Report.fromJson),
-        ]),
-      ),
-      data.stability,
-    )
-  }
-
   _assert_reports_ordered(reports: Report[]) {
     for (let i = 0; i < reports.length - 1; i++) {
       console.assert(

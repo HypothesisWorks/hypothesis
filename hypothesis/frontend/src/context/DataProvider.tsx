@@ -52,8 +52,13 @@ const CLOSE_NOT_FOUND = 4404
 const RECONNECT_DELAY = 2000 // milliseconds
 const USE_WEBSOCKET = !USE_PYODIDE && import.meta.env.VITE_USE_DASHBOARD_STATE !== "1"
 
+// The status of a test depends on how long ago it last ran, so check that this often even
+// if there are no events.
+const STATUS_INTERVAL = 30_000 // milliseconds
+
 type TestsAction =
   | { type: "reset" }
+  | { type: "tick" }
   | {
       type: DashboardEventType.SET_STATUS
       loading_status: LoadingStatus
@@ -125,8 +130,13 @@ function prepareObservations(observations: Observation[]) {
   // e.g. ``event(value)``, without an associated payload.
   const features = new Set<string>()
   observations.forEach(obs => {
-    obs.features.forEach((_value, feature) => {
-      features.add(feature)
+    obs.features.forEach((value, feature) => {
+      if (value === NOT_PRESENT_STRING) {
+        // from an earlier call, when another observation had this feature
+        obs.features.delete(feature)
+      } else {
+        features.add(feature)
+      }
     })
   })
 
@@ -164,6 +174,10 @@ function testsReducer(
   switch (action.type) {
     case "reset": {
       return new Map()
+    }
+
+    case "tick": {
+      return newState
     }
 
     case DashboardEventType.SET_STATUS: {
@@ -280,6 +294,11 @@ export function DataProvider({ children }: DataProviderProps) {
   // only a server can tell us that there's no such test
   const [testNotFound, setTestNotFound] = useState(!USE_WEBSOCKET)
 
+  useEffect(() => {
+    const interval = setInterval(() => dispatch({ type: "tick" }), STATUS_INTERVAL)
+    return () => clearInterval(interval)
+  }, [])
+
   const doLoadData = (nodeid: string | null) => {
     setLoadData(true)
     setNodeid(nodeid)
@@ -373,7 +392,9 @@ export function DataProvider({ children }: DataProviderProps) {
 
         // json.parse is sync (blocks ui) and expensive. Push it to a background worker to make it async.
         // We pay a small serialization cost; ~5% by my measurement.
-        const worker = new Worker(new URL("./jsonWorker.js", import.meta.url))
+        const worker = new Worker(new URL("./jsonWorker.ts", import.meta.url), {
+          type: "module",
+        })
         fetch(
           new URL(
             /* @vite-ignore */ "dashboard_state/observations.json",

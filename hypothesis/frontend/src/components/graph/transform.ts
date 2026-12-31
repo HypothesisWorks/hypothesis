@@ -17,6 +17,10 @@ export const identityZoomState: ZoomState = { x: 0, y: 0, scaleX: 1, scaleY: 1 }
 export const MIN_SCALE = 1
 export const MAX_SCALE = 50
 
+// holdView can take us past MAX_SCALE. Don't let the user zoom in any further, but don't
+// jump back to it either.
+const maxScale = (scale: number) => Math.max(MAX_SCALE, scale)
+
 export interface Point {
   x: number
   y: number
@@ -79,7 +83,7 @@ function zoomInterval(
   length: number,
   size: number,
 ): [number, number] {
-  const newScale = Math.min(MAX_SCALE, (scale * size) / length)
+  const newScale = Math.min(maxScale(scale), (scale * size) / length)
   // Keep the center of the selection in the center of the viewport, which matters
   // if we can't zoom in far enough for the selection to fill it.
   const center = (start + length / 2 - offset) / scale
@@ -124,7 +128,7 @@ export function wheelZoom(
   height: number,
 ): ZoomState {
   const zoomAxis = (offset: number, scale: number, center: number, size: number) => {
-    const newScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, scale * factor))
+    const newScale = Math.max(MIN_SCALE, Math.min(maxScale(scale), scale * factor))
     const newOffset = center - (center - offset) * (newScale / scale)
     return factor < 1
       ? [Math.min(0, Math.max(size * (1 - newScale), newOffset)), newScale]
@@ -146,4 +150,49 @@ export function zoomScale(
   scale: number,
 ) {
   return baseScale.copy().range(baseScale.range().map(value => value * scale + offset))
+}
+
+type Scale = ScaleContinuousNumeric<number, number>
+
+function holdInterval(
+  offset: number,
+  scale: number,
+  baseScale: Scale,
+  previousMax: number,
+): [number, number] {
+  // showing everything, so keep doing that
+  if (offset === 0 && scale === 1) return [offset, scale]
+
+  const [oldest, newest] = baseScale.range()
+  const max = baseScale.domain()[1]
+  const previousScale = baseScale.copy().domain([0, previousMax])
+  const visible = (pixel: number) => previousScale.invert((pixel - offset) / scale)
+
+  const start = visible(oldest)
+  let end = visible(newest)
+  // allow for rounding, up to half a pixel
+  const edge = previousScale(previousMax) * scale + offset
+  if (oldest < newest ? edge <= newest + 0.5 : edge >= newest - 0.5) {
+    end = Math.max(end, max)
+  }
+
+  const newScale = (newest - oldest) / (baseScale(end) - baseScale(start))
+  return [oldest - baseScale(start) * newScale, newScale]
+}
+
+/**
+ * Keep the same data in view when the graph grows to fit new data. If the newest data
+ * was in view, then grow the view to include what's new.
+ *
+ * The scales are those after it grew, and `previousMax` is the largest value before.
+ */
+export function holdView(
+  zoomState: ZoomState,
+  baseX: Scale,
+  baseY: Scale,
+  previousMax: { x: number; y: number },
+): ZoomState {
+  const [x, scaleX] = holdInterval(zoomState.x, zoomState.scaleX, baseX, previousMax.x)
+  const [y, scaleY] = holdInterval(zoomState.y, zoomState.scaleY, baseY, previousMax.y)
+  return { x, y, scaleX, scaleY }
 }
