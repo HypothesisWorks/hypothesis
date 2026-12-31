@@ -36,7 +36,7 @@ import { max, min, navigateOnClick, readableNodeid } from "src/utils/utils"
 
 import { SampledPoint, sampleLinePoints } from "./quadtree"
 import { togetherReports } from "./together"
-import { identityZoomState, ZoomState, zoomToBox } from "./transform"
+import { holdView, identityZoomState, ZoomState, zoomToBox } from "./transform"
 import { useBoxSelect } from "./useBoxSelect"
 import { useScales } from "./useScales"
 import { useZoom } from "./useZoom"
@@ -332,6 +332,7 @@ type HoveredState = {
 export function GraphComponent({
   tests,
   filterString = "",
+  since,
   viewSetting,
   alignment,
   linkToTests,
@@ -339,6 +340,7 @@ export function GraphComponent({
 }: {
   tests: Map<string, Test>
   filterString?: string
+  since: string
   viewSetting: WorkerView
   alignment: WorkerAlignment
   linkToTests: boolean
@@ -458,6 +460,34 @@ export function GraphComponent({
     zoom.transform,
     { yMin: 0 },
   )
+
+  // Unless you changed what to show, the graph only grows because of new data. It might
+  // shrink for a moment if we have to load the data again, which we ignore.
+  const settings = [
+    filterString,
+    since,
+    viewSetting,
+    alignment,
+    scaleSettingX,
+    scaleSettingY,
+    axisSettingX,
+    axisSettingY,
+  ].join("\n")
+  const maxX = scales.baseX.domain()[1]
+  const maxY = scales.baseY.domain()[1]
+  const [previous, setPrevious] = useState({ settings, x: maxX, y: maxY })
+  if (settings !== previous.settings) {
+    setPrevious({ settings, x: maxX, y: maxY })
+  } else if (
+    maxX >= previous.x &&
+    maxY >= previous.y &&
+    (maxX > previous.x || maxY > previous.y)
+  ) {
+    setPrevious({ settings, x: maxX, y: maxY })
+    zoom.setTransform(transform =>
+      holdView(transform, scales.baseX, scales.baseY, previous),
+    )
+  }
 
   // if we don't do this, onDragEnd (but not onZoomEnd?!) refers to the `scales` from the previous
   // render, and our quadtree updates incorrectly. The same goes for any lines which changed
@@ -896,6 +926,7 @@ export function CoverageGraph({ tests, filterString = "", isTestPage = false }: 
           {/* top right */}
           <GraphComponent
             tests={visibleTests}
+            since={since}
             viewSetting={viewSetting}
             alignment={alignment}
             linkToTests={!isTestPage}

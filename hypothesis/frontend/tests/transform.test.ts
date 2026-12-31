@@ -1,6 +1,7 @@
 import { scaleLinear, scaleSymlog } from "d3-scale"
 import { assert, test } from "vitest"
 import {
+  holdView,
   identityZoomState,
   MAX_SCALE,
   selectBox,
@@ -118,4 +119,59 @@ test("wheel zooms out to the whole graph from any selection", function () {
     assert.equal(zoom.y + 0, 0)
     assert.deepEqual([zoom.scaleX, zoom.scaleY], [1, 1])
   }
+})
+
+for (const [name, scale] of [
+  ["linear", scaleLinear],
+  ["symlog", scaleSymlog],
+] as const) {
+  // the y axis is flipped, because svg coordinates start at the top
+  const base = (maxX: number, maxY: number) =>
+    [
+      scale().domain([0, maxX]).range([0, WIDTH]),
+      scale().domain([0, maxY]).range([HEIGHT, 0]),
+    ] as const
+  const show = (scales: ReturnType<typeof base>, x: number[], y: number[]) => {
+    const [left, right] = x.map(scales[0])
+    const [bottom, top] = y.map(scales[1])
+    return zoomToBox(
+      identityZoomState,
+      { x: left, y: top, width: right - left, height: bottom - top },
+      WIDTH,
+      HEIGHT,
+    )
+  }
+  const visible = (scales: ReturnType<typeof base>, zoom: any) => [
+    scales[0].invert(-zoom.x / zoom.scaleX),
+    scales[0].invert((WIDTH - zoom.x) / zoom.scaleX),
+    scales[1].invert((HEIGHT - zoom.y) / zoom.scaleY),
+    scales[1].invert(-zoom.y / zoom.scaleY),
+  ]
+  const before = base(1000, 50)
+  const after = base(3000, 80)
+  const previous = { x: 1000, y: 50 }
+
+  const holdCases: Array<[string, number[], number[], number[]]> = [
+    ["holds the view still", [200, 600], [10, 30], [200, 600, 10, 30]],
+    ["grows to include the newest data", [200, 1000], [10, 50], [200, 3000, 10, 80]],
+    ["treats each axis separately", [200, 1000], [10, 30], [200, 3000, 10, 30]],
+  ]
+  for (const [description, x, y, expected] of holdCases) {
+    test(`${description} (${name})`, function () {
+      const zoom = holdView(show(before, x, y), ...after, previous)
+      visible(after, zoom).forEach((value, i) =>
+        assert.closeTo(value, expected[i], 1e-6),
+      )
+    })
+  }
+
+  test(`keeps showing everything (${name})`, function () {
+    assert.deepEqual(holdView(identityZoomState, ...after, previous), identityZoomState)
+  })
+}
+
+test("does not jump if the view was held past the maximum scale", function () {
+  const zoom = { ...identityZoomState, scaleX: 2 * MAX_SCALE }
+  assert.equal(wheelZoom(zoom, 1.1, 0, WIDTH, HEIGHT).scaleX, 2 * MAX_SCALE)
+  assert.closeTo(wheelZoom(zoom, 0.9, 0, WIDTH, HEIGHT).scaleX, 1.8 * MAX_SCALE, 1e-6)
 })

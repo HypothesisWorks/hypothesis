@@ -21,6 +21,7 @@ interface UseZoomReturn {
   transform: ZoomState
   onMouseDown: (event: MouseEvent<HTMLElement>) => void
   onDoubleClick: (event: MouseEvent<HTMLElement>) => void
+  setTransform: (update: (transform: ZoomState) => ZoomState) => void
   resetZoom: () => void
   animateZoom: (start: ZoomState, end: ZoomState) => void
 }
@@ -40,7 +41,7 @@ export function useZoom({
   const [previousWidth, setPreviousWidth] = useState(width)
   if (width !== previousWidth && width > 0) {
     setPreviousWidth(width)
-    setTransformState({ ...transform, x: transform.x * (width / previousWidth) })
+    setTransformState(prev => ({ ...prev, x: prev.x * (width / previousWidth) }))
   }
   const isDragging = useRef(false)
   const lastPointer = useRef({ x: 0, y: 0 })
@@ -199,6 +200,7 @@ export function useZoom({
 
   return {
     transform,
+    setTransform: setTransformState,
     onMouseDown,
     onDoubleClick,
     resetZoom,

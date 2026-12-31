@@ -13,7 +13,8 @@ For the coverage graph:
   hiding every line.
 - The colors of each worker now match the legend, and workers with only one report are
   now visible.
-- Resizing the window no longer changes which part of the graph you've zoomed in to.
+- Zooming in now keeps the same data in view when new data arrives or you resize the
+  window. If you can see the newest data, the view grows to include what's new.
 
 For the observations of each test:
 
