@@ -10,11 +10,14 @@
 
 import math
 import sys
+from decimal import Decimal
+from fractions import Fraction
 
 import pytest
 
 from hypothesis import HealthCheck, given, reject, settings, strategies as st
 from hypothesis.errors import InvalidArgument
+from hypothesis.internal.floats import width_smallest_normals
 from hypothesis.strategies import complex_numbers
 
 from tests.common.debug import (
@@ -137,7 +140,15 @@ def test_allow_subnormal_validation(allow_subnormal):
 
 
 @pytest.mark.parametrize(
-    "min_magnitude, width", [(1e-50, 64), (1e-10, 32), (1e-50, 32), (1e-320, 128)]
+    "min_magnitude, width",
+    [
+        (1e-50, 64),
+        (1e-10, 32),
+        (1e-50, 32),
+        (1e-320, 128),
+        (Decimal("1e-1000"), 128),
+        (Fraction(1, 10**1000), 128),
+    ],
 )
 @pytest.mark.parametrize("allow_subnormal", [True, False])
 def test_tiny_min_magnitude_excludes_zero(min_magnitude, width, allow_subnormal):
@@ -169,3 +180,67 @@ def test_max_magnitude_which_rounds_up_at_width_is_respected(max_magnitude, widt
         complex_numbers(max_magnitude=max_magnitude, width=width),
         lambda z: abs(z.real) <= max_magnitude and abs(z.imag) <= max_magnitude,
     )
+
+
+@pytest.mark.parametrize(
+    "min_magnitude, max_magnitude, width, allow_subnormal",
+    [
+        (1e-320, 2e-320, 128, False),
+        (1e-40, 2e-40, 64, False),
+        (1e-5, 2e-5, 32, False),
+        (1e-10, 2e-10, 32, True),
+        (1e-50, 2e-50, 64, True),
+    ],
+)
+def test_impossible_small_magnitude_range_is_invalid(
+    min_magnitude, max_magnitude, width, allow_subnormal
+):
+    with pytest.raises(InvalidArgument):
+        check_can_generate_examples(
+            complex_numbers(
+                min_magnitude=min_magnitude,
+                max_magnitude=max_magnitude,
+                width=width,
+                allow_subnormal=allow_subnormal,
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    "min_magnitude, max_magnitude, width",
+    [
+        (3e-308, 3.2e-308, 128),
+        (2.999999999999e-308, 3e-308, 128),
+        (3.1467296279827175e-308, 3.1467296279827175e-308, 128),
+        (1.5e-38, 1.6e-38, 64),
+        (1e-37, 1e-37, 64),
+        (7e-5, 8e-5, 32),
+        (0.001, 0.001, 32),
+        (6.104e-5, 6.105e-5, 32),
+        (0, 1e-320, 128),
+    ],
+)
+def test_allow_subnormal_false_respects_bounds_and_disallows_subnormals(
+    min_magnitude, max_magnitude, width
+):
+    smallest_normal = width_smallest_normals(width // 2)
+    strat = complex_numbers(
+        min_magnitude=min_magnitude,
+        max_magnitude=max_magnitude,
+        width=width,
+        allow_subnormal=False,
+    )
+    assert_all_examples(
+        strat,
+        lambda z: (z.real == 0 or abs(z.real) >= smallest_normal)
+        and (z.imag == 0 or abs(z.imag) >= smallest_normal)
+        and (min_magnitude == 0 or z != 0),
+    )
+
+
+def test_allow_subnormal_false_generates_both_real_and_imaginary_axes():
+    strat = complex_numbers(
+        min_magnitude=3e-308, max_magnitude=3.2e-308, allow_subnormal=False
+    )
+    find_any(strat, lambda z: z.imag == 0 and abs(z.real) >= 3e-308)
+    find_any(strat, lambda z: z.real == 0 and abs(z.imag) >= 3e-308)
