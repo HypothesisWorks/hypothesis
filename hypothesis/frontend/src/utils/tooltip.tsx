@@ -93,11 +93,7 @@ function TooltipPortal({ state }: { state: TooltipState }) {
         zIndex: 9999,
       }}
     >
-      {typeof state.content === "string" ? (
-        <div dangerouslySetInnerHTML={{ __html: state.content }} />
-      ) : (
-        state.content
-      )}
+      {state.content}
     </div>,
     document.body,
   )

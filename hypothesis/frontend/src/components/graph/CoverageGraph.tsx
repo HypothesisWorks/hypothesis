@@ -26,6 +26,7 @@ import BoxSelectIcon from "src/assets/box-select.svg?react"
 import { Axis } from "src/components/graph/Axis"
 import { DataLines } from "src/components/graph/DataLines"
 import { GraphLine, GraphReport } from "src/components/graph/types"
+import { statusStrings } from "src/components/TestStatusPill"
 import { Toggle } from "src/components/Toggle"
 import { useIsMobile } from "src/hooks/useIsMobile"
 import { useSetting } from "src/hooks/useSetting"
@@ -65,7 +66,10 @@ function graphLines(
   viewSetting: WorkerView,
   alignment: WorkerAlignment,
   reportsColor: (nodeid: string) => string,
+  linkToTests: boolean,
 ): GraphLine[] {
+  const testUrl = (nodeid: string) =>
+    linkToTests ? `/tests/${encodeURIComponent(nodeid)}` : null
   let lines: GraphLine[] = []
 
   if (viewSetting === WorkerView.TOGETHER) {
@@ -76,7 +80,7 @@ function graphLines(
         reports = togetherReports(test.reports_by_worker, reports)
         return {
           nodeid: nodeid,
-          url: `/tests/${encodeURIComponent(nodeid)}`,
+          url: testUrl(nodeid),
           reports: reports,
           color: reportsColor(nodeid),
           isActive: false,
@@ -113,7 +117,7 @@ function graphLines(
               : null
           lines.push({
             nodeid: nodeid,
-            url: `/tests/${encodeURIComponent(nodeid)}`,
+            url: testUrl(nodeid),
             reports: workerReports.map(report =>
               GraphReport.fromReport(nodeid, report, offset),
             ),
@@ -165,8 +169,8 @@ export enum WorkerAlignment {
 interface Props {
   tests: Map<string, Test>
   filterString?: string
-  // whether to offer WorkerView.SEPARATE
-  canSeparate?: boolean
+  // whether this is on the page for a test, rather than the overview
+  isTestPage?: boolean
 }
 
 function graphReports(test: Test): GraphReport[] {
@@ -330,12 +334,14 @@ export function GraphComponent({
   filterString = "",
   viewSetting,
   alignment,
+  linkToTests,
   boxSelectEnabled,
 }: {
   tests: Map<string, Test>
   filterString?: string
   viewSetting: WorkerView
   alignment: WorkerAlignment
+  linkToTests: boolean
   boxSelectEnabled: boolean
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -361,6 +367,7 @@ export function GraphComponent({
   const [containerWidth, setContainerWidth] = useState(800)
   const [hoveredState, setHoveredState] = useState<HoveredState>(null)
   const scalesRef = useRef<typeof scales | null>(null)
+  const linesRef = useRef<GraphLine[]>([])
   const mouseDownPosRef = useRef<{ x: number; y: number } | null>(null)
 
   // use the unfiltered reports as the domain so colors are stable across filtering.
@@ -371,13 +378,16 @@ export function GraphComponent({
   // pretty sure this is a react compiler bug, because this useMemo is necessary to avoid graphLines
   // being called on every render.
   const lines = useMemo(
-    () => graphLines(tests, viewSetting, alignment, reportsColor),
-    [tests, viewSetting, alignment],
+    () => graphLines(tests, viewSetting, alignment, reportsColor, linkToTests),
+    [tests, viewSetting, alignment, linkToTests],
   )
   let filteredLines = lines
   if (filterString) {
+    // keep in sync with filterStrings in TestTable
     filteredLines = lines.filter(line =>
-      line.url?.toLowerCase().includes(filterString.toLowerCase()),
+      [line.nodeid, statusStrings[line.status]].some(text =>
+        text.toLowerCase().includes(filterString.toLowerCase()),
+      ),
     )
   }
 
@@ -419,7 +429,7 @@ export function GraphComponent({
     // (up to some sampling error; increase QUADTREE_SAMPLE_INTERVAL to improve this).
     // Once we have the closest line, it's cheap to find the closest report on that line for
     // the actual tooltip contents.
-    const sampledPoints = filteredLines.flatMap(line =>
+    const sampledPoints = linesRef.current.flatMap(line =>
       sampleLinePoints(scalesRef.current!, line),
     )
     quadtreeRef.current = quadtree<SampledPoint>()
@@ -435,6 +445,7 @@ export function GraphComponent({
     height: graphHeight,
     onZoomEnd: rebuildQuadtree,
     onDragEnd: rebuildQuadtree,
+    constrain: transform => scalesRef.current?.constrain(transform) ?? transform,
   })
   const scales = useScales(
     allReports,
@@ -449,8 +460,10 @@ export function GraphComponent({
   )
 
   // if we don't do this, onDragEnd (but not onZoomEnd?!) refers to the `scales` from the previous
-  // render, and our quadtree updates incorrectly.
+  // render, and our quadtree updates incorrectly. The same goes for any lines which changed
+  // during a drag or animation.
   scalesRef.current = scales
+  linesRef.current = filteredLines
 
   const isZoomed = Object.entries(identityZoomState).some(
     ([key, value]) => scales.constrainedTransform[key as keyof ZoomState] !== value,
@@ -482,6 +495,28 @@ export function GraphComponent({
     graphHeight,
   ])
 
+  // whether the pointer has moved more than a small threshold since mousedown, so that
+  // this isn't just an imprecise click
+  const isDrag = (event: React.MouseEvent) => {
+    const start = mouseDownPosRef.current
+    const DRAG_SUPPRESS_PX = 5
+    return (
+      start !== null &&
+      (Math.abs(event.clientX - start.x) > DRAG_SUPPRESS_PX ||
+        Math.abs(event.clientY - start.y) > DRAG_SUPPRESS_PX)
+    )
+  }
+
+  const onClick = (event: React.MouseEvent) => {
+    const suppress = isDrag(event)
+    mouseDownPosRef.current = null
+    if (suppress) return
+
+    if (activeLine && activeLine.url) {
+      navigateOnClick(event, activeLine.url, navigate)
+    }
+  }
+
   return (
     <div
       ref={element => {
@@ -494,7 +529,11 @@ export function GraphComponent({
         width: "100%",
         height: `${GRAPH_HEIGHT}px`,
         userSelect: "none",
-        cursor: activeLine ? "pointer" : boxSelectEnabled ? "crosshair" : "default",
+        cursor: hoveredState?.line.url
+          ? "pointer"
+          : boxSelectEnabled
+            ? "crosshair"
+            : "default",
       }}
       onMouseDown={event => {
         mouseDownPosRef.current = { x: event.clientX, y: event.clientY }
@@ -505,31 +544,16 @@ export function GraphComponent({
         }
       }}
       onDoubleClick={zoom.onDoubleClick}
-      onClick={event => {
-        // If the pointer moved more than a small threshold since mousedown,
-        // treat as a drag and suppress navigation.
-        const start = mouseDownPosRef.current
-        mouseDownPosRef.current = null
-        const DRAG_SUPPRESS_PX = 5
-        if (
-          start &&
-          (Math.abs(event.clientX - start.x) > DRAG_SUPPRESS_PX ||
-            Math.abs(event.clientY - start.y) > DRAG_SUPPRESS_PX)
-        ) {
-          return
-        }
-
-        if (activeLine && activeLine.url) {
-          navigateOnClick(event as any, activeLine.url, navigate)
-        }
-      }}
+      onClick={onClick}
+      onAuxClick={onClick}
       onMouseMove={event => {
         const rect = event.currentTarget.getBoundingClientRect()
         const mouseX = event.clientX - rect.left - GRAPH_MARGIN.left
         const mouseY = event.clientY - rect.top - GRAPH_MARGIN.top
 
-        if (boxSelect.box) {
-          setHoveredState(null)
+        // the quadtree is out of date while dragging
+        if (event.buttons !== 0) {
+          if (isDrag(event)) setHoveredState(null)
           tooltip.hideTooltip("coverage-graph")
           return
         }
@@ -747,11 +771,7 @@ function SinceControl({
   )
 }
 
-export function CoverageGraph({
-  tests,
-  filterString = "",
-  canSeparate = false,
-}: Props) {
+export function CoverageGraph({ tests, filterString = "", isTestPage = false }: Props) {
   let [viewSetting, setWorkerView] = useSetting<WorkerView>(
     "graph_worker_view_test",
     WorkerView.TOGETHER,
@@ -782,7 +802,7 @@ export function CoverageGraph({
   // force view setting to be the default WorkerView.TOGETHER if we're disabled, to avoid
   // confusing people that they can't switch away from the default. Also ignore any saved
   // setting for a view which no longer exists.
-  if (disabled || !canSeparate || viewSetting !== WorkerView.SEPARATE) {
+  if (disabled || !isTestPage || viewSetting !== WorkerView.SEPARATE) {
     viewSetting = WorkerView.TOGETHER
   }
 
@@ -835,12 +855,12 @@ export function CoverageGraph({
                 ]}
               />
               <span className="tooltip__text">
-                Start each worker at zero, or offset it by the total from all workers
-                before it started
+                Start each worker at zero, or offset it by the total from the workers
+                shown here before it started
               </span>
             </span>
           )}
-          {canSeparate && (
+          {isTestPage && (
             <span className="tooltip">
               <Toggle
                 value={viewSetting}
@@ -878,6 +898,7 @@ export function CoverageGraph({
             tests={visibleTests}
             viewSetting={viewSetting}
             alignment={alignment}
+            linkToTests={!isTestPage}
             boxSelectEnabled={boxSelectEnabled && !isMobile}
             filterString={filterString}
           />

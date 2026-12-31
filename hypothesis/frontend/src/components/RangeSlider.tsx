@@ -9,7 +9,8 @@ interface RangeSliderProps {
 }
 
 export function RangeSlider({ min, max, value, onChange, step = 1 }: RangeSliderProps) {
-  const [dragging, setDragging] = useState<"min" | "max" | null>(null)
+  // "either" if the thumbs overlap, until we know which direction to move in
+  const [dragging, setDragging] = useState<"min" | "max" | "either" | null>(null)
   const sliderRef = useRef<HTMLDivElement>(null)
   console.assert(min <= max, `min: ${min} max: ${max}`)
 
@@ -32,16 +33,20 @@ export function RangeSlider({ min, max, value, onChange, step = 1 }: RangeSlider
       0,
       Math.min(100, ((clientX - rect.left) / rect.width) * 100),
     )
-    const rawValue = min + (percent / 100) * range
+    // be exact at either end, whatever the step
+    if (percent === 0 || range === 0) return min
+    if (percent === 100) return max
 
     // Snap to step
-    const steppedValue = Math.round(rawValue / step) * step
+    const steppedValue = min + Math.round(((percent / 100) * range) / step) * step
     return Math.max(min, Math.min(max, steppedValue))
   }
 
   const handleMouseDown = (thumb: "min" | "max") => (event: React.MouseEvent) => {
     event.preventDefault()
-    setDragging(thumb)
+    // the track would choose a thumb itself, which might not be this one
+    event.stopPropagation()
+    setDragging(minValue === maxValue ? "either" : thumb)
   }
 
   const handleMouseMove = (event: MouseEvent) => {
@@ -49,7 +54,14 @@ export function RangeSlider({ min, max, value, onChange, step = 1 }: RangeSlider
 
     const newValue = getValueFromPosition(event.clientX)
 
-    if (dragging === "min") {
+    let thumb = dragging
+    if (thumb === "either") {
+      if (newValue === minValue) return
+      thumb = newValue < minValue ? "min" : "max"
+      setDragging(thumb)
+    }
+
+    if (thumb === "min") {
       onChange([Math.min(newValue, maxValue), maxValue])
     } else {
       onChange([minValue, Math.max(newValue, minValue)])
@@ -67,7 +79,7 @@ export function RangeSlider({ min, max, value, onChange, step = 1 }: RangeSlider
     const minDistance = Math.abs(newValue - minValue)
     const maxDistance = Math.abs(newValue - maxValue)
 
-    if (minDistance < maxDistance) {
+    if (minDistance < maxDistance || newValue < minValue) {
       onChange([Math.min(newValue, maxValue), maxValue])
       setDragging("min")
     } else {

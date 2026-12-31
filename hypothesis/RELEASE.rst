@@ -1,13 +1,36 @@
 RELEASE_TYPE: patch
 
-This patch improves the controls for the coverage graph on the
-:doc:`HypoFuzz </hypofuzz/index>` dashboard:
+This patch improves the :doc:`HypoFuzz </hypofuzz/index>` dashboard, and fixes many bugs.
+
+For the coverage graph:
 
 - You can now show only the workers which were active since a certain date, on both
   the overview and the page for each test.
 - When showing each worker separately, you can now offset each line by the total time
   or inputs from before that worker started, instead of starting them all from zero.
 - We have removed the "Latest" option, which showed a single worker for each test.
+- Filtering the list of tests by path or status now also filters the graph, instead of
+  hiding every line.
+- The colors of each worker now match the legend, and workers with only one report are
+  now visible.
+- Resizing the window no longer changes which part of the graph you've zoomed in to.
 
-This patch also fixes the colors of each worker, which didn't match the legend, and
-some layout problems on small screens.
+For the observations of each test:
+
+- Labels are no longer cut off or shown in the same color as each other, and charts resize
+  with the window.
+- Filtering to e.g. "Passed" now shows every such observation, even if you then remove
+  another filter, and you can filter to ``nan``.
+
+And more generally:
+
+- The dashboard no longer crashes if you rename or move a stateful test, or import one
+  into another file. If we can't load a test, we still show the others.
+- A client which stops responding, such as a suspended laptop, no longer prevents others
+  from getting live updates.
+- Tests are no longer shown as running long after they stopped.
+- Tooltips now show names which contain ``<`` and ``>``, such as ``<lambda>``.
+- The slider on the workers page no longer gets stuck, and keeps up with new data. Each
+  time period now shows at most that much time.
+- We've also fixed several smaller problems with links, rounding, syntax highlighting,
+  and layout on small screens.

@@ -14,7 +14,7 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome"
 import hljs from "highlight.js/lib/core"
 import python from "highlight.js/lib/languages/python"
 import { useEffect, useRef, useState } from "react"
-import { Link, useParams } from "react-router-dom"
+import { Link, useLocation } from "react-router-dom"
 import { Collapsible } from "src/components/Collapsible"
 import { CoverageGraph } from "src/components/graph/CoverageGraph"
 import { StabilityPill } from "src/components/StabilityPill"
@@ -28,7 +28,7 @@ import { Failure, FatalFailure } from "src/types/dashboard"
 import { Test } from "src/types/test"
 import { fetchAvailablePatches, PatchType } from "src/utils/api"
 import { getTestStats } from "src/utils/testStats"
-import { readableNodeid, reHighlight } from "src/utils/utils"
+import { nodeidFromPath, readableNodeid, reHighlight } from "src/utils/utils"
 
 hljs.registerLanguage("python", python)
 
@@ -44,6 +44,22 @@ function FailureStatusPill({ failure }: { failure: Failure }) {
         <></>
       )}
     </span>
+  )
+}
+
+function PythonCode({
+  children,
+  style,
+}: {
+  children: string
+  style?: React.CSSProperties
+}) {
+  // reHighlight skips elements which it has already highlighted, so make a new one
+  // if the code changes
+  return (
+    <code key={children} className="language-python" style={style}>
+      {children}
+    </code>
   )
 }
 
@@ -64,29 +80,29 @@ function FailureCard({ failure }: { failure: Failure }) {
       <div className="failure__item">
         <div className="failure__item__subtitle">Failing input</div>
         <pre>
-          <code className="language-python">{failure.observation.representation}</code>
+          <PythonCode>{failure.observation.representation}</PythonCode>
         </pre>
         <div className="failure__item__subtitle">Traceback</div>
         <pre>
-          <code className="language-python">
-            {failure.observation.metadata.get("traceback")}
-          </code>
+          <PythonCode>{failure.observation.metadata.get("traceback")}</PythonCode>
         </pre>
         {failure.observation.metadata.get("explanation") && (
           <>
             <div className="failure__item__subtitle">Explanation</div>
             <pre>
-              <code>{failure.observation.metadata.get("explanation")}</code>
+              <code key={failure.observation.metadata.get("explanation")}>
+                {failure.observation.metadata.get("explanation")}
+              </code>
             </pre>
           </>
         )}
         <div className="failure__item__subtitle">Reproduction</div>
         <pre>
-          <code className="language-python">
+          <PythonCode>
             {failure.observation.metadata.get("reproduction_decorator") +
               "\n" +
               `def ${readableNodeid(failure.observation.property)}(...): ...`}
-          </code>
+          </PythonCode>
         </pre>
       </div>
     </div>
@@ -100,9 +116,9 @@ function FatalFailureCard({ failure }: { failure: FatalFailure }) {
       <div className="failure__item">
         <div className="failure__item__subtitle">Traceback</div>
         <pre>
-          <code className="language-python" style={{ whiteSpace: "pre-wrap" }}>
+          <PythonCode style={{ whiteSpace: "pre-wrap" }}>
             {failure.traceback}
-          </code>
+          </PythonCode>
         </pre>
       </div>
     </div>
@@ -110,7 +126,7 @@ function FatalFailureCard({ failure }: { failure: FatalFailure }) {
 }
 
 export function TestPage() {
-  const { nodeid } = useParams<{ nodeid: string }>()
+  const nodeid = nodeidFromPath(useLocation().pathname)
   const { tests, testNotFound } = useData(nodeid)
   const containerRef = useRef<HTMLDivElement>(null)
   const [patches, setPatches] = useState<Map<string, PatchType[]> | null>(null)
@@ -293,7 +309,7 @@ export function TestPage() {
           />
         </div>
       </div>
-      <CoverageGraph tests={new Map([[nodeid, test]])} canSeparate />
+      <CoverageGraph tests={new Map([[nodeid, test]])} isTestPage />
       {test.normalFailures.map((failure, index) => (
         <FailureCard key={index} failure={failure} />
       ))}

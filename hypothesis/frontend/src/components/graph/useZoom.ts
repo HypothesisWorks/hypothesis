@@ -13,6 +13,8 @@ interface UseZoomOptions {
   height: number
   onZoomEnd: () => void
   onDragEnd: () => void
+  // keep the graph in bounds
+  constrain: (transform: ZoomState) => ZoomState
 }
 
 interface UseZoomReturn {
@@ -31,8 +33,15 @@ export function useZoom({
   height,
   onZoomEnd = () => {},
   onDragEnd = () => {},
+  constrain,
 }: UseZoomOptions): UseZoomReturn {
   const [transform, setTransformState] = useState<ZoomState>(identityZoomState)
+  // offsets are in pixels, so keep the same data in view when we resize
+  const [previousWidth, setPreviousWidth] = useState(width)
+  if (width !== previousWidth && width > 0) {
+    setPreviousWidth(width)
+    setTransformState({ ...transform, x: transform.x * (width / previousWidth) })
+  }
   const isDragging = useRef(false)
   const lastPointer = useRef({ x: 0, y: 0 })
   const animationRef = useRef<number | null>(null)
@@ -156,7 +165,8 @@ export function useZoom({
           scaleX: prev.scaleX,
           scaleY: prev.scaleY,
         }
-        return newTransform
+        // without this, we would have to drag all the way back before anything moves
+        return constrain(newTransform)
       })
 
       lastPointer.current = { x: e.clientX, y: e.clientY }
