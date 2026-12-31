@@ -3,7 +3,9 @@ import { Features } from "src/tyche/Features"
 import { FilterProvider, useFilters } from "src/tyche/FilterContext"
 import { Filters } from "src/tyche/Filters"
 import { Representation } from "src/tyche/Representation"
+import { Retries } from "src/tyche/Retries"
 import { Summary } from "src/tyche/Summary"
+import { Timing } from "src/tyche/Timing"
 import { Test } from "src/types/test"
 
 export const PRESENT_STRING = "Present"
@@ -83,6 +85,8 @@ function TycheInner({ test }: { test: Test }) {
             observations={observations}
             observationCategory={observationCategory}
           />
+          <Retries observations={observations.filtered} />
+          <Timing observations={observations.filtered} />
           <Representation
             observations={observations}
             observationCategory={observationCategory}

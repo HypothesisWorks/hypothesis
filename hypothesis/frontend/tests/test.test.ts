@@ -1,6 +1,15 @@
 import "src/utils/prototypes"
 
-import { Phase, Report, Status, StatusCounts } from "src/types/dashboard"
+import {
+  Failure,
+  FailureState,
+  FatalFailure,
+  Phase,
+  Report,
+  Status,
+  StatusCounts,
+  TestStatus,
+} from "src/types/dashboard"
 import { Test } from "src/types/test"
 import { expect, test } from "vitest"
 
@@ -113,4 +122,22 @@ test("rebuilding a test is fast if the clock went backwards", { timeout: 2000 },
     linear.add_report("worker", report(i, i < 1500 ? 10_000 + i : i))
   }
   from_workers(linear.reports_by_worker)
+})
+
+test("failures take priority over skips in the status", () => {
+  const failure = (reason: string): [string, Failure] => [
+    reason,
+    new Failure(FailureState.SHRUNK, null as any),
+  ]
+  const status = (
+    failures: Array<[string, Failure]>,
+    fatal: FatalFailure | null = null,
+  ) =>
+    new Test("key", "nodeid", [], [], new Map(failures), fatal, new Map(), null).status
+  const skip = failure("Skipped at test.py:1")
+  const error = failure("ValueError at test.py:2")
+
+  expect(status([skip])).toEqual(TestStatus.SKIPPED_DYNAMICALLY)
+  expect(status([skip, error])).toEqual(TestStatus.FAILED)
+  expect(status([skip], new FatalFailure(""))).toEqual(TestStatus.FAILED_FATALLY)
 })

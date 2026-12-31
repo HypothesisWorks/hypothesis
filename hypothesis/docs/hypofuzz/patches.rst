@@ -1,7 +1,7 @@
 Saving examples as patches
 ==========================
 
-HypoFuzz saves the inputs it finds in the :doc:`Hypothesis database </hypofuzz/database>`, where Hypothesis replays failures but not the rest of what HypoFuzz found. The "Patches" page of the dashboard shows those inputs as patches instead, which add them to your tests as explicit |@example|\ s. You can then commit them, so that every run of your test suite tries them, on every machine.
+HypoFuzz saves the inputs it finds in the :doc:`Hypothesis database </hypofuzz/database>`, where Hypothesis :ref:`replays them <hypofuzz-replay>` if it uses the same database. The "Patches" page of the dashboard also shows those inputs as patches, which add them to your tests as explicit |@example|\ s. You can then commit them, so that every run of your test suite tries them, on every machine.
 
 There are two types of patch:
 

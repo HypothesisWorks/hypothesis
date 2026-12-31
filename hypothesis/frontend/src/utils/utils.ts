@@ -194,6 +194,9 @@ export function navigateOnClick(
   url: string,
   navigate: (path: string) => void,
 ): void {
+  // browsers send auxclick, rather than click, for the middle and right buttons
+  if (event.button === 2) return
+
   // support cmd, ctrl, and middle mouse click to open in a new tab
   if (event.metaKey || event.ctrlKey || event.button === 1) {
     // ideally react router would have a utility to resolve a path to the
@@ -216,7 +219,20 @@ export function navigateOnClick(
 }
 
 export function readableNodeid(nodeid: string): string {
-  return nodeid.split("::").pop() || nodeid
+  // the parameters of a test might also contain ::
+  const parameters = nodeid.indexOf("[", nodeid.indexOf("::"))
+  const separator = nodeid.lastIndexOf("::", parameters === -1 ? Infinity : parameters)
+  return separator === -1 ? nodeid : nodeid.slice(separator + 2) || nodeid
+}
+
+// react-router's useParams also decodes any %2F which is part of the nodeid itself
+export function nodeidFromPath(pathname: string): string | null {
+  const encoded = pathname.match(/\/tests\/([^/]+)\/?$/)?.[1]
+  try {
+    return encoded ? decodeURIComponent(encoded) : null
+  } catch {
+    return null
+  }
 }
 
 export function commonPrefix(strings: string[], delimiter: string = "/"): string {

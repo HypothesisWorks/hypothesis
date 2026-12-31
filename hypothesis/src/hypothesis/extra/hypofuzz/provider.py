@@ -74,8 +74,8 @@ from hypothesis.internal.observability import (
     ObservabilityConfig,
     TestCaseObservation,
 )
+from hypothesis.internal.pytest_helpers import inner_test_digest
 from hypothesis.internal.reflection import (
-    function_digest,
     get_pretty_function_description,
 )
 
@@ -241,15 +241,8 @@ class HypofuzzProvider(PrimitiveProvider):
 
         self.random = Random()
         self.phase: Phase | None = None
-        # there's a subtle bug here: we don't want to defer computation of
-        # database_key until _startup, because by then the _hypothesis_internal_add_digest
-        # added to the shared inner_test function may have been changed to a
-        # parametrization that isn't us. This is only a problem in Hypofuzz since
-        # there's no concurrency like this in Hypothesis (yet?).
-        #
-        # Passing the database key upfront avoids from FuzzTarget avoids this. If
-        # it's not passed, we're being used from Hypothesis, and it's fine to defer
-        # computation.
+        # if this isn't passed, we're being used from Hypothesis rather than by a
+        # FuzzTarget, and compute it in _startup.
         self.database_key: bytes | None = database_key
         self.corpus: Corpus | None = None
         self.db: HypofuzzDatabase | None = None
@@ -265,8 +258,8 @@ class HypofuzzProvider(PrimitiveProvider):
         # don't want to save observations for these, even if they add new coverage
         # (which they probably will, since they were saved as corpus/failures).
         self._loaded_for_replay: set[Choices] = set()
-        # and the shrunk failures, so that we only replay each of them once.
-        self._received_failures: set[Choices] = set()
+        # and the failures, so that we only replay each of them once.
+        self._received_failures: set[tuple[QueuePriority, Choices]] = set()
         # whether the last test case reproduced a failure which has already been
         # shrunk, so there's nothing more for us to do about it.
         self.reproduced_shrunk_failure = False
@@ -334,7 +327,7 @@ class HypofuzzProvider(PrimitiveProvider):
         wrapped_test = current_build_context().wrapped_test
 
         if self.database_key is None:
-            self.database_key = function_digest(wrapped_test.hypothesis.inner_test)  # type: ignore
+            self.database_key = inner_test_digest(wrapped_test.hypothesis.inner_test)  # type: ignore
 
         # TODO this means our nodeid might be different in the
         # @settings(backend="hypofuzz") case (which uses __func__.__name__)
@@ -360,8 +353,7 @@ class HypofuzzProvider(PrimitiveProvider):
                 if observation is None:
                     continue
                 self._enqueue(priority, choices, extra_data=(state, observation, False))
-                if state is FailureState.SHRUNK:
-                    self._received_failures.add(Choices(choices))
+                self._received_failures.add((priority, Choices(choices)))
                 self._loaded_for_replay.add(Choices(choices))
 
         for choices in self.db.corpus.fetch(self.database_key):
@@ -399,9 +391,9 @@ class HypofuzzProvider(PrimitiveProvider):
         # Some worker has found a new covering corpus element, or shrunk a failure.
         # Replay it in this worker.
         #
-        # We ignore failures which are yet to be shrunk, because we can't tell if
-        # the worker which found one is still running. If we find it too then we'll
-        # shrink it ourselves.
+        # We ignore failures which are yet to be shrunk, because the worker which
+        # found one is about to do that. If it's stopped first, then we'll find the
+        # failure when we next refresh.
         if event.type == "save":
             if event.key is DatabaseEventKey.CORPUS:
                 self._receive(QueuePriority.COVERING, event.value)
@@ -420,9 +412,9 @@ class HypofuzzProvider(PrimitiveProvider):
                 return
             self._loaded_for_replay.add(key)
         else:
-            if key in self._received_failures:
+            if (priority, key) in self._received_failures:
                 return
-            self._received_failures.add(key)
+            self._received_failures.add((priority, key))
         self._inbox.append((priority, choices))
 
     def refresh(self) -> None:
@@ -434,10 +426,9 @@ class HypofuzzProvider(PrimitiveProvider):
         assert self.database_key is not None
         for choices in self.db.corpus.fetch(self.database_key):
             self._receive(QueuePriority.COVERING, choices)
-        for choices in self.db.failures(state=FailureState.SHRUNK).fetch(
-            self.database_key
-        ):
-            self._receive(QueuePriority.FAILURE_SHRUNK, choices)
+        for state in [FailureState.SHRUNK, FailureState.UNSHRUNK]:
+            for choices in self.db.failures(state=state).fetch(self.database_key):
+                self._receive(FAILURE_PRIORITIES[state], choices)
 
     def _enqueue_from_inbox(self) -> None:
         assert self.db is not None
@@ -445,14 +436,18 @@ class HypofuzzProvider(PrimitiveProvider):
         while self._inbox:
             priority, choices = self._inbox.popleft()
             extra_data = None
-            if priority is QueuePriority.FAILURE_SHRUNK:
-                state = FailureState.SHRUNK
+            if priority is not QueuePriority.COVERING:
+                state = (
+                    FailureState.SHRUNK
+                    if priority is QueuePriority.FAILURE_SHRUNK
+                    else FailureState.UNSHRUNK
+                )
                 observation = self.db.failure_observations(state=state).fetch(
                     self.database_key, choices
                 )
                 if observation is None:
                     # look again when we next refresh, unless it has been deleted
-                    self._received_failures.discard(Choices(choices))
+                    self._received_failures.discard((priority, Choices(choices)))
                     continue
                 extra_data = (state, observation, True)
             self._enqueue(priority, choices, extra_data=extra_data)

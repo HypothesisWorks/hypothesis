@@ -11,7 +11,7 @@
 import math
 from bisect import bisect_right
 from dataclasses import dataclass, field
-from itertools import pairwise
+from itertools import chain, pairwise
 from typing import TypeVar
 
 from hypothesis.extra.hypofuzz.database import (
@@ -36,7 +36,9 @@ class Test:
     database_key: str
     nodeid: str
     rolling_observations: list[Observation]
-    corpus_observations: list[Observation]
+    # keyed by the hash of their choices. There's usually only one for each, except
+    # while a worker is replacing it.
+    corpus_observations: dict[bytes, list[Observation]]
     failures: dict[str, tuple[FailureState, Observation]]
     fatal_failure: FatalFailure | None
     reports_by_worker: dict[str, list[ReportWithDiff]]
@@ -79,6 +81,10 @@ class Test:
     def database_key_bytes(self) -> bytes:
         return convert_db_key(self.database_key, to="bytes")
 
+    @property
+    def all_corpus_observations(self) -> list[Observation]:
+        return list(chain.from_iterable(self.corpus_observations.values()))
+
     @staticmethod
     def _linear_sort_key(r: ReportWithDiff) -> tuple[float, str]:
         # Ordering linear_reports solely by timestamp_monotonic is not a total
@@ -120,10 +126,8 @@ class Test:
         )
 
         for worker_uuid, reports in self.reports_by_worker.items():
-            assert {r.nodeid for r in reports} == {self.nodeid}, (
-                self.nodeid,
-                {r.nodeid for r in reports},
-            )
+            # this might not be our nodeid, if the test was renamed
+            assert len({r.nodeid for r in reports}) == 1, {r.nodeid for r in reports}
             assert {r.database_key for r in reports} == {self.database_key}, (
                 self.database_key,
                 {r.database_key for r in reports},

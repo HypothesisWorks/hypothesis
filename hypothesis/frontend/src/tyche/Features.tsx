@@ -1,5 +1,6 @@
 import { ObservationCategory } from "src/tyche/FilterContext"
 import { NominalChart, SystemFeature, UserFeature } from "src/tyche/NominalChart"
+import { retriedStrategy } from "src/tyche/observationStats"
 import { TycheSection } from "src/tyche/TycheSection"
 import { Observation } from "src/types/dashboard"
 
@@ -17,10 +18,10 @@ export function Features({
 
   observations.raw.forEach(obs => {
     for (const key of obs.features.keys()) {
-      if (key.startsWith("Retried draw from")) {
-        continue
+      // these are shown in the Retries section instead
+      if (retriedStrategy(key) === null) {
+        featureNames.add(key)
       }
-      featureNames.add(key)
     }
   })
 
@@ -56,11 +57,15 @@ export function Features({
 
   return (
     <TycheSection title="Features">
-      {/* sort for stable display order */}
+      {/* sort for stable display order, with user-defined features first */}
       {Array.from(features)
-        .sortKey(feature => feature.name)
+        .sortKey(feature => [feature.isSystem ? 1 : 0, feature.name])
         .map(feature => (
-          <NominalChart feature={feature} observations={observations} />
+          <NominalChart
+            key={feature.key}
+            feature={feature}
+            observations={observations}
+          />
         ))}
     </TycheSection>
   )

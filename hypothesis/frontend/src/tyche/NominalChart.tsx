@@ -7,8 +7,8 @@ import {
   scaleOrdinal as d3_scaleOrdinal,
 } from "d3-scale"
 import { select as d3_select } from "d3-selection"
-import { Set } from "immutable"
-import { useEffect, useRef } from "react"
+import { is, Set } from "immutable"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Filter, useFilters } from "src/tyche/FilterContext"
 import { TYCHE_COLOR } from "src/tyche/Tyche"
 import { NOT_PRESENT_STRING, PRESENT_STRING } from "src/tyche/Tyche"
@@ -65,15 +65,35 @@ type NominalChartProps = {
 
 const HORIZONTAL_BAR_FEATURE_CUTOFF = 5
 const SELECTION_STROKE_WIDTH = 2.5
+const MAX_LABEL_LENGTH = 16
+// approximate size of the axis labels, in pixels
+const LABEL_CHARACTER_WIDTH = 6
+const LABEL_SPACING = 12
+
+function truncateLabel(value: any): string {
+  const label = `${value}`
+  return label.length > MAX_LABEL_LENGTH
+    ? `${label.slice(0, MAX_LABEL_LENGTH - 1)}…`
+    : label
+}
 
 export function NominalChart({ feature, observations }: NominalChartProps) {
-  const parentRef = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState(0)
+  const parentRef = useCallback((element: HTMLDivElement) => {
+    const resizeObserver = new ResizeObserver(([entry]) =>
+      setWidth(entry.contentRect.width),
+    )
+    resizeObserver.observe(element)
+    return () => resizeObserver.disconnect()
+  }, [])
   const svgRef = useRef<SVGSVGElement>(null)
   const { filters, setFilters } = useFilters()
   const { showTooltip, hideTooltip, moveTooltip } = useTooltip()
 
+  const filterKey = `nominal-${feature.key}`
+
   function getSelectedValues() {
-    const nominalFilters = filters.get(feature.key) || []
+    const nominalFilters = filters.get(filterKey) || []
     if (nominalFilters.length === 0) {
       return Set<string>()
     }
@@ -90,6 +110,8 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
   }
 
   const onValueClick = (value: string) => {
+    // we're about to replace the element which would do this when the mouse leaves it
+    hideTooltip("tyche-nominal")
     let newSelection = Set<string>()
 
     // If clicking the same value that's already selected alone, deselect it
@@ -102,7 +124,7 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
 
     let valueName
     if (newSelection.size === 1) {
-      valueName = newSelection.first()!
+      valueName = `${newSelection.first()}`
     } else {
       valueName = newSelection.map(value => `${value}`).join(" or ")
     }
@@ -115,10 +137,11 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
           valueName,
           (obs: Observation) => {
             return newSelection.some(value => {
-              return value === feature.getValue(obs)
+              // like ===, but NaN is equal to itself
+              return is(value, feature.getValue(obs))
             })
           },
-          `nominal-${feature.key}`,
+          filterKey,
           {
             selectedValues: newSelection,
           },
@@ -127,12 +150,12 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
     }
 
     const newFilters = new Map(filters)
-    newFilters.set(feature.key, nominalFilters)
+    newFilters.set(filterKey, nominalFilters)
     setFilters(newFilters)
   }
 
   useEffect(() => {
-    if (filteredObservations.filtered.length == 0) {
+    if (filteredObservations.filtered.length == 0 || width === 0) {
       return
     }
 
@@ -150,16 +173,25 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
 
     data = new Map(
       [...data.entries()].sortKey(([value, _count]) => {
-        if (value === PRESENT_STRING) return 0
-        if (value === NOT_PRESENT_STRING) return 1
-        return value
+        if (value === PRESENT_STRING) return [0, 0]
+        if (value === NOT_PRESENT_STRING) return [0, 1]
+        // NaN isn't ordered, and numbers aren't ordered relative to strings
+        if (Number.isNaN(value)) return [2, 0]
+        return typeof value === "number" ? [1, value] : [3, `${value}`]
       }),
     )
 
     d3.select(svgRef.current).selectAll("*").remove()
 
-    const width = parentRef.current!.clientWidth
-    const height = distinctRawValues.size < HORIZONTAL_BAR_FEATURE_CUTOFF ? 85 : 170
+    // the size of the longest label, at 45 degrees
+    const labelSize =
+      Math.max(...Array.from(data.keys()).map(value => truncateLabel(value).length)) *
+        LABEL_CHARACTER_WIDTH *
+        Math.SQRT1_2 +
+      LABEL_SPACING
+    const labelMargin = Math.max(30, labelSize)
+    const height =
+      distinctRawValues.size < HORIZONTAL_BAR_FEATURE_CUTOFF ? 85 : 140 + labelMargin
 
     const svg = d3
       .select(svgRef.current)
@@ -170,7 +202,11 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
     const showTooltipHandler = function (event: MouseEvent, d: [string, number]) {
       const [label, count] = d
       showTooltip(
-        `${feature.name}<br>${label}: ${count}`,
+        <>
+          {feature.name}
+          <br />
+          {`${label}: ${count}`}
+        </>,
         event.clientX,
         event.clientY,
         "tyche-nominal",
@@ -189,25 +225,21 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
 
       const x = d3.scaleLinear().domain([0, 1]).range([0, innerWidth])
 
-      let colorScale: (feature: string) => string
-      if (data.has(PRESENT_STRING) || data.has(NOT_PRESENT_STRING)) {
-        colorScale = (feature: string) => {
-          if (feature === PRESENT_STRING) return TYCHE_COLOR.SUCCESS
-          if (feature === NOT_PRESENT_STRING) return TYCHE_COLOR.ERROR
-          return TYCHE_COLOR.PRIMARY
-        }
-      } else {
-        colorScale = d3
-          .scaleOrdinal<string>()
-          // use raw values so the coloring doesn't change as we drill down
-          .domain(distinctRawValues)
-          .range([
-            TYCHE_COLOR.PRIMARY,
-            TYCHE_COLOR.ACCENT,
-            TYCHE_COLOR.ACCENT2,
-            TYCHE_COLOR.ACCENT3,
-            TYCHE_COLOR.ACCENT4,
-          ])
+      const valueColorScale = d3
+        .scaleOrdinal<string>()
+        // use raw values so the coloring doesn't change as we drill down
+        .domain(distinctRawValues.subtract([PRESENT_STRING, NOT_PRESENT_STRING]))
+        .range([
+          TYCHE_COLOR.PRIMARY,
+          TYCHE_COLOR.ACCENT,
+          TYCHE_COLOR.ACCENT2,
+          TYCHE_COLOR.ACCENT3,
+          TYCHE_COLOR.ACCENT4,
+        ])
+      const colorScale = (feature: string) => {
+        if (feature === PRESENT_STRING) return TYCHE_COLOR.SUCCESS
+        if (feature === NOT_PRESENT_STRING) return TYCHE_COLOR.ERROR
+        return valueColorScale(feature)
       }
 
       const g = svg
@@ -260,6 +292,7 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
           .text(value)
           .style("font-size", "14px")
           .style("font-weight", "bold")
+          .style("pointer-events", "none") // clicking the label selects the bar
         xAccumulator += barWidth
       })
 
@@ -275,7 +308,12 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
         .style("font-size", "13px")
     } else {
       // add some margin inset for the graph proper so the axes don't get cut off
-      const margin = { top: 5, right: 5, bottom: 30, left: 10 }
+      const margin = {
+        top: 5,
+        right: 5,
+        bottom: labelMargin,
+        left: Math.max(45, labelSize),
+      }
       const innerWidth = width - margin.left - margin.right
       const innerHeight = height - margin.top - margin.bottom
 
@@ -284,6 +322,9 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
         .domain(Array.from(data.keys()))
         .range([0, innerWidth])
         .padding(0.2)
+
+      // skip labels which would overlap
+      const labelInterval = Math.ceil((data.size * LABEL_SPACING) / innerWidth)
 
       const y = d3
         .scaleLinear()
@@ -339,7 +380,12 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
 
       g.append("g")
         .attr("transform", `translate(0,${innerHeight})`)
-        .call(d3.axisBottom(x))
+        .call(
+          d3
+            .axisBottom(x)
+            .tickValues(x.domain().filter((_, index) => index % labelInterval === 0))
+            .tickFormat(truncateLabel),
+        )
         .selectAll("text")
         .attr("transform", "rotate(-45)")
         .style("text-anchor", "end")
@@ -347,8 +393,8 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
       g.append("g").call(
         d3
           .axisLeft(y)
-          .ticks(7)
-          .tickFormat(d => Math.round(Number(d)).toString()),
+          .tickValues(y.ticks(7).filter(Number.isInteger))
+          .tickFormat(d => d.toString()),
       )
 
       g.append("text")
@@ -367,6 +413,7 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
     onValueClick,
     selectedValues,
     showTooltip,
+    width,
   ])
 
   if (filteredObservations.filtered.length == 0) {
@@ -386,7 +433,15 @@ export function NominalChart({ feature, observations }: NominalChartProps) {
         )}
         <span className="tyche__nominal__feature__text">{feature.name}</span>
       </div>
-      <div ref={parentRef} className="tyche__nominal__chart">
+      <div
+        ref={parentRef}
+        className="tyche__nominal__chart"
+        // if we redraw the chart under the cursor, the old bar never gets a mouseleave
+        onMouseMove={event => {
+          if (!(event.target instanceof SVGRectElement)) hideTooltip("tyche-nominal")
+        }}
+        onMouseLeave={() => hideTooltip("tyche-nominal")}
+      >
         <svg ref={svgRef} style={{ width: "100%" }}></svg>
       </div>
     </div>

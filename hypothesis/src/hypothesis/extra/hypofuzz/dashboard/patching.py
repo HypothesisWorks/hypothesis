@@ -48,9 +48,9 @@ _compute_lock = threading.Lock()
 # nodeid: function. Several nodeids can share a function, if it's parametrized or
 # inherited, and then they also share a patch.
 FUNCTIONS: dict[str, Any] = {}
-# function: {observation_type: {key: representation}}. The key is the representation
-# for covering examples, and (nodeid, status_reason) for failing examples so that we
-# only keep the latest for each distinct failure.
+# function: {observation_type: {key: representation}}. The key is (nodeid,
+# representation) for covering examples, and (nodeid, status_reason) for failing
+# examples so that we only keep the latest for each distinct failure.
 EXAMPLES: dict[Any, dict[ObservationTypeT, dict[Any, str]]] = defaultdict(
     lambda: {"covering": {}, "failing": {}}
 )
@@ -76,9 +76,12 @@ def add_patch(
 ) -> None:
     representation = observation.representation
     key = (
-        representation
-        if observation_type == "covering"
-        else (nodeid, observation.status_reason)
+        nodeid,
+        (
+            representation
+            if observation_type == "covering"
+            else observation.status_reason
+        ),
     )
     with _lock:
         FUNCTIONS[nodeid] = test_function
@@ -86,17 +89,20 @@ def add_patch(
     _queue.put((test_function, nodeid, observation, observation_type))
 
 
-def discard_fixed_failures(nodeid: str, status_reasons: Container[str]) -> None:
-    """Forget any failures of this test which aren't in ``status_reasons``."""
+def discard_examples(
+    nodeid: str, observation_type: ObservationTypeT, *, keep: Container[str]
+) -> None:
+    """Forget any examples of this test and type which aren't in ``keep``: the
+    representations of covering examples, or status_reasons of failing examples."""
     with _lock:
         if nodeid not in FUNCTIONS:
             return
-        failing = EXAMPLES[FUNCTIONS[nodeid]]["failing"]
-        for key in list(failing):
-            if key[0] == nodeid and key[1] not in status_reasons:
-                del failing[key]
-        if not any(key[0] == nodeid for key in failing):
-            AVAILABLE[nodeid].discard("failing")
+        examples = EXAMPLES[FUNCTIONS[nodeid]][observation_type]
+        for key in list(examples):
+            if key[0] == nodeid and key[1] not in keep:
+                del examples[key]
+        if not any(key[0] == nodeid for key in examples):
+            AVAILABLE[nodeid].discard(observation_type)
 
 
 def _get_triple(
@@ -136,7 +142,11 @@ def _check_for_patch(
     triple = _get_triple(test_function, examples, observation_type)
     if _format_patch([triple], observation_type) is not None:
         with _lock:
-            AVAILABLE[nodeid].add(observation_type)
+            # it might have been discarded while it was in the queue
+            if any(
+                key[0] == nodeid for key in EXAMPLES[test_function][observation_type]
+            ):
+                AVAILABLE[nodeid].add(observation_type)
 
 
 def _worker() -> None:

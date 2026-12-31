@@ -8,10 +8,14 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import contextlib
 import dataclasses
 import json
+import math
 from typing import Any
 
+import anyio
+from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 from starlette.routing import WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
@@ -22,6 +26,8 @@ from hypothesis.extra.hypofuzz.dashboard.models import (
     AddTestsEvent,
     DashboardEventT,
     DashboardEventType,
+    ObservationType,
+    RemoveCorpusObservationsEvent,
     SetStatusEvent,
     TestLoadFinishedEvent,
     dashboard_failures,
@@ -30,7 +36,17 @@ from hypothesis.extra.hypofuzz.dashboard.models import (
     dashboard_report,
 )
 from hypothesis.extra.hypofuzz.dashboard.test import Test
-from hypothesis.extra.hypofuzz.database import HypofuzzEncoder, ReportWithDiff
+from hypothesis.extra.hypofuzz.database import (
+    HypofuzzEncoder,
+    Observation,
+    ReportWithDiff,
+)
+
+# keep in sync with DataProvider.tsx
+CLOSE_NOT_FOUND = 4404
+
+# How long in seconds to wait for a client to accept a message, before we give up on it.
+SEND_TIMEOUT = 60
 
 websockets: set["HypofuzzWebsocket"] = set()
 
@@ -70,23 +86,56 @@ def _sample_reports(
     return by_worker
 
 
-class HypofuzzWebsocket:
+class Outbox:
+    """Sends messages to a client from a separate task, so that a client which has
+    stopped reading, such as a suspended laptop, doesn't delay the others."""
+
     def __init__(self, websocket: WebSocket) -> None:
         self.websocket = websocket
+        self._sending_since: float | None = None
+        self._send: MemoryObjectSendStream[str]
+        self._receive: MemoryObjectReceiveStream[str]
+        self._send, self._receive = anyio.create_memory_object_stream(math.inf)
 
-    async def accept(self) -> None:
-        await self.websocket.accept()
+    async def send_text(self, text: str) -> None:
+        if (
+            self._sending_since is not None
+            and anyio.current_time() - self._sending_since > SEND_TIMEOUT
+        ):
+            # Don't use any more memory for this client. If it starts reading again,
+            # we close the connection so that it reconnects and gets the latest state.
+            self._send.close()
+            while self._receive.statistics().current_buffer_used:
+                self._receive.receive_nowait()
+        # raises an exception if closed
+        await self._send.send(text)
 
-    async def receive_json(self) -> None:
-        await self.websocket.receive_json()
+    async def run(self) -> None:
+        async with self._send, self._receive:
+            async for text in self._receive:
+                self._sending_since = anyio.current_time()
+                try:
+                    await self.websocket.send_text(text)
+                except Exception:
+                    # The client went away before we noticed. How we're told depends
+                    # on the server and its version, and it's no reason to stop.
+                    return
+                self._sending_since = None
+            # we gave up on this client, but it's reading again
+            with contextlib.suppress(Exception):
+                await self.websocket.close()
+
+
+class HypofuzzWebsocket:
+    def __init__(self, websocket: WebSocket | Outbox) -> None:
+        self.websocket = websocket
 
     async def send_json(self, data: Any) -> None:
         text = json.dumps(data, cls=HypofuzzEncoder)
         try:
             await self.websocket.send_text(text)
         except Exception:
-            # The client went away before we noticed. How we're told depends
-            # on the server and its version, and it's no reason to stop.
+            # the client went away, or we gave up on it
             websockets.discard(self)
 
     async def send_event(self, event: DashboardEventT) -> None:
@@ -98,9 +147,6 @@ class HypofuzzWebsocket:
             },
         }
         await self.send_json(data)
-
-    async def on_connect(self) -> None:
-        pass
 
     async def send_tests(self, tests: dict[str, Test]) -> None:
         raise NotImplementedError
@@ -155,19 +201,28 @@ class OverviewWebsocket(HypofuzzWebsocket):
 
     async def on_event(self, event: DashboardEventT) -> None:
         # skip observations to the websocket page
-        if event.type in [DashboardEventType.ADD_OBSERVATIONS]:
+        if event.type in [
+            DashboardEventType.ADD_OBSERVATIONS,
+            DashboardEventType.REMOVE_CORPUS_OBSERVATIONS,
+        ]:
             return
         await self.send_event(event)
 
 
 class TestWebsocket(HypofuzzWebsocket):
-    def __init__(self, websocket: WebSocket, nodeid: str) -> None:
+    def __init__(self, websocket: WebSocket | Outbox, nodeid: str) -> None:
         super().__init__(websocket)
         self.nodeid = nodeid
+        self._sent_test = False
+        # the types of observation which we've sent, or started to
+        self._sent_observations: set[ObservationType] = set()
 
     async def send_tests(self, tests: dict[str, Test]) -> None:
-        if self.nodeid not in tests:
+        # We might connect while this test is loading, and then be asked to send it both
+        # by websocket_route and once it has loaded. The client would show it twice.
+        if self.nodeid not in tests or self._sent_test:
             return
+        self._sent_test = True
         test = tests[self.nodeid]
         # send the test first
         test_data = AddTestsEvent(
@@ -199,27 +254,33 @@ class TestWebsocket(HypofuzzWebsocket):
             await self.send_event(report_event)
 
         # then its observations.
-        for obs_type, observations in [
-            ("rolling", test.rolling_observations),
-            ("corpus", test.corpus_observations),
-        ]:
-            await self.send_event(
-                AddObservationsEvent(
-                    nodeid=self.nodeid,
-                    observation_type=obs_type,  # type: ignore
-                    observations=[dashboard_observation(obs) for obs in observations],
-                )
-            )
+        await self._send_observations("rolling", test.rolling_observations)
+        # look this up only once we've sent the last one, since it might have changed
+        await self._send_observations("corpus", test.all_corpus_observations)
 
         await broadcast_event(TestLoadFinishedEvent(nodeids=[self.nodeid]))
+
+    async def _send_observations(
+        self, observation_type: ObservationType, observations: list[Observation]
+    ) -> None:
+        self._sent_observations.add(observation_type)
+        await self.send_event(
+            AddObservationsEvent(
+                nodeid=self.nodeid,
+                observation_type=observation_type,
+                observations=[dashboard_observation(obs) for obs in observations],
+            )
+        )
 
     async def on_event(self, event: DashboardEventT) -> None:
         # we only send these events for test websockets
         if event.type not in [
             DashboardEventType.ADD_REPORTS,
             DashboardEventType.ADD_OBSERVATIONS,
+            DashboardEventType.REMOVE_CORPUS_OBSERVATIONS,
             DashboardEventType.ADD_FAILURES,
             DashboardEventType.SET_FAILURES,
+            DashboardEventType.SET_FATAL_FAILURE,
             DashboardEventType.TEST_LOAD_FINISHED,
         ]:
             return
@@ -233,6 +294,14 @@ class TestWebsocket(HypofuzzWebsocket):
             if event.nodeid != self.nodeid:
                 return
 
+        # send_tests will include these changes when it gets to these observations
+        if isinstance(event, AddObservationsEvent):
+            if event.observation_type not in self._sent_observations:
+                return
+        elif isinstance(event, RemoveCorpusObservationsEvent):
+            if "corpus" not in self._sent_observations:
+                return
+
         await self.send_event(event)
 
 
@@ -244,27 +313,37 @@ async def broadcast_event(event: DashboardEventT) -> None:
 
 async def websocket_route(websocket: WebSocket) -> None:
     assert state.db is not None
+    assert state.COLLECTION_RESULT is not None
 
     nodeid = websocket.query_params.get("nodeid")
-    if nodeid is not None and nodeid not in state.TESTS:
-        # requesting a test page that doesn't exist
+    if nodeid is not None and not any(
+        target.nodeid == nodeid for target in state.COLLECTION_RESULT.fuzz_targets
+    ):
+        # requesting a test page that doesn't exist. Tell the client not to retry,
+        # which it can only see if we accept the connection first.
+        await websocket.accept()
+        await websocket.close(code=CLOSE_NOT_FOUND)
         return
 
+    outbox = Outbox(websocket)
     hypofuzz_websocket: HypofuzzWebsocket = (
-        TestWebsocket(websocket, nodeid)
+        TestWebsocket(outbox, nodeid)
         if nodeid is not None
-        else OverviewWebsocket(websocket)
+        else OverviewWebsocket(outbox)
     )
-    await hypofuzz_websocket.accept()
+    await websocket.accept()
     websockets.add(hypofuzz_websocket)
 
-    await hypofuzz_websocket.on_connect()
-    await hypofuzz_websocket.send_tests(state.TESTS)
-
     try:
-        while True:
-            await hypofuzz_websocket.receive_json()
-    except WebSocketDisconnect:
+        async with anyio.create_task_group() as task_group:
+            task_group.start_soon(outbox.run)
+            await hypofuzz_websocket.send_tests(state.TESTS)
+            try:
+                while True:
+                    await websocket.receive_json()
+            except WebSocketDisconnect:
+                task_group.cancel_scope.cancel()
+    finally:
         websockets.discard(hypofuzz_websocket)
 
 

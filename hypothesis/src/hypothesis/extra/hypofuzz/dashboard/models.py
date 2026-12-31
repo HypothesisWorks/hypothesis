@@ -90,6 +90,7 @@ class DashboardEventType(IntEnum):
     SET_FAILURES = 6
     TEST_LOAD_FINISHED = 7
     SET_FATAL_FAILURE = 8
+    REMOVE_CORPUS_OBSERVATIONS = 9
 
 
 ObservationType = Literal["rolling", "corpus"]
@@ -133,6 +134,13 @@ class AddObservationsEvent(DashboardEvent):
 
 
 @dataclass
+class RemoveCorpusObservationsEvent(DashboardEvent):
+    type = DashboardEventType.REMOVE_CORPUS_OBSERVATIONS
+    nodeid: str
+    observations: list[DashboardObservation]
+
+
+@dataclass
 class AddFailuresEvent(DashboardEvent):
     type = DashboardEventType.ADD_FAILURES
     nodeid: str
@@ -170,6 +178,7 @@ DashboardEventT = (
     AddTestsEvent
     | AddReportsEvent
     | AddObservationsEvent
+    | RemoveCorpusObservationsEvent
     | AddFailuresEvent
     | SetFailuresEvent
     | SetStatusEvent
@@ -219,7 +228,7 @@ def dashboard_test(test: Test) -> DashboardTest:
             dashboard_observation(obs) for obs in test.rolling_observations
         ],
         "corpus_observations": [
-            dashboard_observation(obs) for obs in test.corpus_observations
+            dashboard_observation(obs) for obs in test.all_corpus_observations
         ],
         "failures": dashboard_failures(test.failures),
         "fatal_failure": (

@@ -249,6 +249,21 @@ def test_Generator(x: typing.Generator[Elem, None, ElemValue]):
         assert isinstance(stop.value, ElemValue)
 
 
+@pytest.mark.skipif(sys.version_info < (3, 13), reason="PEP 696 defaults")
+@pytest.mark.parametrize("args", [int, (int, None)])
+@pytest.mark.parametrize("typ", [collections.abc.Generator, typing.Generator])
+def test_generator_with_default_type_args(typ, args):
+    @given(from_type(typ[args]))
+    def inner(gen):
+        try:
+            while True:
+                assert isinstance(next(gen), int)
+        except StopIteration as stop:
+            assert stop.value is None
+
+    inner()
+
+
 def test_Optional_minimises_to_None():
     assert minimal(from_type(typing.Optional[int]), lambda ex: True) is None
 
@@ -1475,3 +1490,10 @@ def test_issue_4194_regression():
         temp_registered(typing.ForwardRef("A"), st.integers()),
     ):
         find_any(st.from_type(A))
+
+
+@pytest.mark.skipif(sys.version_info[:2] < (3, 15), reason="new builtin in 3.15")
+def test_sentinel_names_are_identifiers():
+    assert_all_examples(
+        from_type(builtins.sentinel), lambda x: x.__name__.isidentifier()
+    )

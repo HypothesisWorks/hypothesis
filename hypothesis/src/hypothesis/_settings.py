@@ -935,7 +935,8 @@ class settings(metaclass=settingsMeta):
         Hypothesis divides tests into logically distinct phases.
 
         - |Phase.explicit|: Running |explicit examples| from |@example|.
-        - |Phase.reuse|: Running |test cases| from the database which previously failed.
+        - |Phase.reuse|: Running |test cases| from the database which previously failed,
+          and then any covering |test cases| found by :doc:`HypoFuzz </hypofuzz/index>`.
         - |Phase.generate|: Generating new random test cases.
         - |Phase.target|: Mutating test cases for :ref:`targeted property-based
           testing <targeted>`. Requires |Phase.generate|.

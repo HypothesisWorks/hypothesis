@@ -2,13 +2,8 @@ import { ScaleContinuousNumeric } from "d3-scale"
 import { scaleLinear as d3_scaleLinear, scaleSymlog as d3_scaleSymlog } from "d3-scale"
 
 import { max } from "../../utils/utils"
+import { identityZoomState, zoomScale, ZoomState } from "./transform"
 import { GraphReport } from "./types"
-
-interface ZoomState {
-  x: number
-  y: number
-  scaleX: number
-}
 
 export interface ScaleBounds {
   xMin?: number
@@ -16,8 +11,6 @@ export interface ScaleBounds {
   yMin?: number
   yMax?: number
 }
-
-const identityZoomState: ZoomState = { x: 0, y: 0, scaleX: 1 }
 
 function getConstrainedTransform({
   zoomState,
@@ -63,15 +56,15 @@ function getConstrainedTransform({
 
     if (
       bounds.yMin !== undefined &&
-      baseY.invert(rangeBottom - constrained.y) < bounds.yMin
+      baseY.invert((rangeBottom - constrained.y) / constrained.scaleY) < bounds.yMin
     ) {
-      constrained.y = rangeBottom - baseY(bounds.yMin)
+      constrained.y = rangeBottom - baseY(bounds.yMin) * constrained.scaleY
     }
     if (
       bounds.yMax !== undefined &&
-      baseY.invert(rangeTop - constrained.y) > bounds.yMax
+      baseY.invert((rangeTop - constrained.y) / constrained.scaleY) > bounds.yMax
     ) {
-      constrained.y = rangeTop - baseY(bounds.yMax)
+      constrained.y = rangeTop - baseY(bounds.yMax) * constrained.scaleY
     }
   }
 
@@ -102,32 +95,16 @@ export function useScales(
     .range([0, width])
 
   const baseY = (scaleSettingY === "log" ? d3_scaleSymlog() : d3_scaleLinear())
-    .domain([0, max(data.map(r => yValue(r))) || 0])
+    .domain([0, max(data.map(r => yValue(r))) || 1])
     .range([height, 0])
 
-  const constrainedTransform = getConstrainedTransform({
-    zoomState,
-    bounds,
-    baseX,
-    baseY,
-  })
+  const constrain = (zoomState: ZoomState) =>
+    getConstrainedTransform({ zoomState, bounds, baseX, baseY })
+  const constrainedTransform = constrain(zoomState)
 
-  // Apply horizontal zoom and translation
-  const originalXRange = baseX.range()
-  const viewportX = baseX
-    .copy()
-    .range([
-      originalXRange[0] * constrainedTransform.scaleX + constrainedTransform.x,
-      originalXRange[1] * constrainedTransform.scaleX + constrainedTransform.x,
-    ])
-
-  // Only apply translation to Y scale, not scaling - for horizontal-only zoom
-  const viewportY = baseY
-    .copy()
-    .range([
-      baseY.range()[0] + constrainedTransform.y,
-      baseY.range()[1] + constrainedTransform.y,
-    ])
+  const { x, y, scaleX, scaleY } = constrainedTransform
+  const viewportX = zoomScale(baseX, x, scaleX)
+  const viewportY = zoomScale(baseY, y, scaleY)
 
   return {
     xValue,
@@ -136,6 +113,7 @@ export function useScales(
     baseY,
     viewportX,
     viewportY,
+    constrain,
     constrainedTransform,
   }
 }

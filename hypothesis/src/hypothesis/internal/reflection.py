@@ -79,7 +79,7 @@ def _clean_source(src: str) -> bytes:
     return "\n".join(x.rstrip() for x in src.splitlines() if x.rstrip()).encode()
 
 
-def function_digest(function: Any) -> bytes:
+def function_digest(function: Any, *, extra: bytes = b"") -> bytes:
     """Returns a string that is stable across multiple invocations across
     multiple processes and is prone to changing significantly in response to
     minor changes to the function.
@@ -104,14 +104,18 @@ def function_digest(function: Any) -> bytes:
     try:
         # This is additional to the source code because it can include the effects
         # of decorators, or of post-hoc assignment to the .__signature__ attribute.
-        hasher.update(repr(get_signature(function)).encode())
+        # Reprs of e.g. default values or ForwardRef owners may contain memory
+        # addresses, which we strip because they differ between processes.
+        sig = re.sub(r" at 0x[0-9a-fA-F]+", "", repr(get_signature(function)))
+        hasher.update(sig.encode())
     except Exception:
         pass
     try:
-        # We set this in order to distinguish e.g. @pytest.mark.parametrize cases.
+        # We set this in order to distinguish stateful tests.
         hasher.update(function._hypothesis_internal_add_digest)
     except AttributeError:
         pass
+    hasher.update(extra)
     return hasher.digest()
 
 

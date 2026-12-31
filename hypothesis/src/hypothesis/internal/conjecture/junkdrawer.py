@@ -17,7 +17,6 @@ import atexit
 import gc
 import itertools
 import sys
-import time
 import warnings
 from array import ArrayType
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -32,6 +31,10 @@ from typing import (
     overload,
 )
 
+from hypothesis._native.internal.conjecture.junkdrawer import (
+    gc_callback,
+    gc_callback_time,
+)
 from hypothesis.errors import HypothesisWarning
 from hypothesis.internal.floats import float_to_int
 
@@ -472,12 +475,7 @@ def find_integer(f: Callable[[int], bool]) -> int:
 
 
 _gc_initialized = False
-_gc_start: float = 0
 _gc_cumulative_time: float = 0
-
-# Since gc_callback potentially runs in test context, and perf_counter
-# might be monkeypatched, we store a reference to the real one.
-_perf_counter = time.perf_counter
 
 
 def remove_gc_callback(
@@ -510,36 +508,12 @@ def gc_cumulative_time() -> float:
                 gc.hooks.on_gc_collect_step = hook
         elif hasattr(gc, "callbacks"):  # pragma: no branch
             # CPython
-            def gc_callback(
-                phase: Literal["start", "stop"], info: dict[str, int]
-            ) -> None:
-                global _gc_start, _gc_cumulative_time
-                try:
-                    now = _perf_counter()
-                    if phase == "start":
-                        _gc_start = now
-                    elif phase == "stop" and _gc_start > 0:
-                        _gc_cumulative_time += now - _gc_start  # pragma: no cover # ??
-                except RecursionError:  # pragma: no cover
-                    # Avoid flakiness via UnraisableException, which is caught and
-                    # warned by pytest. The actual callback (this function) is
-                    # validated to never trigger a RecursionError itself when
-                    # when called by gc.collect.
-                    # Anyway, we should hit the same error on "start"
-                    # and "stop", but to ensure we don't get out of sync we just
-                    # signal that there is no matching start.
-                    _gc_start = 0
-                    return
-
             gc.callbacks.insert(0, gc_callback)
-            # Remove our callback at interpreter exit so gc.callbacks does not
-            # keep junkdrawer's globals (including pytest's AssertionRewritingHook
-            # __loader__ and its reference to Config/Session) alive past shutdown.
             atexit.register(remove_gc_callback, gc_callback)
 
         _gc_initialized = True
 
-    return _gc_cumulative_time
+    return _gc_cumulative_time + gc_callback_time()
 
 
 def exclude_from_timing(duration: float) -> None:

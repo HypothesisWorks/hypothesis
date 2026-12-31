@@ -547,8 +547,12 @@ class RuleBasedStateMachine(metaclass=StateMachineMeta):
             ):
                 output(f"state.{name}()")
             start = time.perf_counter()
+            start_gc = gc_cumulative_time()
             result = invar.function(self)
-            runtimes[f"execute:invariant:{name}"] += time.perf_counter() - start
+            in_gctime = gc_cumulative_time() - start_gc
+            runtimes[f"execute:invariant:{name}"] += (
+                time.perf_counter() - start - in_gctime
+            )
             if result is not None:
                 fail_health_check(
                     settings,

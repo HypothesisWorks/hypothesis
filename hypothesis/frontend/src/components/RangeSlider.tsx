@@ -9,7 +9,8 @@ interface RangeSliderProps {
 }
 
 export function RangeSlider({ min, max, value, onChange, step = 1 }: RangeSliderProps) {
-  const [dragging, setDragging] = useState<"min" | "max" | null>(null)
+  // "either" if the thumbs overlap, until we know which direction to move in
+  const [dragging, setDragging] = useState<"min" | "max" | "either" | null>(null)
   const sliderRef = useRef<HTMLDivElement>(null)
   console.assert(min <= max, `min: ${min} max: ${max}`)
 
@@ -32,42 +33,53 @@ export function RangeSlider({ min, max, value, onChange, step = 1 }: RangeSlider
       0,
       Math.min(100, ((clientX - rect.left) / rect.width) * 100),
     )
-    const rawValue = min + (percent / 100) * range
+    // be exact at either end, whatever the step
+    if (percent === 0 || range === 0) return min
+    if (percent === 100) return max
 
     // Snap to step
-    const steppedValue = Math.round(rawValue / step) * step
+    const steppedValue = min + Math.round(((percent / 100) * range) / step) * step
     return Math.max(min, Math.min(max, steppedValue))
   }
 
-  const handleMouseDown = (thumb: "min" | "max") => (event: React.MouseEvent) => {
+  const handlePointerDown = (thumb: "min" | "max") => (event: React.PointerEvent) => {
     event.preventDefault()
-    setDragging(thumb)
+    // the track would choose a thumb itself, which might not be this one
+    event.stopPropagation()
+    setDragging(minValue === maxValue ? "either" : thumb)
   }
 
-  const handleMouseMove = (event: MouseEvent) => {
+  const handlePointerMove = (event: PointerEvent) => {
     if (!dragging) return
 
     const newValue = getValueFromPosition(event.clientX)
 
-    if (dragging === "min") {
+    let thumb = dragging
+    if (thumb === "either") {
+      if (newValue === minValue) return
+      thumb = newValue < minValue ? "min" : "max"
+      setDragging(thumb)
+    }
+
+    if (thumb === "min") {
       onChange([Math.min(newValue, maxValue), maxValue])
     } else {
       onChange([minValue, Math.max(newValue, minValue)])
     }
   }
 
-  const handleMouseUp = () => {
+  const handlePointerUp = () => {
     setDragging(null)
   }
 
-  const handleTrackMouseDown = (event: React.MouseEvent) => {
+  const handleTrackPointerDown = (event: React.PointerEvent) => {
     if (dragging) return
 
     const newValue = getValueFromPosition(event.clientX)
     const minDistance = Math.abs(newValue - minValue)
     const maxDistance = Math.abs(newValue - maxValue)
 
-    if (minDistance < maxDistance) {
+    if (minDistance < maxDistance || newValue < minValue) {
       onChange([Math.min(newValue, maxValue), maxValue])
       setDragging("min")
     } else {
@@ -78,15 +90,17 @@ export function RangeSlider({ min, max, value, onChange, step = 1 }: RangeSlider
 
   useEffect(() => {
     if (dragging) {
-      document.addEventListener("mousemove", handleMouseMove)
-      document.addEventListener("mouseup", handleMouseUp)
+      document.addEventListener("pointermove", handlePointerMove)
+      document.addEventListener("pointerup", handlePointerUp)
+      document.addEventListener("pointercancel", handlePointerUp)
       return () => {
-        document.removeEventListener("mousemove", handleMouseMove)
-        document.removeEventListener("mouseup", handleMouseUp)
+        document.removeEventListener("pointermove", handlePointerMove)
+        document.removeEventListener("pointerup", handlePointerUp)
+        document.removeEventListener("pointercancel", handlePointerUp)
       }
     }
     return () => {}
-  }, [dragging, handleMouseMove, handleMouseUp])
+  }, [dragging, handlePointerMove, handlePointerUp])
 
   return (
     <div className="range-slider">
@@ -94,7 +108,7 @@ export function RangeSlider({ min, max, value, onChange, step = 1 }: RangeSlider
         <div
           ref={sliderRef}
           className="range-slider__track"
-          onMouseDown={handleTrackMouseDown}
+          onPointerDown={handleTrackPointerDown}
         >
           <div
             className="range-slider__range"
@@ -109,7 +123,7 @@ export function RangeSlider({ min, max, value, onChange, step = 1 }: RangeSlider
               left: `${minPercent}%`,
               zIndex: zIndexMin,
             }}
-            onMouseDown={handleMouseDown("min")}
+            onPointerDown={handlePointerDown("min")}
           />
           <div
             className={`range-slider__thumb range-slider__thumb--max`}
@@ -117,7 +131,7 @@ export function RangeSlider({ min, max, value, onChange, step = 1 }: RangeSlider
               left: `${maxPercent}%`,
               zIndex: zIndexMax,
             }}
-            onMouseDown={handleMouseDown("max")}
+            onPointerDown={handlePointerDown("max")}
           />
         </div>
       </div>

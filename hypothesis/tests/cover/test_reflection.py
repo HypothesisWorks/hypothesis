@@ -244,6 +244,31 @@ def test_digest_returns_the_same_value_for_two_calls():
     )
 
 
+def test_digest_ignores_memory_addresses_in_signature():
+    def make():
+        def f(x=object()):
+            pass
+
+        return f
+
+    f, g = make(), make()
+    assert repr(get_signature(f)) != repr(get_signature(g))
+    assert function_digest(f) == function_digest(g)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="lazy annotations")
+def test_digest_ignores_forwardref_owner_address():
+    def make():
+        def f(x: dict[str, UndefinedName]):  # noqa: F821
+            pass
+
+        return f
+
+    f, g = make(), make()
+    assert repr(get_signature(f)) != repr(get_signature(g))
+    assert function_digest(f) == function_digest(g)
+
+
 def test_can_digest_a_built_in_function():
     import math
 

@@ -987,7 +987,7 @@ if sys.version_info[:2] < (3, 14):
 if sys.version_info[:2] >= (3, 15):
     _global_type_lookup[builtins.sentinel] = st.builds(  # type: ignore
         builtins.sentinel,  # type: ignore
-        st.text(),
+        st.text().filter(str.isidentifier),
     )
 
 
@@ -1291,7 +1291,8 @@ class GeneratorStrategy(st.SearchStrategy):
 
 @register(typing.Generator, GeneratorStrategy(st.none(), st.none()))
 def resolve_Generator(thing):
-    yields, _, returns = thing.__args__
+    # The send and return types default to None since Python 3.13
+    yields, _, returns = (*thing.__args__, type(None), type(None))[:3]
     return GeneratorStrategy(st.from_type(yields), st.from_type(returns))
 
 
