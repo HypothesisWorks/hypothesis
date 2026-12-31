@@ -429,8 +429,8 @@ def load_initial_state(fuzz_target: FuzzTarget) -> None:
         if (observation := db.corpus_observations.fetch(key, choices)) is not None
     }
 
-    # A test which is inherited by several classes has the same database key in each,
-    # but each worker measures its progress on them separately.
+    # Tests with identical source code, e.g. in different modules, have the same
+    # database key, but each worker measures its progress on them separately.
     assert COLLECTION_RESULT is not None
     other_nodeids = {t.nodeid for t in COLLECTION_RESULT.fuzz_targets} - {
         fuzz_target.nodeid

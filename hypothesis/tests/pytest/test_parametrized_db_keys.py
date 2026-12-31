@@ -141,21 +141,60 @@ def test(n, x):
     assert len(keys) == len({key for _, key in keys}) == 3
 
 
-def test_db_key_does_not_depend_on_parametrized_sibling_class(testdir):
+def test_db_keys_for_inherited_tests_are_unique(testdir):
     code = """
-class Base:
+class TestParent:
+    @settings(suppress_health_check=[HealthCheck.differing_executors])
     @given(st.none())
     def test(self, x):
         pass
 
-class TestParametrized(Base):
+class TestParametrized(TestParent):
     @pytest.fixture(autouse=True)
     def use_param(self, param):
         pass
 
-class TestPlain(Base):
+class TestChild(TestParent):
     pass
+
+class TestOverrides(TestParent):
+    @given(st.none())
+    def test(self, x):
+        assert x is None
 """
-    *parametrized, plain = recorded_keys(testdir, code)
-    assert len({key for _, key in [*parametrized, plain]}) == 4
-    assert recorded_keys(testdir, code, "-k", "TestPlain") == [plain]
+    keys = recorded_keys(testdir, code)
+    assert len(keys) == len({key for _, key in keys}) == 6
+    # and they don't depend on which other tests we run
+    parent, *_, child, overrides = keys
+    for name, expected in [
+        ("TestParent", parent),
+        ("TestChild", child),
+        ("TestOverrides", overrides),
+    ]:
+        assert recorded_keys(testdir, code, "-k", name) == [expected]
+
+
+def test_db_key_is_unchanged_for_tests_which_are_not_shared(testdir):
+    code = """
+def original_key(f):
+    f.original_key = function_digest(f.hypothesis.inner_test)
+    return f
+
+class TestParent:
+    @original_key
+    @given(st.none())
+    def test(self, x):
+        pass
+
+@original_key
+@given(st.none())
+def test(x):
+    pass
+
+@pytest.fixture(autouse=True)
+def check_key(request):
+    yield
+    test = request.node.obj
+    assert function_digest(test.hypothesis.inner_test) == test.original_key
+"""
+    assert len(recorded_keys(testdir, code)) == 2

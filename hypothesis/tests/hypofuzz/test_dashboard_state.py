@@ -202,16 +202,18 @@ def test_tracks_reports_observations_and_failures(dash):
 
 
 def test_loads_only_its_own_reports_from_a_shared_database_key(dash, monkeypatch):
-    # The same worker fuzzes both classes, so combining its reports for each
+    # The same worker fuzzes both tests, so combining its reports for each
     # would look like it had run fewer inputs over time.
     targets = collect("""
-        class Base:
+        class TestA:
             @given(st.integers())
             def test_a(self, n):
                 pass
 
-        class TestA(Base): ...
-        class TestB(Base): ...
+        class TestB:
+            @given(st.integers())
+            def test_a(self, n):
+                pass
         """).fuzz_targets
     monkeypatch.setattr(state, "COLLECTION_RESULT", CollectionResult(targets, {}))
     (key,) = {target.database_key for target in targets}

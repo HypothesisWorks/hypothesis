@@ -22,17 +22,25 @@ def is_parametrized(item: "pytest.Function") -> bool:
     return hasattr(item, "callspec")
 
 
+def is_inherited(item: "pytest.Function") -> bool:
+    """Whether item is a test method defined on a parent of the class it runs on."""
+    # originalname excludes any [param-id] suffix, but may be None on old pytest
+    name = item.originalname or item.name
+    return item.cls is not None and name not in vars(item.cls)
+
+
 def set_database_key_digest(item: "pytest.Function") -> None:
-    """Give each parametrized invocation of a test a unique database key."""
+    """Give each item which shares a test function with others, because the test is
+    parametrized or inherited, a unique database key."""
     inner_test = item.obj.hypothesis.inner_test
-    # inner_test is shared by every invocation, and by each class which inherits
-    # the test, so we have to undo whatever we set for the previous item.
-    if not hasattr(inner_test, "_hypothesis_internal_unparametrized_digest"):
-        inner_test._hypothesis_internal_unparametrized_digest = getattr(
+    # inner_test is shared between these items, so we have to undo whatever we set
+    # for the previous one.
+    if not hasattr(inner_test, "_hypothesis_internal_original_digest"):
+        inner_test._hypothesis_internal_original_digest = getattr(
             inner_test, "_hypothesis_internal_add_digest", b""
         )
     inner_test._hypothesis_internal_add_digest = (
         item.nodeid.encode()
-        if is_parametrized(item)
-        else inner_test._hypothesis_internal_unparametrized_digest
+        if is_parametrized(item) or is_inherited(item)
+        else inner_test._hypothesis_internal_original_digest
     )

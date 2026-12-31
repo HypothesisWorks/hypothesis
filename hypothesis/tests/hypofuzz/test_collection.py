@@ -442,7 +442,13 @@ def test_database_keys_match_pytest_plugin(tmp_path):
         @pytest.fixture(autouse=True)
         def use_param(self, param): ...
 
-    class TestPlain(Base): ...
+    class TestInherited(Base): ...
+
+    class TestAlsoInherited(Base): ...
+
+    class TestDefinesAndInherits(TestInherited):
+        @given(st.none())
+        def test_defined(self, x): ...
 
     class TestUnittest(unittest.TestCase):
         @given(st.none())
@@ -462,4 +468,4 @@ def test_database_keys_match_pytest_plugin(tmp_path):
     subprocess.run([sys.executable, "-m", "pytest", str(path)], check=True)
     lines = (tmp_path / "keys.jsonl").read_text("utf-8").splitlines()
     assert fuzz_keys == dict(map(json.loads, lines))
-    assert len(fuzz_keys) == 12
+    assert len(fuzz_keys) == len(set(fuzz_keys.values())) == 15
