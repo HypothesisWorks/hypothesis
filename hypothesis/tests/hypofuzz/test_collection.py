@@ -10,6 +10,10 @@
 
 """Tests for the hypofuzz library."""
 
+import inspect
+import json
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -391,3 +395,71 @@ def test_exits_without_a_database(tmp_path):
     ):
         collect_tests([str(path)])
     assert err.value.code == NO_DATABASE_MESSAGE
+
+
+def test_database_keys_match_pytest_plugin(tmp_path):
+    # otherwise pytest wouldn't replay the failures that we save.
+    code = """
+    import json
+    import unittest
+    from pathlib import Path
+
+    import pytest
+    from hypothesis import HealthCheck, given, settings, strategies as st
+    from hypothesis.internal.reflection import function_digest
+    from hypothesis.stateful import RuleBasedStateMachine, get_state_machine_test, rule
+
+    @pytest.fixture(autouse=True)
+    def record_key(request):
+        yield
+        key = function_digest(request.node.obj.hypothesis.inner_test).hex()
+        with Path(__file__).with_name("keys.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps([request.node.nodeid, key]) + "\\n")
+
+    @pytest.fixture(params=[1, 2], scope="module")
+    def param(request):
+        return request.param
+
+    @given(st.none())
+    def test_plain(x): ...
+
+    @pytest.mark.parametrize("n", [1, 2])
+    @given(x=st.none())
+    def test_mark(n, x): ...
+
+    @given(st.none())
+    def test_fixture(param, x): ...
+
+    @settings(suppress_health_check=list(HealthCheck))
+    @given(st.none())
+    def test_fixture_suppressed(param, x): ...
+
+    class Base:
+        @given(st.none())
+        def test_inherited(self, x): ...
+
+    class TestParametrized(Base):
+        @pytest.fixture(autouse=True)
+        def use_param(self, param): ...
+
+    class TestPlain(Base): ...
+
+    class TestUnittest(unittest.TestCase):
+        @given(st.none())
+        def test_method(self, x): ...
+
+    class Machine(RuleBasedStateMachine):
+        @rule()
+        def step(self): ...
+
+    test_machine = get_state_machine_test(Machine)
+    """
+    path = write_test_for_this_process(tmp_path, inspect.cleandoc(code))
+    fuzz_keys = {
+        target.nodeid: target.database_key.hex()
+        for target in collect_tests([str(path)]).fuzz_targets
+    }
+    subprocess.run([sys.executable, "-m", "pytest", str(path)], check=True)
+    lines = (tmp_path / "keys.jsonl").read_text("utf-8").splitlines()
+    assert fuzz_keys == dict(map(json.loads, lines))
+    assert len(fuzz_keys) == 12

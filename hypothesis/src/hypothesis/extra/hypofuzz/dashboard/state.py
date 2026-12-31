@@ -429,9 +429,16 @@ def load_initial_state(fuzz_target: FuzzTarget) -> None:
         if (observation := db.corpus_observations.fetch(key, choices)) is not None
     }
 
+    # A test which is inherited by several classes has the same database key in each,
+    # but each worker measures its progress on them separately.
+    assert COLLECTION_RESULT is not None
+    other_nodeids = {t.nodeid for t in COLLECTION_RESULT.fuzz_targets} - {
+        fuzz_target.nodeid
+    }
     reports_by_worker = defaultdict(list)
     for report in sorted(db.reports.fetch(key), key=lambda r: r.elapsed_time):
-        reports_by_worker[report.worker_uuid].append(report)
+        if report.nodeid not in other_nodeids:
+            reports_by_worker[report.worker_uuid].append(report)
 
     failures = get_failures(key)
     fatal_failure = db.fatal_failures.fetch(key)
