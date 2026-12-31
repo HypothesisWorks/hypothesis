@@ -25,6 +25,13 @@ for name in _CI_VARS:
     os.environ.pop(name, None)
 
 
+def pytest_configure(config):
+    # from anyio 3 and hypercorn 0.14, with trio 0.22
+    config.addinivalue_line(
+        "filterwarnings", "ignore:trio.MultiError is deprecated since Trio 0.22"
+    )
+
+
 @pytest.fixture(autouse=True)
 def _consistently_increment_time():
     # Override the fixture of this name in tests/conftest.py: these tests wait

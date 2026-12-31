@@ -8,6 +8,7 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import contextlib
 import dataclasses
 import json
 import math
@@ -111,16 +112,18 @@ class Outbox:
 
     async def run(self) -> None:
         async with self._send, self._receive:
-            try:
-                async for text in self._receive:
-                    self._sending_since = anyio.current_time()
+            async for text in self._receive:
+                self._sending_since = anyio.current_time()
+                try:
                     await self.websocket.send_text(text)
-                    self._sending_since = None
+                except Exception:
+                    # The client went away before we noticed. How we're told depends
+                    # on the server and its version, and it's no reason to stop.
+                    return
+                self._sending_since = None
+            # we gave up on this client, but it's reading again
+            with contextlib.suppress(Exception):
                 await self.websocket.close()
-            except Exception:
-                # The client went away before we noticed. How we're told depends
-                # on the server and its version, and it's no reason to stop.
-                pass
 
 
 class HypofuzzWebsocket:
