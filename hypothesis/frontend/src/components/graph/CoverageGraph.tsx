@@ -101,8 +101,8 @@ function graphLines(
     const maxTimestamp = max(timestamps) ?? 0
 
     function timeColor(timestamp: number) {
-      if (timestamps.length <= 1) {
-        return timeColorScale(0.5) // Use middle color if only one worker
+      if (minTimestamp === maxTimestamp) {
+        return timeColorScale(0.5) // Use middle color if only one start time
       }
       const normalized = (timestamp - minTimestamp) / (maxTimestamp - minTimestamp)
       return timeColorScale(normalized)

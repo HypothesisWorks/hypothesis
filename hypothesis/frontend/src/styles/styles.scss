@@ -433,6 +433,7 @@ $mobile-breakpoint: 768px;
 
         &__link {
             color: var(--secondary-color, #888);
+            white-space: nowrap;
             font-size: 0.9em;
             text-decoration: none;
             padding-top: 4px;
@@ -1469,6 +1470,7 @@ pre code.hljs {
         border-radius: 4px;
         cursor: pointer;
         user-select: none;
+        touch-action: none; // drag the thumbs, instead of scrolling
     }
 
     &__range {

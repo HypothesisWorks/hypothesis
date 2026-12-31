@@ -30,7 +30,7 @@ And more generally:
   from getting live updates.
 - Tests are no longer shown as running long after they stopped.
 - Tooltips now show names which contain ``<`` and ``>``, such as ``<lambda>``.
-- The slider on the workers page no longer gets stuck, and keeps up with new data. Each
-  time period now shows at most that much time.
+- The slider on the workers page no longer gets stuck, keeps up with new data, and works
+  on touchscreens. Each time period now shows at most that much time.
 - We've also fixed several smaller problems with links, rounding, syntax highlighting,
   and layout on small screens.

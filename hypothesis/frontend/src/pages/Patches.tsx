@@ -34,7 +34,7 @@ export function PatchesPage() {
       <div className="card">
         <div className="card__header">Patches</div>
         {description}
-        <p>No tests with patches present.</p>
+        <p>{patches === null ? "Loading..." : "No tests with patches present."}</p>
       </div>
     )
   }
