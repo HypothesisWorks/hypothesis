@@ -8,9 +8,12 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
-"""Helpers shared by our pytest plugin and HypoFuzz, which must agree on them."""
+"""Helpers for working with pytest items, without importing pytest."""
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Optional
+
+from hypothesis.internal.escalation import current_pytest_item
+from hypothesis.internal.reflection import function_digest
 
 if TYPE_CHECKING:
     import pytest
@@ -29,18 +32,23 @@ def is_inherited(item: "pytest.Function") -> bool:
     return item.cls is not None and name not in vars(item.cls)
 
 
-def set_database_key_digest(item: "pytest.Function") -> None:
-    """Give each item which shares a test function with others, because the test is
-    parametrized or inherited, a unique database key."""
-    inner_test = item.obj.hypothesis.inner_test
-    # inner_test is shared between these items, so we have to undo whatever we set
-    # for the previous one.
-    if not hasattr(inner_test, "_hypothesis_internal_original_digest"):
-        inner_test._hypothesis_internal_original_digest = getattr(
-            inner_test, "_hypothesis_internal_add_digest", b""
-        )
-    inner_test._hypothesis_internal_add_digest = (
-        item.nodeid.encode()
-        if is_parametrized(item) or is_inherited(item)
-        else inner_test._hypothesis_internal_original_digest
-    )
+def inner_test_digest(
+    inner_test: Any, *, item: Optional["pytest.Function"] = None
+) -> bytes:
+    """
+    The digest which identifies a test in the database, and seeds it if derandomized.
+
+    Unlike function_digest, this distinguishes the pytest items which share a test
+    function because it is parametrized or inherited. By default, we use whichever
+    item is currently running.
+    """
+    item = item or current_pytest_item.value or current_pytest_item.value_in_any_thread
+    if (
+        item is not None
+        # item might instead be a test which calls this one
+        and inner_test
+        is getattr(getattr(item.obj, "hypothesis", None), "inner_test", None)
+        and (is_parametrized(item) or is_inherited(item))
+    ):
+        return function_digest(inner_test, extra=item.nodeid.encode())
+    return function_digest(inner_test)

@@ -174,7 +174,23 @@ class InterestingOrigin:
         )
 
 
-current_pytest_item = DynamicVariable(None)
+class _CurrentPytestItem(DynamicVariable):
+    # The test might be called from a different thread to the one where pytest is
+    # running the item, e.g. by pytest-run-parallel.
+    value_in_any_thread = None
+
+    @contextlib.contextmanager
+    def with_value(self, value):
+        old_value = self.value_in_any_thread
+        self.value_in_any_thread = value
+        try:
+            with super().with_value(value):
+                yield
+        finally:
+            self.value_in_any_thread = old_value
+
+
+current_pytest_item = _CurrentPytestItem(None)
 
 
 def _get_exceptioninfo():

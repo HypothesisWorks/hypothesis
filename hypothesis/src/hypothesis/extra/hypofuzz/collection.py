@@ -24,7 +24,6 @@ from _pytest.skipping import evaluate_condition
 
 from hypothesis import HealthCheck, Phase, settings
 from hypothesis.database import BackgroundWriteDatabase
-from hypothesis.internal.pytest_helpers import set_database_key_digest
 from hypothesis.stateful import get_state_machine_test
 
 if TYPE_CHECKING:
@@ -208,10 +207,6 @@ class _ItemsCollector:
                         settings=runTest.__self__.settings if pytest8 else None,
                     )
                 else:
-                    # Items can share an inner_test, so this only lasts until we
-                    # collect the next one; FuzzTarget computes the key right away.
-                    # Our pytest plugin does the same just before running each test.
-                    set_database_key_digest(item)
                     target = item.obj
 
                 if getattr(target, "__self__", None) is not None:

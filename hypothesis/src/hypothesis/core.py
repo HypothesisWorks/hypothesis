@@ -115,6 +115,7 @@ from hypothesis.internal.observability import (
     make_testcase,
     observability_enabled,
 )
+from hypothesis.internal.pytest_helpers import inner_test_digest
 from hypothesis.internal.reflection import (
     convert_positional_arguments,
     define_function_signature,
@@ -747,7 +748,7 @@ def get_random_for_wrapped_test(test, wrapped_test):
                 HypothesisWarning,
                 stacklevel=3,
             )
-        return Random(int.from_bytes(function_digest(test), "big"))
+        return Random(int.from_bytes(inner_test_digest(test), "big"))
 
     if global_force_seed is not None:
         return Random(global_force_seed)
@@ -1511,7 +1512,7 @@ class StateForActualGivenExecution:
             database_key = self.wrapped_test._hypothesis_internal_database_key
         except AttributeError:
             if global_force_seed is None:
-                database_key = function_digest(self.test)
+                database_key = inner_test_digest(self.test)
             else:
                 database_key = None
 
@@ -2463,7 +2464,7 @@ def given(
                 wrapped_test,
                 thread_overlap=thread_overlap,
             )
-            database_key = unshrunk_key(function_digest(test))
+            database_key = unshrunk_key(inner_test_digest(test))
             # We track the minimal-so-far test case for each distinct origin, so
             # that we track log-n instead of n test cases for long runs.  In particular
             # it means that we saturate for common errors in long runs instead of

@@ -12,6 +12,7 @@
 
 import inspect
 import json
+import os
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -401,20 +402,27 @@ def test_database_keys_match_pytest_plugin(tmp_path):
     # otherwise pytest wouldn't replay the failures that we save.
     code = """
     import json
+    import os
     import unittest
     from pathlib import Path
 
     import pytest
     from hypothesis import HealthCheck, given, settings, strategies as st
-    from hypothesis.internal.reflection import function_digest
+    from hypothesis.database import InMemoryExampleDatabase
+    from hypothesis.internal.escalation import current_pytest_item
     from hypothesis.stateful import RuleBasedStateMachine, get_state_machine_test, rule
 
-    @pytest.fixture(autouse=True)
-    def record_key(request):
-        yield
-        key = function_digest(request.node.obj.hypothesis.inner_test).hex()
-        with Path(__file__).with_name("keys.jsonl").open("a", encoding="utf-8") as f:
-            f.write(json.dumps([request.node.nodeid, key]) + "\\n")
+    class RecordingDatabase(InMemoryExampleDatabase):
+        def fetch(self, key):
+            if len(key) == 48:  # i.e. not the key plus a suffix
+                item = [current_pytest_item.value.nodeid, key.hex()]
+                with Path(__file__).with_name("keys.jsonl").open("a") as f:
+                    f.write(json.dumps(item) + "\\n")
+            yield from super().fetch(key)
+
+    if "RECORD_KEYS" in os.environ:
+        settings.register_profile("record", database=RecordingDatabase())
+        settings.load_profile("record")
 
     @pytest.fixture(params=[1, 2], scope="module")
     def param(request):
@@ -465,7 +473,11 @@ def test_database_keys_match_pytest_plugin(tmp_path):
         target.nodeid: target.database_key.hex()
         for target in collect_tests([str(path)]).fuzz_targets
     }
-    subprocess.run([sys.executable, "-m", "pytest", str(path)], check=True)
+    subprocess.run(
+        [sys.executable, "-m", "pytest", str(path)],
+        env={**os.environ, "RECORD_KEYS": "1"},
+        check=True,
+    )
     lines = (tmp_path / "keys.jsonl").read_text("utf-8").splitlines()
     assert fuzz_keys == dict(map(json.loads, lines))
     assert len(fuzz_keys) == len(set(fuzz_keys.values())) == 15

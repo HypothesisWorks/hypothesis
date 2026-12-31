@@ -79,7 +79,7 @@ def _clean_source(src: str) -> bytes:
     return "\n".join(x.rstrip() for x in src.splitlines() if x.rstrip()).encode()
 
 
-def function_digest(function: Any) -> bytes:
+def function_digest(function: Any, *, extra: bytes = b"") -> bytes:
     """Returns a string that is stable across multiple invocations across
     multiple processes and is prone to changing significantly in response to
     minor changes to the function.
@@ -111,10 +111,11 @@ def function_digest(function: Any) -> bytes:
     except Exception:
         pass
     try:
-        # We set this in order to distinguish e.g. @pytest.mark.parametrize cases.
+        # We set this in order to distinguish stateful tests.
         hasher.update(function._hypothesis_internal_add_digest)
     except AttributeError:
         pass
+    hasher.update(extra)
     return hasher.digest()
 
 

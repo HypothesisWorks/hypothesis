@@ -238,10 +238,7 @@ else:
         from hypothesis import HealthCheck, settings as Settings
         from hypothesis.internal.escalation import current_pytest_item
         from hypothesis.internal.healthcheck import fail_health_check
-        from hypothesis.internal.pytest_helpers import (
-            is_parametrized,
-            set_database_key_digest,
-        )
+        from hypothesis.internal.pytest_helpers import is_parametrized
         from hypothesis.reporting import with_reporter
         from hypothesis.statistics import collector, describe_statistics
 
@@ -309,10 +306,6 @@ else:
                 suppress_health_check={HealthCheck.differing_executors}
                 | set(unwrapped.suppress_health_check),
             )
-
-        # Stateful tests don't have a `.hypothesis` attribute, and set their own digest.
-        if hasattr(item.obj, "hypothesis"):
-            set_database_key_digest(item)
 
         store = StoringReporter(item.config)
 
