@@ -100,8 +100,8 @@ from hypothesis.internal.observability import (
     TestCaseObservation,
     _imported_at,
 )
+from hypothesis.internal.pytest_helpers import inner_test_digest
 from hypothesis.internal.reflection import (
-    function_digest,
     get_pretty_function_description,
     get_signature,
 )
@@ -236,7 +236,9 @@ class FuzzTarget:
             test_fn=wrapped_test.hypothesis.inner_test,
             extra_kwargs=extra_kwargs or {},
             database=database,
-            database_key=function_digest(wrapped_test.hypothesis.inner_test),
+            database_key=inner_test_digest(
+                wrapped_test.hypothesis.inner_test, item=pytest_item
+            ),
             wrapped_test=wrapped_test,
             pytest_item=pytest_item,
         )
@@ -642,7 +644,7 @@ class FuzzTarget:
         # instead of just the function name
         with (
             (
-                current_pytest_item.with_value(self.pytest_item)  # type: ignore
+                current_pytest_item.with_value(self.pytest_item)
                 if self.pytest_item is not None
                 else nullcontext()
             ),

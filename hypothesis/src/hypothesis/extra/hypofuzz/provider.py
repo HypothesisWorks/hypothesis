@@ -74,8 +74,8 @@ from hypothesis.internal.observability import (
     ObservabilityConfig,
     TestCaseObservation,
 )
+from hypothesis.internal.pytest_helpers import inner_test_digest
 from hypothesis.internal.reflection import (
-    function_digest,
     get_pretty_function_description,
 )
 
@@ -241,15 +241,8 @@ class HypofuzzProvider(PrimitiveProvider):
 
         self.random = Random()
         self.phase: Phase | None = None
-        # there's a subtle bug here: we don't want to defer computation of
-        # database_key until _startup, because by then the _hypothesis_internal_add_digest
-        # added to the shared inner_test function may have been changed to a
-        # parametrization that isn't us. This is only a problem in Hypofuzz since
-        # there's no concurrency like this in Hypothesis (yet?).
-        #
-        # Passing the database key upfront avoids from FuzzTarget avoids this. If
-        # it's not passed, we're being used from Hypothesis, and it's fine to defer
-        # computation.
+        # if this isn't passed, we're being used from Hypothesis rather than by a
+        # FuzzTarget, and compute it in _startup.
         self.database_key: bytes | None = database_key
         self.corpus: Corpus | None = None
         self.db: HypofuzzDatabase | None = None
@@ -334,7 +327,7 @@ class HypofuzzProvider(PrimitiveProvider):
         wrapped_test = current_build_context().wrapped_test
 
         if self.database_key is None:
-            self.database_key = function_digest(wrapped_test.hypothesis.inner_test)  # type: ignore
+            self.database_key = inner_test_digest(wrapped_test.hypothesis.inner_test)  # type: ignore
 
         # TODO this means our nodeid might be different in the
         # @settings(backend="hypofuzz") case (which uses __func__.__name__)

@@ -42,6 +42,8 @@ from hypothesis.extra.hypofuzz.database import (
     choices_hash,
 )
 from hypothesis.extra.hypofuzz.database.database import DatabaseEvent, DatabaseEventKey
+from hypothesis.extra.hypofuzz.database.models import StatusCounts
+from hypothesis.internal.conjecture.data import Status
 
 from tests.common.debug import minimal
 from tests.hypofuzz.common import (
@@ -197,6 +199,42 @@ def test_tracks_reports_observations_and_failures(dash):
         assert event.observation_type == kind
     assert test.rolling_observations == [observation]
     assert test.all_corpus_observations == [observation]
+
+
+def test_loads_only_its_own_reports_from_a_shared_database_key(dash, monkeypatch):
+    # The same worker fuzzes both tests, so combining its reports for each
+    # would look like it had run fewer inputs over time.
+    targets = collect("""
+        class TestA:
+            @given(st.integers())
+            def test_a(self, n):
+                pass
+
+        class TestB:
+            @given(st.integers())
+            def test_a(self, n):
+                pass
+        """).fuzz_targets
+    monkeypatch.setattr(state, "COLLECTION_RESULT", CollectionResult(targets, {}))
+    (key,) = {target.database_key for target in targets}
+    saved = {
+        target.nodeid: dataclasses.replace(
+            REPORT,
+            database_key=target.database_key_str,
+            nodeid=target.nodeid,
+            elapsed_time=float(i),
+            status_counts=StatusCounts(dict.fromkeys(Status, 10 - i)),
+        )
+        for i, target in enumerate(targets, start=1)
+    }
+    for report in saved.values():
+        dash.db.reports.save(key, report)
+
+    for target in targets:
+        state.load_initial_state(target)
+    for nodeid, report in saved.items():
+        assert state.TESTS[nodeid].has_report(report)
+        assert len(state.TESTS[nodeid].linear_reports) == 1
 
 
 def test_tracks_fatal_failures(dash):
