@@ -155,6 +155,7 @@ export function TestPage() {
         existing.stability,
       )
     : null
+  if (test) test.other_versions = existing!.other_versions
 
   useEffect(() => {
     if (test) {

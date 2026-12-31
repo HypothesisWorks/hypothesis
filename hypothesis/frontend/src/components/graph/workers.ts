@@ -35,38 +35,78 @@ export function workersSince(
   tests: Map<string, Test>,
   timestamp: number,
 ): Map<string, Test> {
-  return new Map(
-    Array.from(tests.entries()).map(([nodeid, test]) => {
-      const workers = Array.from(test.reports_by_worker.entries())
-      const kept = workers.filter(
-        ([_, reports]) =>
-          reports.length > 0 &&
-          reports[reports.length - 1].timestamp_monotonic! >= timestamp,
+  function filterWorkers(test: Test): Test {
+    const workers = Array.from(test.reports_by_worker.entries())
+    const versions = Array.from(test.other_versions.values()).map(filterWorkers)
+    const kept = workers.filter(
+      ([_, reports]) =>
+        reports.length > 0 &&
+        reports[reports.length - 1].timestamp_monotonic! >= timestamp,
+    )
+    // avoid the cost of linearizing the reports again
+    if (
+      kept.length === workers.length &&
+      versions.every(
+        version => version === test.other_versions.get(version.database_key!),
       )
-      // avoid the cost of linearizing the reports again
-      if (kept.length === workers.length) {
-        return [nodeid, test]
-      }
-      return [
-        nodeid,
-        new Test(
-          test.database_key,
-          test.nodeid,
-          test.rolling_observations,
-          test.corpus_observations,
-          test.failures,
-          test.fatal_failure,
-          new Map(kept),
-          test.stability,
-        ),
-      ]
-    }),
+    ) {
+      return test
+    }
+    const filtered = new Test(
+      test.database_key,
+      test.nodeid,
+      test.rolling_observations,
+      test.corpus_observations,
+      test.failures,
+      test.fatal_failure,
+      new Map(kept),
+      test.stability,
+    )
+    filtered.other_versions = new Map(
+      versions
+        .filter(version => version.reports_by_worker.size > 0)
+        .map(version => [version.database_key!, version]),
+    )
+    return filtered
+  }
+
+  return new Map(
+    Array.from(tests.entries()).map(([nodeid, test]) => [nodeid, filterWorkers(test)]),
   )
 }
 
 export interface WorkerOffset {
   status_counts: StatusCounts
   elapsed_time: number
+}
+
+export function addOffsets(a: WorkerOffset, b: WorkerOffset): WorkerOffset {
+  return {
+    status_counts: a.status_counts.add(b.status_counts),
+    elapsed_time: a.elapsed_time + b.elapsed_time,
+  }
+}
+
+export interface Version {
+  test: Test
+  isCurrent: boolean
+  // the total from every version which we started on before this one
+  offset: WorkerOffset
+}
+
+// Every version of this test which has any reports, oldest first and then the current one.
+export function versionsOf(test: Test): Version[] {
+  const start = (version: Test) => version.linear_reports[0]?.timestamp ?? Infinity
+  const versions = Array.from(test.other_versions.values()).sortKey(start)
+  return [...versions, test].map(version => {
+    let offset: WorkerOffset = { status_counts: new StatusCounts(), elapsed_time: 0 }
+    for (const other of [...versions, test]) {
+      if (start(other) < start(version)) {
+        offset = addOffsets(offset, offsetAt(other, Infinity))
+      }
+    }
+    return { test: version, isCurrent: version === test, offset }
+  })
 }
 
 // The total inputs and time spent on this test, by any worker, before `timestamp`.

@@ -41,10 +41,14 @@ import { useBoxSelect } from "./useBoxSelect"
 import { useScales } from "./useScales"
 import { useZoom } from "./useZoom"
 import {
+  addOffsets,
   offsetAt,
   SINCE_ALL,
   SINCE_PERIODS,
   sinceTimestamp,
+  Version,
+  versionsOf,
+  WorkerOffset,
   workersSince,
 } from "./workers"
 
@@ -67,70 +71,73 @@ function graphLines(
   alignment: WorkerAlignment,
   reportsColor: (nodeid: string) => string,
   linkToTests: boolean,
+  showOtherVersions: boolean,
 ): GraphLine[] {
   const testUrl = (nodeid: string) =>
     linkToTests ? `/tests/${encodeURIComponent(nodeid)}` : null
-  let lines: GraphLine[] = []
+  const versions = Array.from(tests.values())
+    .sortKey(test => test.nodeid)
+    .flatMap(test => versionsOf(test))
+    .filter(version => version.isCurrent || showOtherVersions)
+    // draw the current version on top of the others
+    .sortKey(version => Number(version.isCurrent))
+
+  const line = (
+    version: Version,
+    reports: GraphReport[],
+    color: string,
+  ): GraphLine => ({
+    nodeid: version.test.nodeid,
+    url: testUrl(version.test.nodeid),
+    reports,
+    color,
+    isActive: false,
+    status: version.test.status,
+    version: version.test.database_key,
+    isCurrentVersion: version.isCurrent,
+  })
 
   if (viewSetting === WorkerView.TOGETHER) {
-    lines = Array.from(tests.entries())
-      .sortKey(([nodeid, test]) => nodeid)
-      .map(([nodeid, test]) => {
-        let reports = graphReports(test)
-        reports = togetherReports(test.reports_by_worker, reports)
-        return {
-          nodeid: nodeid,
-          url: testUrl(nodeid),
-          reports: reports,
-          color: reportsColor(nodeid),
-          isActive: false,
-          status: test.status,
-        }
-      })
-  } else if (viewSetting === WorkerView.SEPARATE) {
-    const timestamps: number[] = []
-    for (const test of tests.values()) {
-      for (const workerReports of test.reports_by_worker.values()) {
-        if (workerReports.length > 0) {
-          timestamps.push(workerReports[0].timestamp)
-        }
-      }
-    }
-
-    const minTimestamp = min(timestamps) ?? 0
-    const maxTimestamp = max(timestamps) ?? 0
-
-    function timeColor(timestamp: number) {
-      if (minTimestamp === maxTimestamp) {
-        return timeColorScale(0.5) // Use middle color if only one start time
-      }
-      const normalized = (timestamp - minTimestamp) / (maxTimestamp - minTimestamp)
-      return timeColorScale(normalized)
-    }
-
-    for (const [nodeid, test] of tests.entries()) {
-      for (const workerReports of test.reports_by_worker.values()) {
-        if (workerReports.length > 0) {
-          const offset =
-            alignment === WorkerAlignment.OFFSET
-              ? offsetAt(test, workerReports[0].timestamp_monotonic!)
-              : null
-          lines.push({
-            nodeid: nodeid,
-            url: testUrl(nodeid),
-            reports: workerReports.map(report =>
-              GraphReport.fromReport(nodeid, report, offset),
-            ),
-            color: timeColor(workerReports[0].timestamp),
-            isActive: false,
-            status: test.status,
-          })
-        }
-      }
-    }
+    return versions.map(version =>
+      line(
+        version,
+        togetherReports(version.test.reports_by_worker, graphReports(version.test)),
+        reportsColor(version.test.nodeid),
+      ),
+    )
   }
 
-  return lines
+  const workers = versions.flatMap(version =>
+    Array.from(version.test.reports_by_worker.values())
+      .filter(reports => reports.length > 0)
+      .map(reports => ({ version, reports })),
+  )
+  const timestamps = workers.map(({ reports }) => reports[0].timestamp)
+  const minTimestamp = min(timestamps) ?? 0
+  const maxTimestamp = max(timestamps) ?? 0
+
+  function timeColor(timestamp: number) {
+    if (minTimestamp === maxTimestamp) {
+      return timeColorScale(0.5) // Use middle color if only one start time
+    }
+    const normalized = (timestamp - minTimestamp) / (maxTimestamp - minTimestamp)
+    return timeColorScale(normalized)
+  }
+
+  return workers.map(({ version, reports }) => {
+    let offset: WorkerOffset | null = null
+    if (alignment === WorkerAlignment.OFFSET) {
+      offset = offsetAt(version.test, reports[0].timestamp_monotonic!)
+      if (showOtherVersions) offset = addOffsets(version.offset, offset)
+    }
+    return line(
+      version,
+      reports.map(report =>
+        GraphReport.fromReport(version.test.nodeid, report, offset),
+      ),
+      timeColor(reports[0].timestamp),
+    )
+  })
 }
 
 // lifted from github's "blame" color scale for "time since now".
@@ -336,6 +343,7 @@ export function GraphComponent({
   viewSetting,
   alignment,
   linkToTests,
+  showOtherVersions,
   boxSelectEnabled,
 }: {
   tests: Map<string, Test>
@@ -344,6 +352,7 @@ export function GraphComponent({
   viewSetting: WorkerView
   alignment: WorkerAlignment
   linkToTests: boolean
+  showOtherVersions: boolean
   boxSelectEnabled: boolean
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -380,8 +389,16 @@ export function GraphComponent({
   // pretty sure this is a react compiler bug, because this useMemo is necessary to avoid graphLines
   // being called on every render.
   const lines = useMemo(
-    () => graphLines(tests, viewSetting, alignment, reportsColor, linkToTests),
-    [tests, viewSetting, alignment, linkToTests],
+    () =>
+      graphLines(
+        tests,
+        viewSetting,
+        alignment,
+        reportsColor,
+        linkToTests,
+        showOtherVersions,
+      ),
+    [tests, viewSetting, alignment, linkToTests, showOtherVersions],
   )
   let filteredLines = lines
   if (filterString) {
@@ -399,6 +416,7 @@ export function GraphComponent({
     if (
       hoveredState != null &&
       line.nodeid === hoveredState.line.nodeid &&
+      line.version === hoveredState.line.version &&
       (viewSetting === WorkerView.TOGETHER
         ? true
         : line.reports[0].worker_uuid === hoveredState?.line.reports[0].worker_uuid)
@@ -468,6 +486,7 @@ export function GraphComponent({
     since,
     viewSetting,
     alignment,
+    showOtherVersions,
     scaleSettingX,
     scaleSettingY,
     axisSettingX,
@@ -619,6 +638,7 @@ export function GraphComponent({
               <div style={{ fontWeight: 600, marginBottom: 2 }}>
                 {readableNodeid(closestReport.nodeid)}
               </div>
+              {!closestPoint.line.isCurrentVersion && <div>Another version</div>}
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                   <FontAwesomeIcon icon={faCodeBranch} />
@@ -820,14 +840,29 @@ export function CoverageGraph({ tests, filterString = "", isTestPage = false }: 
   const [boxSelectEnabled, setBoxSelectEnabled] = useState(false)
   const isMobile = useIsMobile()
 
+  const [versionsSetting, setVersions] = useSetting<"all" | "current">(
+    "graph_versions",
+    "all",
+  )
+  const hasOtherVersions = Array.from(tests.values()).some(
+    test => test.other_versions.size > 0,
+  )
+  const showOtherVersions = hasOtherVersions && versionsSetting === "all"
+  const shownVersions = (test: Test) => [
+    test,
+    ...(showOtherVersions ? test.other_versions.values() : []),
+  ]
+
   const workers = Set(
-    Array.from(tests.values()).flatMap(test =>
-      Array.from(test.reports_by_worker.values()),
-    ),
+    Array.from(tests.values())
+      .flatMap(shownVersions)
+      .flatMap(test => Array.from(test.reports_by_worker.values())),
   )
   const allFiltered =
     workers.size > 0 &&
-    Array.from(visibleTests.values()).every(test => test.reports_by_worker.size === 0)
+    Array.from(visibleTests.values())
+      .flatMap(shownVersions)
+      .every(test => test.reports_by_worker.size === 0)
   const disabled = workers.size == 1
   // force view setting to be the default WorkerView.TOGETHER if we're disabled, to avoid
   // confusing people that they can't switch away from the default. Also ignore any saved
@@ -890,6 +925,22 @@ export function CoverageGraph({ tests, filterString = "", isTestPage = false }: 
               </span>
             </span>
           )}
+          {hasOtherVersions && (
+            <span className="tooltip">
+              <Toggle
+                value={versionsSetting}
+                onChange={setVersions}
+                options={[
+                  { value: "current", content: "Current" },
+                  { value: "all", content: "All versions" },
+                ]}
+              />
+              <span className="tooltip__text">
+                Also show the history of this test from before it was edited, as faded
+                lines
+              </span>
+            </span>
+          )}
           {isTestPage && (
             <span className="tooltip">
               <Toggle
@@ -930,6 +981,7 @@ export function CoverageGraph({ tests, filterString = "", isTestPage = false }: 
             viewSetting={viewSetting}
             alignment={alignment}
             linkToTests={!isTestPage}
+            showOtherVersions={showOtherVersions}
             boxSelectEnabled={boxSelectEnabled && !isMobile}
             filterString={filterString}
           />

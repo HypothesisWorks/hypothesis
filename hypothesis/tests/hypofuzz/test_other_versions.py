@@ -26,9 +26,9 @@ from hypothesis.extra.hypofuzz.database import (
     KnownKeys,
     Phase,
     convert_db_key,
+    database,
     test_keys_key,
 )
-from hypothesis.extra.hypofuzz.database import database
 from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget, FuzzWorker
 from hypothesis.extra.hypofuzz.provider import MAX_INHERITED_VERSIONS, QueuePriority
 

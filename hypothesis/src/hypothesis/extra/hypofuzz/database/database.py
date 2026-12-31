@@ -725,6 +725,15 @@ class KnownKeys:
         keys = self._keys.get(nodeid, {})
         return sorted(keys.keys() - {database_key}, key=lambda k: (-keys[k], k))
 
+    def nodeids(self, database_key: bytes) -> list[str]:
+        """Each test which has had this key, starting with the first to do so."""
+        first_seen = {
+            nodeid: keys[database_key]
+            for nodeid, keys in self._keys.items()
+            if database_key in keys
+        }
+        return sorted(first_seen, key=lambda nodeid: (first_seen[nodeid], nodeid))
+
 
 class HypofuzzDatabase:
     def __init__(self, db: ExampleDatabase) -> None:

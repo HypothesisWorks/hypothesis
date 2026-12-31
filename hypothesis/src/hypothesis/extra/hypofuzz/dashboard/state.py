@@ -43,10 +43,12 @@ from hypothesis.extra.hypofuzz.database import (
     FailureState,
     FatalFailure,
     HypofuzzDatabase,
+    KnownKeys,
     Observation,
     ObservationStatus,
     Report,
     choices_hash,
+    convert_db_key,
 )
 from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
 
@@ -59,6 +61,13 @@ TESTS: dict[str, "Test"] = {}
 LOADING_STATE: dict[bytes, bool] = {}
 COLLECTION_RESULT: CollectionResult | None = None
 db: HypofuzzDatabase | None = None
+# This only matters for the versions of a test from before we started, so we only read it
+# from the database once, when someone first looks at a test.
+KNOWN_KEYS: KnownKeys | None = None
+# False if we might be somewhere without threads, see inprocess.py
+USE_THREADS = True
+# how many other versions of each test to show
+MAX_VERSIONS = 10
 
 
 def collect(pytest_args: Sequence[str]) -> None:
@@ -108,17 +117,24 @@ def _targets(database_key: bytes) -> list[str]:
     ]
 
 
-def _shown_by(nodeid: str, database_key: bytes) -> Callable[[str], bool]:
+def _shown_by(
+    nodeid: str, database_key: bytes, *, known_keys: KnownKeys | None = None
+) -> Callable[[str], bool]:
     """Whether the test ``nodeid`` should show what was saved under its key for some
     other nodeid, which might be the same one.
 
     If a test is moved or renamed without changing its key, it takes over what was saved
     for the old nodeid. Otherwise, we only show what each test found for itself.
+
+    If no test has this key any more, then pass ``known_keys`` to find those which did.
     """
     assert COLLECTION_RESULT is not None
     exists = {target.nodeid for target in COLLECTION_RESULT.fuzz_targets}
     exists |= COLLECTION_RESULT.not_collected.keys()
-    adopts = _targets(database_key)[0] == nodeid
+    candidates = _targets(database_key)
+    if not candidates and known_keys is not None:
+        candidates = [n for n in known_keys.nodeids(database_key) if n in exists]
+    adopts = candidates[:1] == [nodeid]
 
     def is_shown(saved_nodeid: str) -> bool:
         return saved_nodeid == nodeid or (adopts and saved_nodeid not in exists)
@@ -466,6 +482,21 @@ def get_failures(
     )
 
 
+def _get_reports(
+    nodeid: str, database_key: bytes, is_shown: Callable[[str], bool]
+) -> dict[str, list[Report]]:
+    assert db is not None
+    reports_by_worker: dict[str, list[Report]] = defaultdict(list)
+    # prefer the reports which were saved for this nodeid
+    for report in sorted(
+        db.reports.fetch(database_key),
+        key=lambda r: (r.nodeid != nodeid, r.elapsed_time),
+    ):
+        if is_shown(report.nodeid) and _is_same_run(report, reports_by_worker):
+            reports_by_worker[report.worker_uuid].append(report)
+    return reports_by_worker
+
+
 def load_initial_state(fuzz_target: FuzzTarget) -> None:
     try:
         TESTS[fuzz_target.nodeid] = _load_test(fuzz_target)
@@ -487,13 +518,8 @@ def load_initial_state(fuzz_target: FuzzTarget) -> None:
 def _load_test(fuzz_target: FuzzTarget) -> Test:
     assert db is not None
     # a fuzz target (= node id) may have many database keys over time as the
-    # source code of the test changes. Show only reports from the latest
-    # database key = source code version.
-    #
-    # We may eventually want to track the database_key history of a node id
-    # and at least transfer its covering corpus across when we detect a migration,
-    # as well as possibly showing a history ui in the dashboard.
-    # (maybe use test_keys_key for this?)
+    # source code of the test changes. This is only for the latest database key =
+    # source code version, see other_versions() for the others.
     key = fuzz_target.database_key
 
     is_shown = _shown_by(fuzz_target.nodeid, key)
@@ -514,15 +540,7 @@ def _load_test(fuzz_target: FuzzTarget) -> Test:
         )
     }
 
-    reports_by_worker: dict[str, list[Report]] = defaultdict(list)
-    # prefer the reports which were saved for this nodeid
-    for report in sorted(
-        db.reports.fetch(key),
-        key=lambda r: (r.nodeid != fuzz_target.nodeid, r.elapsed_time),
-    ):
-        if is_shown(report.nodeid) and _is_same_run(report, reports_by_worker):
-            reports_by_worker[report.worker_uuid].append(report)
-
+    reports_by_worker = _get_reports(fuzz_target.nodeid, key, is_shown)
     failures = get_failures(fuzz_target.nodeid, key)
     fatal_failure = _get_fatal_failure(fuzz_target.nodeid, key)
 
@@ -544,6 +562,38 @@ def _load_test(fuzz_target: FuzzTarget) -> Test:
         failures=failures,
         fatal_failure=fatal_failure,
     )
+
+
+def other_versions(nodeid: str) -> list[Test]:
+    """The history of this test from when it had other database keys, usually because
+    it has been edited since, most recent first.
+
+    These only have reports. We don't show old failures, which might be fixed.
+    """
+    global KNOWN_KEYS
+    assert db is not None
+    if KNOWN_KEYS is None:
+        KNOWN_KEYS = KnownKeys(db)
+    versions = []
+    for key in KNOWN_KEYS.others(nodeid, TESTS[nodeid].database_key_bytes):
+        is_shown = _shown_by(nodeid, key, known_keys=KNOWN_KEYS)
+        reports_by_worker = _get_reports(nodeid, key, is_shown)
+        if not reports_by_worker:
+            continue
+        versions.append(
+            Test(
+                database_key=convert_db_key(key, to="str"),
+                nodeid=nodeid,
+                rolling_observations=[],
+                corpus_observations={},
+                failures={},
+                fatal_failure=None,
+                reports_by_worker=reports_by_worker,  # type: ignore
+            )
+        )
+        if len(versions) == MAX_VERSIONS:
+            break
+    return versions
 
 
 def collection_status() -> list[dict[str, Any]]:

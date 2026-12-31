@@ -38,9 +38,12 @@ from hypothesis.extra.hypofuzz.database import (
     FailureState,
     FatalFailure,
     HypofuzzDatabase,
+    KnownKeys,
     ObservationStatus,
     Stability,
     choices_hash,
+    convert_db_key,
+    database,
 )
 from hypothesis.extra.hypofuzz.database.database import DatabaseEvent, DatabaseEventKey
 from hypothesis.extra.hypofuzz.database.models import StatusCounts
@@ -101,6 +104,7 @@ def dash(monkeypatch, no_patches):
     collected = CollectionResult([target], not_collected)
     monkeypatch.setattr(state, "COLLECTION_RESULT", collected)
     monkeypatch.setattr(state, "db", db)
+    monkeypatch.setattr(state, "KNOWN_KEYS", None)
     for name in ["TESTS", "LOADING_STATE"]:
         monkeypatch.setattr(state, name, {})
     yield SimpleNamespace(
@@ -1445,3 +1449,83 @@ def test_shows_only_what_each_test_found(
         assert len(test.failures) == expected
         assert (test.fatal_failure is not None) == expected
         assert state.missed_events(test) == []
+
+
+def test_shows_the_history_of_other_versions(dash, monkeypatch, capsys):
+    keys = [bytes([i]) * DatabaseEvent.DATABASE_KEY_LENGTH for i in range(4)]
+    known = KnownKeys(dash.db)
+    for i, key in enumerate(keys):
+        monkeypatch.setattr(database, "wall_time", lambda i=i: i)
+        known.add(dash.nodeid, key)
+        for nodeid in [dash.nodeid, "test_b"]:
+            report = dataclasses.replace(
+                REPORT, nodeid=nodeid, database_key=convert_db_key(key, to="str")
+            )
+            if i != 1:  # this one was never fuzzed for long enough
+                dash.db.reports.save(key, report)
+    # we don't show these, because they might have been fixed
+    failure = dataclasses.replace(OBSERVATION, property=dash.nodeid)
+    dash.db.failures(state=FailureState.SHRUNK).save(keys[-1], (1,), failure)
+    dash.load()
+    monkeypatch.setattr(state, "MAX_VERSIONS", 2)
+
+    recorder = Recorder()
+    client = websocket.TestWebsocket(recorder, dash.nodeid)
+    trio.run(client.send_tests, state.TESTS)
+    versions = [e for e in recorder.sent if e["type"] == DashboardEventType.ADD_VERSION]
+    assert [v["database_key"] for v in versions] == [
+        convert_db_key(key, to="str") for key in [keys[3], keys[2]]
+    ]
+    for version in versions:
+        assert version["nodeid"] == dash.nodeid
+        (reports,) = version["reports_by_worker"].values()
+        assert len(reports) == 1
+    # which doesn't affect what we show for the current version
+    assert state.TESTS[dash.nodeid].linear_reports == []
+    assert state.TESTS[dash.nodeid].failures == {}
+
+    # and that's all that we lose if this goes wrong
+    def fail(nodeid):
+        raise ConnectionError
+
+    monkeypatch.setattr(state, "other_versions", fail)
+    client = websocket.TestWebsocket(recorder, dash.nodeid)
+    recorder.sent.clear()
+    trio.run(client.send_tests, state.TESTS)
+    assert recorder.types[0] is DashboardEventType.ADD_TESTS
+    assert DashboardEventType.ADD_VERSION not in recorder.types
+    assert "ConnectionError" in capsys.readouterr().err
+
+
+def test_other_versions_include_history_from_before_a_test_was_renamed(
+    dash, shared_key, monkeypatch
+):
+    first, second = (target.nodeid for target in shared_key)
+    known = KnownKeys(dash.db)
+    # both of these tests had this key, as did one which has since been renamed
+    monkeypatch.setattr(database, "wall_time", iter(range(3)).__next__)
+    for nodeid in ["old name", second, first]:
+        known.add(nodeid, OTHER_KEY)
+        report = dataclasses.replace(
+            REPORT,
+            nodeid=nodeid,
+            worker_uuid=nodeid,
+            database_key=convert_db_key(OTHER_KEY, to="str"),
+        )
+        dash.db.reports.save(OTHER_KEY, report)
+    for target in shared_key:
+        state.load_initial_state(target)
+
+    def shown(nodeid):
+        return [set(v.reports_by_worker) for v in state.other_versions(nodeid)]
+
+    # only one of them can be the renamed test, so we choose the first
+    assert shown(second) == [{second, "old name"}]
+    assert shown(first) == [{first}]
+
+    # unless there's another test which still has that key
+    copy = SimpleNamespace(nodeid="copy", database_key=OTHER_KEY)
+    monkeypatch.setattr(
+        state, "COLLECTION_RESULT", CollectionResult([*shared_key, copy], {})
+    )
+    assert shown(second) == [{second}]

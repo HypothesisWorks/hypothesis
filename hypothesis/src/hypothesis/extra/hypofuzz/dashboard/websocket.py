@@ -12,10 +12,12 @@ import contextlib
 import dataclasses
 import json
 import math
+import traceback
 from typing import Any
 
 import anyio
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
+from starlette.concurrency import run_in_threadpool
 from starlette.routing import WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
@@ -24,6 +26,7 @@ from hypothesis.extra.hypofuzz.dashboard.models import (
     AddObservationsEvent,
     AddReportsEvent,
     AddTestsEvent,
+    AddVersionEvent,
     DashboardEventT,
     DashboardEventType,
     ObservationType,
@@ -259,6 +262,31 @@ class TestWebsocket(HypofuzzWebsocket):
         await self._send_observations("corpus", test.all_corpus_observations)
 
         await broadcast_event(TestLoadFinishedEvent(nodeids=[self.nodeid]))
+        # This is less important, and we have to load it first
+        await self._send_other_versions()
+
+    async def _send_other_versions(self) -> None:
+        try:
+            if state.USE_THREADS:
+                versions = await run_in_threadpool(state.other_versions, self.nodeid)
+            else:
+                versions = state.other_versions(self.nodeid)
+        except Exception:
+            # we can still show the current version
+            traceback.print_exc()
+            return
+        for version in versions:
+            sampled = _sample_reports(version.reports_by_worker, soft_limit=1000)
+            await self.send_event(
+                AddVersionEvent(
+                    nodeid=self.nodeid,
+                    database_key=version.database_key,
+                    reports_by_worker={
+                        worker_uuid: [dashboard_report(report) for report in reports]
+                        for worker_uuid, reports in sampled.items()
+                    },
+                )
+            )
 
     async def _send_observations(
         self, observation_type: ObservationType, observations: list[Observation]

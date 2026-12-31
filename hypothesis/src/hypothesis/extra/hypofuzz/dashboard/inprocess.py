@@ -48,6 +48,7 @@ class InProcessDashboard:
 
     async def start(self) -> None:
         loop = asyncio.get_running_loop()
+        state.USE_THREADS = False
         state.collect(self.pytest_args)
         assert state.COLLECTION_RESULT is not None
         assert state.db is not None
