@@ -103,6 +103,13 @@ def test_gets_the_correct_data_shape_for_just_rows(table):
     assert table["B"].dtype == np.dtype(float)
 
 
+def test_rows_preserve_empty_index():
+    index = pd.DatetimeIndex([], tz="UTC", name="time")
+    df = find_any(pdst.data_frames(rows=st.just({"A": 1}), index=st.just(index)))
+    pd.testing.assert_index_equal(df.index, index)
+    assert df["A"].dtype == np.dtype("int64")
+
+
 @given(
     pdst.data_frames(
         columns=pdst.columns(["A", "B"], dtype=int),
@@ -256,6 +263,22 @@ def test_can_specify_unique_with_rows(df):
     assert len(set(column)) == len(column)
 
 
+@pytest.mark.parametrize(
+    "dtype, values",
+    [
+        (float, [2**53, 2**53 + 1, 0]),
+        ("datetime64[ns]", ["2024-01-01", "2024-01-01T00:00:00", "2024-01-02"]),
+    ],
+)
+def test_rows_unique_after_conversion(dtype, values):
+    frames = pdst.data_frames(
+        [pdst.column("A", dtype=dtype, unique=True)],
+        rows=st.tuples(st.sampled_from(values)),
+        index=pdst.range_indexes(2, 2),
+    )
+    assert_all_examples(frames, lambda df: df["A"].is_unique)
+
+
 def test_uniqueness_does_not_affect_other_rows_1():
     data_frames = pdst.data_frames(
         [
@@ -312,6 +335,27 @@ def test_pandas_nullable_types():
     df = find_any(st, lambda s: s.isna().any().any())
     for s in df.columns:
         assert type(df[s].dtype) == pd.core.arrays.integer.Int8Dtype
+
+
+@pytest.mark.parametrize("dtype", ["Int8", pd.Int64Dtype()])
+def test_rows_with_nullable_integer_dtype(dtype):
+    frames = pdst.data_frames(
+        [pdst.column("A", dtype=dtype)],
+        rows=st.just((42,)),
+        index=pdst.range_indexes(1, 1),
+    )
+    expected = pd.DataFrame({"A": [42]}, dtype=dtype)
+    pd.testing.assert_frame_equal(find_any(frames), expected)
+
+
+@pytest.mark.parametrize("value", [{"a": 1}, [1, 2]])
+def test_rows_preserve_objects_in_mixed_columns(value):
+    frames = pdst.data_frames(
+        [pdst.column("A", dtype=object), pdst.column("B", dtype=int)],
+        rows=st.just((value, 42)),
+        index=pdst.range_indexes(1, 1),
+    )
+    assert find_any(frames).iloc[0, 0] == value
 
 
 @given(pdst.data_frames(columns=[pdst.column("col", dtype=object)]))
