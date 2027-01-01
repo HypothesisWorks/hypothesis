@@ -8,8 +8,12 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import enum
+import inspect
+import itertools
 import math
 import re
+import textwrap
 from random import Random
 
 import pytest
@@ -18,8 +22,14 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 from hypothesis.errors import InvalidArgument
 from hypothesis.internal.conjecture.choice import Impossible
 from hypothesis.internal.conjecture.data import ConjectureData, Status, StopTest
-from hypothesis.lowlevel import many, weighted_booleans
+from hypothesis.lowlevel import (
+    FeatureFlags,
+    feature_flags,
+    many,
+    weighted_booleans,
+)
 from hypothesis.lowlevel.lowlevel import _ONE_FROM_MANY_LABEL
+from hypothesis.vendor.pretty import pretty
 
 from tests.common.debug import (
     assert_all_examples,
@@ -356,3 +366,146 @@ def test_many_choices_always_have_the_same_shape(data):
         assert "F" not in shape
     else:
         assert re.fullmatch(r"(Tx*)*F" if not interrupted else r"(Tx*)*F?", shape)
+
+
+LETTERS = list("abcdefgh")
+
+
+@pytest.mark.parametrize(
+    "args, kwargs",
+    [
+        ((1,), {}),
+        (({"unordered", "names"},), {}),
+        ((["a"],), {"at_least_one_of": 1}),
+        ((["a"],), {"at_least_one_of": ["b"]}),
+        (("abc",), {}),
+        ((["a", "b"],), {"at_least_one_of": "ab"}),
+        (([],), {}),
+        ((["a", "a"],), {}),
+        (([[]],), {}),
+    ],
+)
+def test_feature_flags_invalid_argument(args, kwargs):
+    with pytest.raises(InvalidArgument):
+        feature_flags(*args, **kwargs)
+
+
+def test_feature_flags_repr():
+    assert repr(feature_flags(["a", "b"])) == "feature_flags(['a', 'b'])"
+    assert (
+        repr(feature_flags(["a", "b"], at_least_one_of={"b"}))
+        == "feature_flags(['a', 'b'], at_least_one_of=['b'])"
+    )
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"enabled": ["a"], "disabled": ["a"]},
+        {"enabled": ["a", "a"]},
+        {"enabled": "abc"},
+        {"disabled": 1},
+    ],
+)
+def test_FeatureFlags_invalid_argument(kwargs):
+    with pytest.raises(InvalidArgument):
+        FeatureFlags(**kwargs)
+
+
+@pytest.mark.parametrize("name", ["b", []])
+def test_unknown_feature_is_an_error(name):
+    with pytest.raises(InvalidArgument, match="Unknown feature"):
+        FeatureFlags(enabled=["a"]).is_enabled(name)
+
+
+@pytest.mark.parametrize("count", range(len(LETTERS) + 1))
+def test_can_enable_any_number_of_features(count):
+    find_any(feature_flags(LETTERS), lambda f: sum(map(f.is_enabled, LETTERS)) == count)
+
+
+@given(feature_flags(LETTERS))
+def test_can_eval_feature_flags_repr(flags):
+    for text in [repr(flags), pretty(flags)]:
+        copy = eval(text)
+        assert all(copy.is_enabled(x) == flags.is_enabled(x) for x in LETTERS)
+
+
+class Feature(enum.Enum):
+    A = "a"
+    B = "b"
+
+
+def test_can_eval_pretty_feature_flags_with_enum_names():
+    copy = eval(pretty(FeatureFlags(enabled=[Feature.A], disabled=[Feature.B])))
+    assert copy.is_enabled(Feature.A)
+    assert not copy.is_enabled(Feature.B)
+
+
+def test_feature_flags_accepts_enum_class():
+    assert_all_examples(
+        feature_flags(Feature, at_least_one_of=Feature),
+        lambda flags: any(map(flags.is_enabled, Feature)),
+    )
+
+
+def test_truth_value_of_flags_is_an_error():
+    with pytest.raises(InvalidArgument, match="is_enabled"):
+        bool(FeatureFlags(disabled=["a"]))
+
+
+def test_cannot_assign_to_flags():
+    with pytest.raises(AttributeError):
+        FeatureFlags(enabled=["a"]).enabled = []
+
+
+def test_flags_docstring_examples():
+    # Extracts and runs the examples, because it's easy to get these subtly wrong
+    code = inspect.getdoc(feature_flags).split(".. code-block:: python\n")[1:]
+    namespace = {"st": st, "feature_flags": feature_flags}
+    for block in code:
+        lines = itertools.takewhile(
+            lambda line: not line or line.startswith("    "), block.splitlines()
+        )
+        exec(textwrap.dedent("\n".join(lines)), namespace)
+    check_can_generate_examples(namespace["expressions"]())
+    check_can_generate_examples(namespace["json_values"]())
+
+
+@given(feature_flags(LETTERS, at_least_one_of=["a", "b", "c"]))
+def test_feature_flags_at_least_one_of(flags):
+    assert any(map(flags.is_enabled, "abc"))
+
+
+@pytest.mark.parametrize("name", "abc")
+def test_any_of_at_least_one_of_can_be_the_only_enabled_feature(name):
+    find_any(
+        feature_flags(LETTERS, at_least_one_of=["a", "b", "c"]),
+        lambda f: [x for x in LETTERS if f.is_enabled(x)] == [name],
+    )
+
+
+def test_feature_flags_shrink_towards_enabled():
+    flags = minimal(feature_flags(LETTERS), lambda f: not f.is_enabled("c"))
+    assert [x for x in LETTERS if not flags.is_enabled(x)] == ["c"]
+
+
+def test_failure_report_shows_which_features_were_enabled():
+    @settings(database=None)
+    @given(flags=feature_flags(["a", "b"]))
+    def test(flags):
+        assert flags.is_enabled("b")
+
+    with pytest.raises(AssertionError) as err:
+        test()
+    expected = "flags=FeatureFlags(enabled=['a'], disabled=['b']),"
+    assert expected in "\n".join(err.value.__notes__)
+
+
+def test_feature_flags_find_long_runs_of_one_feature():
+    # Without flags the odds of this are 8**-10, except that ["a"] * 10 is the
+    # simplest test case and so we have to exclude it.
+    strategy = feature_flags(LETTERS, at_least_one_of=LETTERS).flatmap(
+        lambda f: st.lists(st.sampled_from(LETTERS).filter(f.is_enabled), min_size=10)
+    )
+    found = minimal(strategy, lambda ls: len(set(ls)) == 1 and "a" not in ls)
+    assert found == ["b"] * 10

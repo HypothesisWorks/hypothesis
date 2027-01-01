@@ -60,8 +60,8 @@ from hypothesis.internal.reflection import (
     proxies,
 )
 from hypothesis.internal.validation import check_type
+from hypothesis.lowlevel import FeatureFlags, feature_flags
 from hypothesis.reporting import current_verbosity, report
-from hypothesis.strategies._internal.featureflags import FeatureFlags, FeatureStrategy
 from hypothesis.strategies._internal.strategies import (
     Ex,
     OneOfStrategy,
@@ -88,6 +88,7 @@ if TYPE_CHECKING:
 
 
 T = TypeVar("T")
+ENABLED_RULES_LABEL: Final[int] = calc_label_from_name("enabled state machine rules")
 STATE_MACHINE_RUN_LABEL: Final[int] = calc_label_from_name("another state machine step")
 
 
@@ -186,6 +187,9 @@ def get_state_machine_test(
         try:
             output(f"state = {machine.__class__.__name__}()")
             machine.check_invariants(settings, output, cd._stateful_run_times)
+            # Outside of any step, so that shrinking can delete steps without
+            # changing which rules are enabled.
+            machine._rules_strategy.choose_enabled_rules(cd)
             max_steps = settings.stateful_step_count
             steps_run = 0
 
@@ -1275,24 +1279,20 @@ def invariant(*, check_during_init: bool = False) -> Callable[[TestFunc], TestFu
 class RuleStrategy(SearchStrategy):
     machine: RuleBasedStateMachine
     rules: list["Rule"]
-    rule_names: frozenset[str]
     rules_strategy: SearchStrategy[Rule]
-    enabled_rules_strategy: SearchStrategy[FeatureFlags]
+    feature_flags_strategy: SearchStrategy[FeatureFlags]
 
     def __init__(self, machine: RuleBasedStateMachine) -> None:
         super().__init__()
         self.machine = machine
-        self.rules, rule_names, self.rules_strategy = self._setup_for(type(machine))
-
-        self.enabled_rules_strategy = st.shared(
-            FeatureStrategy(at_least_one_of=rule_names),
-            key=("enabled rules", machine),
+        self.rules, self.rules_strategy, self.feature_flags_strategy = self._setup_for(
+            type(machine)
         )
 
         # Reuse a single filtered strategy across steps instead of rebuilding it
         # each time. Rebuilding forced a recompute of the (uncached) sampled_from
         # label, which is O(number of rules) per step. The filter predicate reads
-        # the feature flags set by do_draw on each step.
+        # the feature flags set by choose_enabled_rules.
         self._feature_flags: FeatureFlags | None = None
         self._enabled_rules_strategy = self.rules_strategy.filter(self._rule_is_enabled)
 
@@ -1300,7 +1300,7 @@ class RuleStrategy(SearchStrategy):
     @lru_cache
     def _setup_for(
         cls, machine_type: type[RuleBasedStateMachine]
-    ) -> tuple[list["Rule"], frozenset[str], SearchStrategy[Rule]]:
+    ) -> tuple[list["Rule"], SearchStrategy[Rule], SearchStrategy[FeatureFlags]]:
         # Cache (per machine class) the work of sorting the rules and building
         # the sampled_from strategy, which is O(number of rules) and would
         # otherwise be repeated every time the machine is instantiated; see
@@ -1320,21 +1320,24 @@ class RuleStrategy(SearchStrategy):
                 rule.function.__name__,
             )
         )
-        rule_names = frozenset(r.function.__name__ for r in rules)
-        return (rules, rule_names, st.sampled_from(rules))
+        # Rules can share a name, e.g. if they were created by a helper function
+        names = list(dict.fromkeys(r.function.__name__ for r in rules))
+        flags = feature_flags(names, at_least_one_of=names)
+        return (rules, st.sampled_from(rules), flags)
 
     def __repr__(self) -> str:
         return f"{self.__class__.__name__}(machine={self.machine.__class__.__name__}({{...}}))"
 
     def _rule_is_enabled(self, r):
-        # Note: The order of the filters here is actually quite important,
-        # because checking is_enabled makes choices, so increases the size of
-        # the choice sequence. This means that if we are in a case where many
-        # rules are invalid we would make a lot more choices if we ask if they
-        # are enabled before we ask if they are valid, so our test cases would
-        # be artificially large.
+        # is_valid comes first because it records whether each precondition was met
         assert self._feature_flags is not None
         return self.is_valid(r) and self._feature_flags.is_enabled(r.function.__name__)
+
+    def choose_enabled_rules(self, data: "ConjectureData") -> None:
+        # The extra span means that this isn't reported as a top-level draw
+        data.start_span(ENABLED_RULES_LABEL)
+        self._feature_flags = data.draw(self.feature_flags_strategy)
+        data.stop_span()
 
     def do_draw(self, data: "ConjectureData") -> tuple[Rule, dict[Any, Any]]:
         if not any(self.is_valid(rule) for rule in self.rules):
@@ -1345,8 +1348,11 @@ class RuleStrategy(SearchStrategy):
             )
             raise InvalidDefinition(msg) from None
 
-        self._feature_flags = data.draw(self.enabled_rules_strategy)
         rule = data.draw(self._enabled_rules_strategy)
+        # Record that we accepted this rule. If a flaky precondition means that we
+        # don't when replaying this test case, then we'll notice right away, and
+        # can explain that the problem was in selecting a rule.
+        data.draw_boolean(0.5, forced=True)
 
         arguments = {}
         for k, strat in rule.arguments_strategies.items():

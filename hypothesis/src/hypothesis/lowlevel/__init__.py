@@ -8,6 +8,11 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
-from hypothesis.lowlevel.lowlevel import many, weighted_booleans
+from hypothesis.lowlevel.lowlevel import (
+    FeatureFlags,
+    feature_flags,
+    many,
+    weighted_booleans,
+)
 
-__all__ = ["many", "weighted_booleans"]
+__all__ = ["FeatureFlags", "feature_flags", "many", "weighted_booleans"]

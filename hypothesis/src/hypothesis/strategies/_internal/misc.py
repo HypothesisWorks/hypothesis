@@ -8,12 +8,13 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 from typing import Any, Never, NoReturn
 
 from hypothesis.internal.conjecture.choice import Impossible, InvertResultT, ValueHole
 from hypothesis.internal.conjecture.data import ConjectureData
 from hypothesis.internal.reflection import get_pretty_function_description
+from hypothesis.lowlevel import FeatureFlags
 from hypothesis.strategies._internal.strategies import (
     Ex,
     RecurT,
@@ -149,6 +150,38 @@ class BooleansStrategy(SearchStrategy[bool]):
 
     def __repr__(self) -> str:
         return "booleans()"
+
+
+class FeatureFlagsStrategy(SearchStrategy[FeatureFlags]):
+    def __init__(
+        self, names: tuple[Hashable, ...], at_least_one_of: tuple[Hashable, ...]
+    ) -> None:
+        super().__init__()
+        self.names = names
+        self.at_least_one_of = at_least_one_of
+
+    def do_draw(self, data: ConjectureData) -> FeatureFlags:
+        # In the original swarm testing paper they turn features on or off
+        # uniformly at random. Instead we decide the probability with which to
+        # disable features up front. This can allow for scenarios where all or
+        # no features are enabled, which are vanishingly unlikely in the
+        # original model.
+        #
+        # We shrink towards zero, i.e. towards every feature being enabled. That's
+        # also more likely than any other probability, because some bugs need many
+        # different features to interact.
+        p_disabled = data.draw_integer(0, 254, weights={0: 0.25}) / 255
+        disabled = [name for name in self.names if data.draw_boolean(p_disabled)]
+        if self.at_least_one_of and set(self.at_least_one_of).issubset(disabled):
+            disabled.remove(data.choice(self.at_least_one_of))
+        enabled = [name for name in self.names if name not in disabled]
+        return FeatureFlags(enabled=enabled, disabled=disabled)
+
+    def __repr__(self) -> str:
+        args = repr(list(self.names))
+        if self.at_least_one_of:
+            args += f", at_least_one_of={list(self.at_least_one_of)!r}"
+        return f"feature_flags({args})"
 
 
 class WeightedBooleansStrategy(SearchStrategy[bool]):
