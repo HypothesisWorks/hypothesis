@@ -5,6 +5,9 @@
 *.jpg binary
 *.gif binary
 
+# Collapse our lockfiles in GitHub diffs, and leave them out of language statistics.
+requirements/*.txt linguist-generated
+
 # track website/ media under LFS to avoid blowing up repo size
 website/**/*.png filter=lfs diff=lfs merge=lfs -text
 website/**/*.jpg filter=lfs diff=lfs merge=lfs -text
