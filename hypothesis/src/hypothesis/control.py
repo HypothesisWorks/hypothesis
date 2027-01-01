@@ -111,8 +111,19 @@ def current_build_context() -> "BuildContext":
     return context
 
 
+def _random_state_changed(state_before: Any, state_after: Any) -> bool:
+    # States are (version, (*words, index), gauss_next). Any use moves the index,
+    # regenerates the words or uses gauss_next, so we needn't compare all 625.
+    words_before, words_after = state_before[1], state_after[1]
+    return (
+        words_before[-1] != words_after[-1]
+        or words_before[0] != words_after[0]
+        or state_before[2] != state_after[2]
+    )
+
+
 def _note_random_in_strategy(
-    state_before: object, state_after: object, fmt: str, *args: Any
+    state_before: Any, state_after: Any, fmt: str, *args: Any
 ) -> None:
     from hypothesis.internal import entropy
 
@@ -135,7 +146,7 @@ def _note_random_in_strategy(
         #
         # To fix this, we track the known random states set by deterministic_PRNG,
         # and will not note a deprecation if it matches one of those.
-        state_after != state_before
+        _random_state_changed(state_before, state_after)
         and hash(state_after) not in entropy._known_random_state_hashes
     ):
         note_deprecation(
