@@ -569,7 +569,11 @@ def _strategy(
 
         elif code == sre.ASSERT:
             # Regex '(?=...)' or '(?<=...)' (positive lookahead/lookbehind)
-            return recurse(value[1])
+            # A lookaround is zero-width, so it may generate nothing. Generating
+            # its content as literal text (as well) keeps the common case where
+            # the lookaround describes the text that follows, but on its own it
+            # produces strings that no longer match, e.g. "abb" for 'a(?=b)b'.
+            return st.one_of(st.just(empty), recurse(value[1]))
 
         elif code == sre.ASSERT_NOT:
             # Regex '(?!...)' or '(?<!...)' (negative lookahead/lookbehind)

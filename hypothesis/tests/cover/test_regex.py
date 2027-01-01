@@ -355,6 +355,13 @@ def test_positive_lookahead():
     find_any(st.from_regex("a(?=bc).*"), lambda s: s.startswith("abc"))
 
 
+def test_positive_lookahead_is_zero_width():
+    # The lookahead consumes nothing, so 'a(?=b)b' matches "ab". Generating the
+    # lookahead's content as text produced "abb" instead, which does not match,
+    # and every example failed - so the strategy was reported as unsatisfiable.
+    assert_all_examples(st.from_regex("a(?=b)b", fullmatch=True), lambda s: s == "ab")
+
+
 def test_negative_lookbehind():
     # no efficient support
     strategy = st.from_regex("[abc]*(?<!abc)d")
