@@ -698,8 +698,7 @@ def data_frames(
                     # If we haven't drawn any rows we need to draw one row and
                     # then discard it so that we get a consistent shape for the
                     # DataFrame.
-                    base = pandas.DataFrame([row()])
-                    return base.drop(0)
+                    return pandas.DataFrame([row()]).reindex(index)
 
             return rows_only()
 
@@ -842,7 +841,7 @@ def data_frames(
                     (
                         c.name,
                         pandas.Series(
-                            np.zeros(dtype=c.dtype, shape=len(index)),
+                            0,
                             dtype=c.dtype,
                             # or the frame is reindexed, and values at labels we
                             # don't have become NaN whatever the dtype
@@ -856,12 +855,7 @@ def data_frames(
 
             fills = {}
 
-            any_unique = any(c.unique for c in rewritten_columns)
-
-            if any_unique:
-                all_seen = [set() if c.unique else None for c in rewritten_columns]
-                while all_seen[-1] is None:
-                    all_seen.pop()
+            seen = {i: set() for i, c in enumerate(rewritten_columns) if c.unique}
 
             for row_index in range(len(index)):
                 for _ in range(5):
@@ -890,17 +884,6 @@ def data_frames(
                                     f"columns {[c.name for c in rewritten_columns]!r})"
                                 )
                         row = as_list
-                    if any_unique:
-                        has_duplicate = False
-                        for seen, value in zip(all_seen, row, strict=False):
-                            if seen is None:
-                                continue
-                            if value in seen:
-                                has_duplicate = True
-                                break
-                            seen.add(value)
-                        if has_duplicate:
-                            continue
                     row = list(try_convert(tuple, row, "draw(rows)"))
 
                     if len(row) > len(rewritten_columns):
@@ -916,7 +899,16 @@ def data_frames(
                                 f"complete row {original_row!r}"
                             )
                         row.append(draw(c.fill))
-                    result.iloc[row_index] = row
+                    # iat treats lists and dicts as single values in object columns.
+                    for i, value in enumerate(row):
+                        result.iat[row_index, i] = value  # noqa: PD009
+                    if seen:
+                        # Distinct inputs can become equal when pandas casts them.
+                        keys = {i: unique_key(result.iloc[row_index, i]) for i in seen}
+                        if any(key in seen[i] for i, key in keys.items()):
+                            continue
+                        for i, key in keys.items():
+                            seen[i].add(key)
                     break
                 else:
                     reject()
