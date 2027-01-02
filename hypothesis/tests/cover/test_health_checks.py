@@ -17,7 +17,6 @@ import pytest
 from hypothesis import HealthCheck, given, settings, strategies as st
 from hypothesis.control import assume, current_build_context
 from hypothesis.errors import FailedHealthCheck, InvalidArgument
-from hypothesis.internal.compat import int_from_bytes
 from hypothesis.stateful import (
     RuleBasedStateMachine,
     initialize,
@@ -113,7 +112,7 @@ def test_filtering_everything_fails_a_health_check():
 
 class fails_regularly(SearchStrategy):
     def do_draw(self, data):
-        b = int_from_bytes(data.draw_bytes(2, 2))
+        b = int.from_bytes(data.draw_bytes(2, 2), "big")
         assume(b == 3)
 
 
@@ -163,11 +162,26 @@ class sample_test_runner:
         pass
 
 
+class sample_test_runner_subclass(sample_test_runner):
+    pass
+
+
 def test_differing_executors_fails_health_check():
     sample_test_runner().test()
     msg = re.escape(str(HealthCheck.differing_executors))
     with pytest.raises(FailedHealthCheck, match=msg):
-        sample_test_runner().test()
+        sample_test_runner_subclass().test()
+
+
+def test_can_rerun_test_on_new_instance_of_same_class():
+    # as when using e.g. pytest-rerunfailures or pytest-repeat
+    class Runner:
+        @given(st.none())
+        def test(self, _):
+            pass
+
+    Runner().test()
+    Runner().test()
 
 
 def test_it_is_an_error_to_suppress_non_iterables():

@@ -13,10 +13,10 @@ import math
 import time
 from base64 import b64encode
 from collections import Counter, deque
-from collections.abc import Generator, Set
+from collections.abc import Callable, Generator, Set
 from contextlib import contextmanager
 from dataclasses import dataclass
-from enum import IntEnum
+from enum import Enum, IntEnum
 from random import Random
 from typing import Any, TypeVar, cast
 
@@ -25,7 +25,13 @@ from sortedcontainers import SortedList
 from hypothesis import settings
 from hypothesis.control import current_build_context
 from hypothesis.database import BackgroundWriteDatabase
-from hypothesis.extra.hypofuzz.corpus import Behavior, Choices, Corpus
+from hypothesis.extra.hypofuzz.bayes import BehaviorRate
+from hypothesis.extra.hypofuzz.corpus import (
+    Behavior,
+    Choices,
+    Corpus,
+    target_scores,
+)
 from hypothesis.extra.hypofuzz.database import (
     ChoicesT,
     DatabaseEvent,
@@ -68,8 +74,8 @@ from hypothesis.internal.observability import (
     ObservabilityConfig,
     TestCaseObservation,
 )
+from hypothesis.internal.pytest_helpers import inner_test_digest
 from hypothesis.internal.reflection import (
-    function_digest,
     get_pretty_function_description,
 )
 
@@ -97,8 +103,9 @@ FIXED_FAILURE_EXPIRY = 8 * 24 * 60 * 60
 
 
 class QueuePriority(IntEnum):
-    FAILURE_SHRUNK = 0
-    FAILURE_UNSHRUNK = 1
+    # We stop once we reproduce a failure, so start with any that we have to shrink.
+    FAILURE_UNSHRUNK = 0
+    FAILURE_SHRUNK = 1
     FAILURE_FIXED = 2
     # we actually want STABILITY to have higher priority than COVERING, so that
     # corpus inputs which find new covered are re-executed immediately, without
@@ -113,6 +120,15 @@ class QueuePriority(IntEnum):
     COVERING = 5
 
 
+class InputSource(Enum):
+    """How we made an input which didn't come from the queue."""
+
+    # every choice drawn afresh
+    BLACKBOX = "blackbox"
+    # an edit to an input from the corpus
+    MUTATION = "mutation"
+
+
 FAILURE_PRIORITIES = {
     FailureState.SHRUNK: QueuePriority.FAILURE_SHRUNK,
     FailureState.UNSHRUNK: QueuePriority.FAILURE_UNSHRUNK,
@@ -124,6 +140,9 @@ FAILURE_PRIORITIES = {
 class State:
     choices: ChoicesHolesT
     priority: QueuePriority | None
+    # None if this input is from the queue, was chosen by Hypothesis, or was made
+    # before we had a corpus to mutate or to improve on a target
+    source: InputSource | None
     # for measuring how long this takes, and for when it happened
     start_time: float
     timestamp: float
@@ -179,6 +198,10 @@ class HypofuzzProvider(PrimitiveProvider):
     # indicates that we should spend no more than 1% of elapsed time on observation
     # stability re-execution
     OBSERVATION_REEXECUTION_LIMIT: float = 0.02
+    # We re-execute inputs with a new combination of known behaviors this many times
+    # as often as a re-execution turns out to be unstable - so if that's at least one
+    # in ten, we check them all.
+    REEXECUTION_FACTOR: float = 10
 
     def __init__(
         self,
@@ -196,8 +219,8 @@ class HypofuzzProvider(PrimitiveProvider):
         # display. They are NOT used for estimator state.
         self.status_counts = StatusCounts()
         self.elapsed_time: float = 0.0
-        # These four attributes are incremented only for inputs generated from a
-        # mutator. This tracks the *useful* effort expended by this worker on this
+        # These four attributes are incremented only for inputs which weren't from
+        # the queue. This tracks the *useful* effort expended by this worker on this
         # test.
         #
         # These four attributes are not written to reports. They are used for
@@ -209,20 +232,17 @@ class HypofuzzProvider(PrimitiveProvider):
         self.elapsed_time_mutated: float = 0.0
         self.since_new_behavior: int = 0
         # how many behaviors were first discovered by inputs from each source,
-        # where None is our mutators.
+        # where None is anything which wasn't from the queue.
         self.behaviors_by_origin: Counter[QueuePriority | None] = Counter()
+        # how quickly each way of making new inputs is discovering behaviors
+        self.source_rates = {source: BehaviorRate() for source in InputSource}
+        # whether the last input we made was to improve on a target
+        self._is_climbing = False
 
         self.random = Random()
         self.phase: Phase | None = None
-        # there's a subtle bug here: we don't want to defer computation of
-        # database_key until _startup, because by then the _hypothesis_internal_add_digest
-        # added to the shared inner_test function may have been changed to a
-        # parametrization that isn't us. This is only a problem in Hypofuzz since
-        # there's no concurrency like this in Hypothesis (yet?).
-        #
-        # Passing the database key upfront avoids from FuzzTarget avoids this. If
-        # it's not passed, we're being used from Hypothesis, and it's fine to defer
-        # computation.
+        # if this isn't passed, we're being used from Hypothesis rather than by a
+        # FuzzTarget, and compute it in _startup.
         self.database_key: bytes | None = database_key
         self.corpus: Corpus | None = None
         self.db: HypofuzzDatabase | None = None
@@ -234,13 +254,17 @@ class HypofuzzProvider(PrimitiveProvider):
         # thread-safe, so it hands choices over through here.
         self._inbox: deque[tuple[QueuePriority, ChoicesT]] = deque()
         # we track the choice sequences that we loaded from the database for
-        # replay, whether initially or from other workers since then, because we don't want to save observations for
-        # these, even if they add new coverage (which they probably will, since
-        # they were saved as corpus/failures).
+        # replay, whether initially or from other workers since then, because we
+        # don't want to save observations for these, even if they add new coverage
+        # (which they probably will, since they were saved as corpus/failures).
         self._loaded_for_replay: set[Choices] = set()
+        # and the failures, so that we only replay each of them once.
+        self._received_failures: set[tuple[QueuePriority, Choices]] = set()
         # whether the last test case reproduced a failure which has already been
         # shrunk, so there's nothing more for us to do about it.
         self.reproduced_shrunk_failure = False
+        # whether any other worker is running this test, which might be to shrink it
+        self.is_shared: Callable[[], bool] = lambda: False
 
         self._last_timed_report: Report | None = None
         self._last_saved_report_at = -math.inf
@@ -252,12 +276,21 @@ class HypofuzzProvider(PrimitiveProvider):
         # startup
         self._errored_in_startup = False
         self.most_recent_observation: TestCaseObservation | None = None
+        # how many inputs we've re-executed for stability, and how many of those had
+        # different behaviors the second time.
+        self.count_reexecuted: int = 0
+        self.count_unstable: int = 0
         # used to limit the time spent in re-executing observations for stability.
         self._time_in_observation_stability: float = 0.0
 
     @property
     def ninputs(self) -> int:
         return sum(self.status_counts.values())
+
+    @property
+    def count_queued(self) -> int:
+        """How many inputs we have to replay before we generate any."""
+        return len(self._inbox) + len(self._choices_queue)
 
     def _startup(self) -> None:
         db = settings().database
@@ -294,7 +327,7 @@ class HypofuzzProvider(PrimitiveProvider):
         wrapped_test = current_build_context().wrapped_test
 
         if self.database_key is None:
-            self.database_key = function_digest(wrapped_test.hypothesis.inner_test)  # type: ignore
+            self.database_key = inner_test_digest(wrapped_test.hypothesis.inner_test)  # type: ignore
 
         # TODO this means our nodeid might be different in the
         # @settings(backend="hypofuzz") case (which uses __func__.__name__)
@@ -319,7 +352,8 @@ class HypofuzzProvider(PrimitiveProvider):
                 )
                 if observation is None:
                     continue
-                self._enqueue(priority, choices, extra_data=(state, observation))
+                self._enqueue(priority, choices, extra_data=(state, observation, False))
+                self._received_failures.add((priority, Choices(choices)))
                 self._loaded_for_replay.add(Choices(choices))
 
         for choices in self.db.corpus.fetch(self.database_key):
@@ -354,25 +388,69 @@ class HypofuzzProvider(PrimitiveProvider):
         self._choices_queue.add((priority, choices, extra_data))
 
     def on_event(self, event: DatabaseEvent) -> None:
-        # Some worker has found a new covering corpus element. Replay it in
-        # this worker.
+        # Some worker has found a new covering corpus element, or shrunk a failure.
+        # Replay it in this worker.
+        #
+        # We ignore failures which are yet to be shrunk, because the worker which
+        # found one is about to do that. If it's stopped first, then we'll find the
+        # failure when we next refresh.
         if event.type == "save":
             if event.key is DatabaseEventKey.CORPUS:
-                if self.corpus is None:
-                    # we'll load the whole corpus if we start this test
-                    return
-                # the worker which saved this choice sequence might have been *us*,
-                # or we might simply already have this choice sequence in our
-                # corpus.
-                choices = Choices(event.value)
-                if choices in self.corpus.corpus or choices in self._loaded_for_replay:
-                    return
-                self._loaded_for_replay.add(choices)
-                self._inbox.append((QueuePriority.COVERING, event.value))
-            # (should we also replay failures found by other workers? we may not
-            # want to stop early, since we could still find a different failure.
-            # but I guess the same logic would apply to the worker which found the
-            # failure..)
+                self._receive(QueuePriority.COVERING, event.value)
+            elif event.key is DatabaseEventKey.FAILURE_SHRUNK:
+                self._receive(QueuePriority.FAILURE_SHRUNK, event.value)
+
+    def _receive(self, priority: QueuePriority, choices: ChoicesT) -> None:
+        if self.corpus is None:
+            # we'll load everything from the database if we start this test
+            return
+        key = Choices(choices)
+        if priority is QueuePriority.COVERING:
+            # the worker which saved this choice sequence might have been *us*,
+            # or we might simply already have this choice sequence in our corpus.
+            if key in self.corpus.corpus or key in self._loaded_for_replay:
+                return
+            self._loaded_for_replay.add(key)
+        else:
+            if (priority, key) in self._received_failures:
+                return
+            self._received_failures.add((priority, key))
+        self._inbox.append((priority, choices))
+
+    def refresh(self) -> None:
+        """Read what other workers have saved from the database, in case we
+        missed the event for it."""
+        if self.corpus is None:
+            return
+        assert self.db is not None
+        assert self.database_key is not None
+        for choices in self.db.corpus.fetch(self.database_key):
+            self._receive(QueuePriority.COVERING, choices)
+        for state in [FailureState.SHRUNK, FailureState.UNSHRUNK]:
+            for choices in self.db.failures(state=state).fetch(self.database_key):
+                self._receive(FAILURE_PRIORITIES[state], choices)
+
+    def _enqueue_from_inbox(self) -> None:
+        assert self.db is not None
+        assert self.database_key is not None
+        while self._inbox:
+            priority, choices = self._inbox.popleft()
+            extra_data = None
+            if priority is not QueuePriority.COVERING:
+                state = (
+                    FailureState.SHRUNK
+                    if priority is QueuePriority.FAILURE_SHRUNK
+                    else FailureState.UNSHRUNK
+                )
+                observation = self.db.failure_observations(state=state).fetch(
+                    self.database_key, choices
+                )
+                if observation is None:
+                    # look again when we next refresh, unless it has been deleted
+                    self._received_failures.discard((priority, Choices(choices)))
+                    continue
+                extra_data = (state, observation, True)
+            self._enqueue(priority, choices, extra_data=extra_data)
 
     def _start_phase(self, phase: Phase) -> None:
         if phase is self.phase:
@@ -439,8 +517,7 @@ class HypofuzzProvider(PrimitiveProvider):
         # either _choices_queue, or a mutator.
 
         assert self.corpus is not None
-        while self._inbox:
-            self._enqueue(*self._inbox.popleft())
+        self._enqueue_from_inbox()
 
         while self._choices_queue:
             priority, choices, extra_queue_data = self._choices_queue.pop(0)
@@ -462,19 +539,42 @@ class HypofuzzProvider(PrimitiveProvider):
             )
             return (choices, priority, extra_queue_data)
 
-        # If the queue was empty, we make a new choice sequence. As the corpus
-        # stops growing, more of them are edits to an input from the corpus, and
-        # the rest are empty, which is to draw everything afresh.
-        p_mutate = (
-            0
-            if self.ninputs == 0
-            else (self.ninputs - len(self.corpus.corpus)) / self.ninputs
-        )
-        mutant: ChoicesHolesT = ()
-        if self.random.random() < p_mutate:
+        # If the queue was empty, we make a new choice sequence. That might be to
+        # improve on the score for a target. If not, it's either an edit to an input
+        # from the corpus, or empty, which is to draw everything afresh.
+        mutant = self.corpus.climb(self.random)
+        self._is_climbing = bool(mutant)
+        if not mutant and self._choose_source() is InputSource.MUTATION:
+            start = perf_counter()
             mutant = self.corpus.mutant(self.random)
+            # for a test with many behaviors, this can take longer than running it
+            self.source_rates[InputSource.MUTATION].update(
+                behaviors=0, seconds=perf_counter() - start
+            )
         self._start_phase(Phase.GENERATE)
         return (mutant, None, None)
+
+    def _choose_source(self) -> InputSource:
+        assert self.corpus is not None
+        if not self.corpus.fingerprints:
+            # there's nothing to mutate yet
+            return InputSource.BLACKBOX
+
+        # We expect each source to do as well as they have between them, which is
+        # worth one behavior of evidence. The constants only matter until we've
+        # spent some time on this test.
+        rates = self.source_rates.values()
+        prior_seconds = (0.01 + sum(rate.seconds for rate in rates)) / (
+            1 + sum(rate.behaviors for rate in rates)
+        )
+        for rate in rates:
+            rate.prior_seconds = prior_seconds
+        # Switching between sources is free, unlike switching between tests, so we
+        # choose again for every input.
+        return max(
+            self.source_rates,
+            key=lambda source: self.source_rates[source].sample(self.random),
+        )
 
     def _should_save_rolling_observation(
         self, *, priority: QueuePriority | None
@@ -494,6 +594,7 @@ class HypofuzzProvider(PrimitiveProvider):
             self._startup()
         self.reproduced_shrunk_failure = False
 
+        source = None
         data = self._cd or current_build_context().data
         if data.prefix:
             # Hypothesis is replaying choices of its own, as when it runs a known
@@ -504,6 +605,14 @@ class HypofuzzProvider(PrimitiveProvider):
         else:
             choices, priority, extra_queue_data = self._test_case_choices()
             data.set_prefix(choices, on_misalignment="fresh")
+            assert self.corpus is not None
+            # Until we have a corpus there's only one way to make an input, and the
+            # first one is both slow and finds many behaviors, so it would tell us
+            # nothing useful about which source is better.
+            # Nor does an input which was only meant to have a better score.
+            if priority is None and self.corpus.fingerprints and not self._is_climbing:
+                # an empty mutant draws everything afresh, so it's not really one
+                source = InputSource.MUTATION if choices else InputSource.BLACKBOX
         # We're aiming for a rolling buffer of the last n observations, downsampling
         # to one per second if we're executing more than one test case per second.
         # Decide whether to save the observation before running, so that runtime
@@ -527,6 +636,7 @@ class HypofuzzProvider(PrimitiveProvider):
             choices=choices,
             fresh_provider=ConjectureData(random=self.random).provider,
             priority=priority,
+            source=source,
             start_time=start,
             timestamp=wall_time(),
             extra_queue_data=extra_queue_data,
@@ -577,6 +687,10 @@ class HypofuzzProvider(PrimitiveProvider):
             # it for a worker which is running there - unless it's been so long
             # that there might not be any.
             return
+        if state is FailureState.UNSHRUNK and self.is_shared():
+            # Whoever found this might still be shrinking it, in which case it's only
+            # flaky.
+            return
 
         assert self.db is not None
         assert self.database_key is not None
@@ -609,6 +723,27 @@ class HypofuzzProvider(PrimitiveProvider):
                 self.database_key,
                 choices,
             )
+
+    def _should_check_stability(self, behaviors: Set[Behavior]) -> bool:
+        """Whether to re-execute an input which would change our coverage, before
+        we add it to the corpus."""
+        assert self.corpus is not None
+        if not behaviors <= self.corpus.behavior_counts.keys():
+            return True
+        # This is only a new combination of behaviors, or a smaller input for one.
+        # Some tests have very many of those, and adding an unstable one does little
+        # harm, so check just enough of them to know whether this test is unstable.
+        p_unstable = (self.count_unstable + 1) / (self.count_reexecuted + 1)
+        return self.random.random() < p_unstable * self.REEXECUTION_FACTOR
+
+    def _should_save_observation(self, observation: TestCaseObservation) -> bool:
+        # don't save observations for choices we loaded from the database
+        # corpus or failures. Observations are nondeterministic,
+        # (via `run_start`, but also `timing`), and will end up
+        # duplicating observations here.
+        assert observation.metadata.choice_nodes is not None
+        choices = tuple(n.value for n in observation.metadata.choice_nodes)
+        return Choices(choices) not in self._loaded_for_replay
 
     def _save_observation(
         self, observation: TestCaseObservation, *, stability: Stability | None
@@ -678,29 +813,39 @@ class HypofuzzProvider(PrimitiveProvider):
         status = observation.metadata.data_status
         if self._state.priority in FAILURE_PRIORITIES.values():
             assert self._state.extra_queue_data is not None
-            failure_state, failure = self._state.extra_queue_data
-            if status is not Status.INTERESTING:
-                # choices from the queue never have holes in them
+            failure_state, failure, from_peer = self._state.extra_queue_data
+            if status is Status.INTERESTING:
+                if failure_state is FailureState.SHRUNK:
+                    # if this fails for some other reason, then that's a new failure.
+                    origin = observation.metadata.interesting_origin
+                    self.reproduced_shrunk_failure = failure.status_reason == str(
+                        origin
+                    )
+            elif not from_peer:
+                # Someone has only just reproduced a failure from a peer, so that
+                # we can't doesn't mean that it's fixed.
                 self.downgrade_failure(
-                    cast(ChoicesT, self._state.choices), failure, state=failure_state
+                    # choices from the queue never have holes in them
+                    cast(ChoicesT, self._state.choices),
+                    failure,
+                    state=failure_state,
                 )
-            elif failure_state is FailureState.SHRUNK:
-                # if this fails for some other reason, then that's a new failure.
-                origin = observation.metadata.interesting_origin
-                self.reproduced_shrunk_failure = failure.status_reason == str(origin)
 
         behaviors_before = len(self.corpus.behavior_counts)
         fingerprints_before = len(self.corpus.fingerprints)
         new_behavior = False
         new_fingerprint = False
         coverage_observation = observation
-        # only add coverage from stable re-executions.
+        # only add new behaviors from stable re-executions.
         # TODO if only *some* of the behaviors/fingerprints are stable,
         # we want to add just those, rather than discarding the entire
         # coverage set if anything doesn't match.
         consider_corpus_coverage = False
         if self._state.priority is QueuePriority.STABILITY:
             assert self._state.extra_queue_data is not None
+            self.count_reexecuted += 1
+            if behaviors != self._state.extra_queue_data["behaviors"]:
+                self.count_unstable += 1
             if "covering" in self._state.extra_queue_data["reasons"]:
                 if (
                     behaviors == self._state.extra_queue_data["behaviors"]
@@ -712,6 +857,24 @@ class HypofuzzProvider(PrimitiveProvider):
                     # execution.
                     coverage_observation = self._state.extra_queue_data["observation"]
                     consider_corpus_coverage = True
+            if (
+                "target" in self._state.extra_queue_data["reasons"]
+                and status is Status.VALID
+            ):
+                original = self._state.extra_queue_data["observation"]
+                # A score might be noisy, such as the time that something took, and
+                # we don't want to be stuck with one which was only good luck.
+                replayed_scores = target_scores(observation)
+                self.corpus.consider_targets(
+                    {
+                        label: min(score, replayed_scores[label])
+                        for label, score in target_scores(original).items()
+                        if label in replayed_scores
+                    },
+                    behaviors & self._state.extra_queue_data["behaviors"],
+                    observation=original,
+                    save_observation=self._should_save_observation(original),
+                )
             if "observation" in self._state.extra_queue_data["reasons"]:
                 self._save_observation(
                     # Use the observation from the original execution, not this
@@ -725,33 +888,51 @@ class HypofuzzProvider(PrimitiveProvider):
                 )
                 self._time_in_observation_stability += elapsed_time
 
-        elif self.corpus.would_change_coverage(behaviors, observation=observation):
-            # if the replay has the same behaviors and fingerprint,
-            # add to corpus on that iteration. if unstable, enqueue again to determine
-            # stable vs pseudostable vs unstable (due to caching behavior etc).
-            # don't add coverage to the corpus this time around. We'll do that when
-            # re-executing for stability.
-            queue_for_stability.add("covering")
+        else:
+            improves_target = self.corpus.would_improve_target(
+                behaviors, observation=observation
+            )
+            if improves_target:
+                queue_for_stability.add("target")
+            if self.corpus.would_change_coverage(behaviors, observation=observation):
+                if (
+                    status is Status.VALID
+                    # in which case we'll re-execute it regardless
+                    and not improves_target
+                    and not (
+                        self._state.save_rolling_observation
+                        and self._state.rolling_observation_stability
+                    )
+                    and not self._should_check_stability(behaviors)
+                ):
+                    consider_corpus_coverage = True
+                else:
+                    # if the replay has the same behaviors and fingerprint,
+                    # add to corpus on that iteration. if unstable, enqueue again to
+                    # determine stable vs pseudostable vs unstable (due to caching
+                    # behavior etc). don't add coverage to the corpus this time around.
+                    # We'll do that when re-executing for stability.
+                    queue_for_stability.add("covering")
 
         if consider_corpus_coverage:
-            assert coverage_observation.metadata.choice_nodes is not None
-            assert self._state.extra_queue_data is not None
-            choices = tuple(n.value for n in coverage_observation.metadata.choice_nodes)
             self.corpus.consider_coverage(
                 behaviors,
                 observation=coverage_observation,
-                # don't save observations for choices we loaded from the database
-                # corpus or failures. Observations are nondeterministic,
-                # (via `run_start`, but also `timing`), and will end up
-                # duplicating observations here.
-                save_observation=Choices(choices) not in self._loaded_for_replay,
+                save_observation=self._should_save_observation(coverage_observation),
             )
-            new_behavior = behaviors_before != len(self.corpus.behavior_counts)
-            self.behaviors_by_origin[self._state.extra_queue_data["origin"]] += (
-                len(self.corpus.behavior_counts) - behaviors_before
-            )
+            discovered = len(self.corpus.behavior_counts) - behaviors_before
+            new_behavior = discovered > 0
             new_fingerprint = fingerprints_before != len(self.corpus.fingerprints)
             if new_behavior:
+                # we always re-execute for these, so the queue knows where they're from
+                assert self._state.extra_queue_data is not None
+                self.behaviors_by_origin[
+                    self._state.extra_queue_data["origin"]
+                ] += discovered
+                source = self._state.extra_queue_data["source"]
+                if source is not None:
+                    # we counted the time this took when we first ran it
+                    self.source_rates[source].update(behaviors=discovered, seconds=0)
                 self.since_new_behavior = 0
 
         # always consider executions for failures in the corpus, regardless of
@@ -763,29 +944,30 @@ class HypofuzzProvider(PrimitiveProvider):
 
         self.elapsed_time += elapsed_time
         self.status_counts[status] += 1
+        if self._state.source is not None:
+            self.source_rates[self._state.source].update(
+                behaviors=0, seconds=elapsed_time
+            )
         if self._state.priority is None:
             # this was a "useful" / mutated / not-replayed-from-a-queue input.
             self.elapsed_time_mutated += elapsed_time
             self.status_counts_mutated[status] += 1
-            # we only count new coverage when executing for stability, in which
+            # we only count new behaviors when executing for stability, in which
             # case priority would be QueuePriority.STABILITY. This means that
             # our metrics are one input behind in the stable case, but also that
             # we don't reset to 0 in the unstable case.
             assert not new_behavior
-            assert not new_fingerprint
             self.since_new_behavior += 1
-            # we only consider corpus coverage in ReplayPriority.STABILITY
-            assert not consider_corpus_coverage
             if (
-                not self.corpus.would_change_coverage(
+                not consider_corpus_coverage
+                and not self.corpus.would_change_coverage(
                     behaviors, observation=observation
                 )
                 and observation.metadata.data_status >= Status.VALID
             ):
                 # * If an input had new or improved coverage, then it was already
-                #   considered for coverage, which already update behavior counts.
-                #   (we have to update behavior counts when adding coverage, so
-                #   that clearing behavior_counts maintains the correct keys).
+                #   considered for coverage, which already updated behavior counts,
+                #   or will be once we have re-executed it.
                 # * If an input does not have new or improved coverage, then we
                 #   still want to update the behavior counts for the observed
                 #   behaviors. We do so here.
@@ -824,6 +1006,7 @@ class HypofuzzProvider(PrimitiveProvider):
                     "behaviors": behaviors,
                     "reasons": queue_for_stability,
                     "origin": self._state.priority,
+                    "source": self._state.source,
                 },
             )
 

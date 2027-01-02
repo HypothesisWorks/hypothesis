@@ -110,12 +110,18 @@ def test_no_path_constraints_are_added_to_symbolic_values(strategy, expected_cho
     # hypothesis backend.
     called = False
 
+    # deadline because of https://github.com/pschanely/CrossHair/issues/422
+    #
     # limit to one example to prevent crosshair from raising e.g.
     # BackendCannotProceed(scope="verified") and switching to the hypothesis
     # provider
     @given(strategy)
     @settings(
-        backend="crosshair", database=None, phases={Phase.generate}, max_examples=2
+        backend="crosshair",
+        database=None,
+        deadline=60_000,
+        phases={Phase.generate},
+        max_examples=2,
     )
     def f(value):
         nonlocal called
@@ -143,13 +149,14 @@ def test_no_path_constraints_are_added_to_symbolic_values(strategy, expected_cho
     ],
 )
 def test_observability_and_verbosity_dont_add_choices(strategy, extra_observability):
+    # deadline because of https://github.com/pschanely/CrossHair/issues/422
     choices = {}
     # skip the first call, which is the simplest test case with the
     # hypothesis backend.
     called = False
 
     @given(strategy)
-    @settings(backend="crosshair", database=None, max_examples=2)
+    @settings(backend="crosshair", database=None, deadline=60_000, max_examples=2)
     def f_normal(value):
         nonlocal called
         if called:
@@ -163,7 +170,11 @@ def test_observability_and_verbosity_dont_add_choices(strategy, extra_observabil
 
     @given(strategy)
     @settings(
-        backend="crosshair", database=None, max_examples=2, verbosity=Verbosity.debug
+        backend="crosshair",
+        database=None,
+        deadline=60_000,
+        max_examples=2,
+        verbosity=Verbosity.debug,
     )
     def f_verbosity(value):
         nonlocal called
@@ -177,7 +188,7 @@ def test_observability_and_verbosity_dont_add_choices(strategy, extra_observabil
     called = False
 
     @given(strategy)
-    @settings(backend="crosshair", database=None, max_examples=2)
+    @settings(backend="crosshair", database=None, deadline=60_000, max_examples=2)
     def f_observability(value):
         nonlocal called
         if called:

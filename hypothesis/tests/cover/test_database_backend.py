@@ -11,13 +11,16 @@
 import os
 import re
 import shutil
+import signal
+import subprocess
+import sys
 import tempfile
 import time
 import zipfile
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, nullcontext
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from shutil import make_archive, rmtree
 
@@ -47,7 +50,7 @@ from hypothesis.database import (
     choices_to_bytes,
 )
 from hypothesis.errors import HypothesisDeprecationWarning, HypothesisWarning
-from hypothesis.internal.compat import WINDOWS
+from hypothesis.internal.compat import PYPY, WINDOWS
 from hypothesis.internal.conjecture.choice import choice_equal
 from hypothesis.stateful import (
     Bundle,
@@ -231,7 +234,7 @@ def ga_empty_artifact(
     if date:
         timestamp = date.isoformat().replace(":", "_")
     else:
-        timestamp = datetime.now(timezone.utc).isoformat().replace(":", "_")
+        timestamp = datetime.now(UTC).isoformat().replace(":", "_")
 
     temp_dir = None
     if not path:
@@ -263,7 +266,7 @@ def test_ga_initialize():
     Tests that the database is initialized when a new artifact is found.
     As well that initialization doesn't happen again on the next fetch.
     """
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     with ga_empty_artifact(date=(now - timedelta(hours=2))) as (path, _):
         database = GitHubArtifactDatabase("test", "test", path=path)
         # Trigger initialization
@@ -318,7 +321,7 @@ def test_ga_reads_artifact_without_directory_entries():
 
 def test_ga_deletes_old_artifacts():
     """Tests that old artifacts are automatically deleted."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     with (
         ga_empty_artifact(date=now) as (path, file_now),
         ga_empty_artifact(date=now - timedelta(hours=2), path=path) as (
@@ -357,7 +360,7 @@ def test_ga_triggers_fetching(monkeypatch, tmp_path):
         assert database._artifact == artifact
 
         # Now we'll see if the DB also fetched correctly with an expired artifact
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         # We create an expired artifact
         with ga_empty_artifact(date=now - timedelta(days=2)) as (
             path_with_artifact,
@@ -382,7 +385,7 @@ def test_ga_fallback_expired(monkeypatch):
     Tests that the fallback to an expired artifact is triggered
     if fetching a new one fails. This allows for (by example) offline development.
     """
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     with ga_empty_artifact(date=now - timedelta(days=2)) as (path, artifact):
         database = GitHubArtifactDatabase(
             "test", "test", path=path, cache_timeout=timedelta(days=1)
@@ -417,7 +420,7 @@ class GitHubArtifactMocks(RuleBasedStateMachine):
         self.path = self.temp_directory / "github-artifacts"
 
         # This is where we will store the contents for the zip file
-        timestamp = datetime.now(timezone.utc).isoformat().replace(":", "_")
+        timestamp = datetime.now(UTC).isoformat().replace(":", "_")
         self.zip_destination = self.path / f"{timestamp}.zip"
 
         # And this is where we want to create it
@@ -509,6 +512,7 @@ def test_database_directory_inaccessible(dirs, tmp_path, monkeypatch):
 
 
 @skipif_emscripten  # writes are not deferred, so they raise immediately
+@skipif_threading  # the worker may fail before our second save
 def test_background_write_database_survives_failed_writes():
     class FailingDatabase(InMemoryExampleDatabase):
         def save(self, key, value):
@@ -527,6 +531,41 @@ def test_background_write_database_survives_failed_writes():
     db._join()
     with pytest.raises(OSError, match="disk full"):
         db.save(b"a", b"other")
+
+
+INTERRUPT_BACKGROUND_WRITES = """
+import faulthandler
+import signal
+
+from hypothesis.database import BackgroundWriteDatabase, InMemoryExampleDatabase
+
+faulthandler.dump_traceback_later(30, exit=True)
+signal.signal(signal.SIGALRM, signal.default_int_handler)
+db = BackgroundWriteDatabase(InMemoryExampleDatabase())
+db.save(b"k", b"v")
+
+
+def write_until_interrupted():
+    while True:
+        db.save(b"k", b"v")
+        db.fetch(b"k")
+
+
+for i in range(2000):
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.0001 + (i % 100) / 1_000_000)
+        write_until_interrupted()
+    except KeyboardInterrupt:
+        pass
+    assert set(db.fetch(b"k")) == {b"v"}
+"""
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="no signals on Windows")
+@pytest.mark.skipif(PYPY, reason="where SimpleQueue is written in Python")
+@skipif_emscripten
+def test_background_write_database_survives_interrupts():
+    subprocess.run([sys.executable, "-c", INTERRUPT_BACKGROUND_WRITES], check=True)
 
 
 def test_background_write_database():

@@ -50,6 +50,15 @@ def test_jsonable_attrs():
     assert to_jsonable(obj, avoid_realization=False) == {"n": 10}
 
 
+def test_jsonable_attrs_with_unset_field():
+    @attr.s
+    class HasUnsetField:
+        a = attr.ib()
+        b = attr.ib(init=False)
+
+    assert to_jsonable(HasUnsetField(1), avoid_realization=False) == {"a": 1}
+
+
 def test_hypothesis_is_not_the_first_to_import_attrs(testdir):
     # We only import attrs if the user did so first.
 

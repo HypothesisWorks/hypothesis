@@ -90,6 +90,7 @@ class DashboardEventType(IntEnum):
     SET_FAILURES = 6
     TEST_LOAD_FINISHED = 7
     SET_FATAL_FAILURE = 8
+    REMOVE_CORPUS_OBSERVATIONS = 9
 
 
 ObservationType = Literal["rolling", "corpus"]
@@ -106,7 +107,6 @@ class AddTestsTest(TypedDict):
     nodeid: str
     failures: dict[str, DashboardFailure]
     fatal_failure: DashboardFatalFailure | None
-    stability: float | None
 
 
 @dataclass
@@ -121,6 +121,8 @@ class AddReportsEvent(DashboardEvent):
     nodeid: str
     worker_uuid: str
     reports: list[DashboardReport]
+    # changes with rolling observations, but the overview page doesn't get those
+    stability: float | None
 
 
 @dataclass
@@ -128,6 +130,13 @@ class AddObservationsEvent(DashboardEvent):
     type = DashboardEventType.ADD_OBSERVATIONS
     nodeid: str
     observation_type: ObservationType
+    observations: list[DashboardObservation]
+
+
+@dataclass
+class RemoveCorpusObservationsEvent(DashboardEvent):
+    type = DashboardEventType.REMOVE_CORPUS_OBSERVATIONS
+    nodeid: str
     observations: list[DashboardObservation]
 
 
@@ -169,6 +178,7 @@ DashboardEventT = (
     AddTestsEvent
     | AddReportsEvent
     | AddObservationsEvent
+    | RemoveCorpusObservationsEvent
     | AddFailuresEvent
     | SetFailuresEvent
     | SetStatusEvent
@@ -218,7 +228,7 @@ def dashboard_test(test: Test) -> DashboardTest:
             dashboard_observation(obs) for obs in test.rolling_observations
         ],
         "corpus_observations": [
-            dashboard_observation(obs) for obs in test.corpus_observations
+            dashboard_observation(obs) for obs in test.all_corpus_observations
         ],
         "failures": dashboard_failures(test.failures),
         "fatal_failure": (

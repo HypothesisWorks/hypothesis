@@ -39,14 +39,9 @@ run()
 # Skip collection of tests which require the Django test runner,
 # or that don't work on the current version of Python.
 collect_ignore_glob = ["django/*"]
-# this checks up until py319
-for minor_increment in range(10):
-    minor = 10 + minor_increment
+for minor in range(12, 20):
     if sys.version_info < (3, minor):
         collect_ignore_glob.append(f"cover/*py3{minor}*.py")
-
-# @asyncio.coroutine removed in 3.11
-collect_ignore_glob.append("cover/test_asyncio.py")
 
 
 in_shrinking_benchmark = False
@@ -100,7 +95,12 @@ except ImportError:
 
 # To detect if changes in code generation causes lambda test compilation
 # to fail.
-@pytest.fixture(scope="function", autouse=True)
+#
+# monkeypatch is not thread-safe, so pytest-run-parallel skips every test which
+# uses it. We therefore can't have it in an autouse fixture on the threading job.
+@pytest.fixture(
+    scope="function", autouse=settings.get_current_profile_name() != "threading"
+)
 def _make_unknown_lambdas_fail(monkeypatch):
 
     def fail(candidate):
@@ -127,8 +127,7 @@ def allow_unknown_lambdas(monkeypatch):
     )
 
 
-# monkeypatch is not thread-safe, so pytest-run-parallel will skip all our tests
-# if we define this.
+# As for _make_unknown_lambdas_fail, we can't use monkeypatch under threading.
 if settings.get_current_profile_name() != "threading":
 
     @pytest.fixture(scope="function", autouse=True)
@@ -176,30 +175,45 @@ if settings.get_current_profile_name() != "threading":
         # non-determinism due to GC running at arbitrary times, we patch the GC observer
         # to NOT increment time.
 
-        monkeypatch.setattr(junkdrawer, "_perf_counter", time)
-
-        if hasattr(gc, "callbacks"):
-            # ensure timer callback is added, then bracket it by freeze/unfreeze below
+        if hasattr(gc, "hooks"):  # pragma: no cover # only on PyPy
+            # These hooks are given the real duration, so there's no clock to freeze.
+            # Ensure that we've added ours, and then disable them.
             junkdrawer.gc_cumulative_time()
+            monkeypatch.setattr(gc.hooks, "on_gc_minor", None)
+            monkeypatch.setattr(gc.hooks, "on_gc_collect_step", None)
+
+        # PyPy might also have gc.callbacks, but never calls them
+        if hasattr(gc, "callbacks") and not hasattr(gc, "hooks"):
+            # Ensure that we've added our callback, and then replace it with one which
+            # uses our fake clock.
+            junkdrawer.gc_cumulative_time()
+            gc.callbacks.remove(junkdrawer.gc_callback)
 
             _was_frozen = False
+            _gc_start = None
 
-            def _freezer(*_):
-                nonlocal _was_frozen, frozen
+            def _freezer(phase, _info):
+                nonlocal _was_frozen, _gc_start, frozen
+                if phase == "start":
+                    _gc_start = current_time
                 _was_frozen = frozen
                 frozen = True
 
-            def _unfreezer(*_):
-                nonlocal _was_frozen, frozen
+            def _unfreezer(phase, _info):
+                nonlocal _was_frozen, _gc_start, frozen
                 frozen = _was_frozen
+                if phase == "stop" and _gc_start is not None:
+                    junkdrawer._gc_cumulative_time += current_time - _gc_start
+                    _gc_start = None
 
-            gc.callbacks.insert(0, _freezer)  # freeze before gc callback
+            gc.callbacks.insert(0, _freezer)  # freeze before other callbacks
             gc.callbacks.append(_unfreezer)  # unfreeze after
 
             yield
 
             assert gc.callbacks.pop(0) == _freezer
             assert gc.callbacks.pop() == _unfreezer
+            gc.callbacks.insert(0, junkdrawer.gc_callback)
         else:  # pragma: no cover # branch never taken in CPython
             yield
 

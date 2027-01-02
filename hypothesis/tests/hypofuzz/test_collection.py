@@ -10,6 +10,11 @@
 
 """Tests for the hypofuzz library."""
 
+import inspect
+import json
+import os
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -391,3 +396,88 @@ def test_exits_without_a_database(tmp_path):
     ):
         collect_tests([str(path)])
     assert err.value.code == NO_DATABASE_MESSAGE
+
+
+def test_database_keys_match_pytest_plugin(tmp_path):
+    # otherwise pytest wouldn't replay the failures that we save.
+    code = """
+    import json
+    import os
+    import unittest
+    from pathlib import Path
+
+    import pytest
+    from hypothesis import HealthCheck, given, settings, strategies as st
+    from hypothesis.database import InMemoryExampleDatabase
+    from hypothesis.internal.escalation import current_pytest_item
+    from hypothesis.stateful import RuleBasedStateMachine, get_state_machine_test, rule
+
+    class RecordingDatabase(InMemoryExampleDatabase):
+        def fetch(self, key):
+            if len(key) == 48:  # i.e. not the key plus a suffix
+                item = [current_pytest_item.value.nodeid, key.hex()]
+                with Path(__file__).with_name("keys.jsonl").open("a") as f:
+                    f.write(json.dumps(item) + "\\n")
+            yield from super().fetch(key)
+
+    if "RECORD_KEYS" in os.environ:
+        settings.register_profile("record", database=RecordingDatabase())
+        settings.load_profile("record")
+
+    @pytest.fixture(params=[1, 2], scope="module")
+    def param(request):
+        return request.param
+
+    @given(st.none())
+    def test_plain(x): ...
+
+    @pytest.mark.parametrize("n", [1, 2])
+    @given(x=st.none())
+    def test_mark(n, x): ...
+
+    @given(st.none())
+    def test_fixture(param, x): ...
+
+    @settings(suppress_health_check=list(HealthCheck))
+    @given(st.none())
+    def test_fixture_suppressed(param, x): ...
+
+    class Base:
+        @given(st.none())
+        def test_inherited(self, x): ...
+
+    class TestParametrized(Base):
+        @pytest.fixture(autouse=True)
+        def use_param(self, param): ...
+
+    class TestInherited(Base): ...
+
+    class TestAlsoInherited(Base): ...
+
+    class TestDefinesAndInherits(TestInherited):
+        @given(st.none())
+        def test_defined(self, x): ...
+
+    class TestUnittest(unittest.TestCase):
+        @given(st.none())
+        def test_method(self, x): ...
+
+    class Machine(RuleBasedStateMachine):
+        @rule()
+        def step(self): ...
+
+    test_machine = get_state_machine_test(Machine)
+    """
+    path = write_test_for_this_process(tmp_path, inspect.cleandoc(code))
+    fuzz_keys = {
+        target.nodeid: target.database_key.hex()
+        for target in collect_tests([str(path)]).fuzz_targets
+    }
+    subprocess.run(
+        [sys.executable, "-m", "pytest", str(path)],
+        env={**os.environ, "RECORD_KEYS": "1"},
+        check=True,
+    )
+    lines = (tmp_path / "keys.jsonl").read_text("utf-8").splitlines()
+    assert fuzz_keys == dict(map(json.loads, lines))
+    assert len(fuzz_keys) == len(set(fuzz_keys.values())) == 15

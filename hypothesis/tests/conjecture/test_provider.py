@@ -44,7 +44,7 @@ from hypothesis.errors import (
     Unsatisfiable,
 )
 from hypothesis.internal.branches import Tracer
-from hypothesis.internal.compat import WINDOWS, int_to_bytes
+from hypothesis.internal.compat import WINDOWS
 from hypothesis.internal.conjecture.data import ConjectureData, PrimitiveProvider
 from hypothesis.internal.conjecture.engine import ConjectureRunner
 from hypothesis.internal.conjecture.provider_conformance import (
@@ -248,7 +248,7 @@ def test_backend_can_shrink_bytes():
             settings=settings(backend="prng", database=None),
         )
 
-    assert b == int_to_bytes(10, size=2)
+    assert b == (10).to_bytes(2, "big")
 
 
 def test_backend_can_shrink_strings():
@@ -854,6 +854,26 @@ def test_provider_observability_config():
     # observability is not otherwise enabled
     assert all(o.metadata.choice_nodes is not None for o in observations)
     assert all(o.coverage is None for o in observations)
+
+
+@temp_register_backend("observation_config", ConfigObservationProvider)
+def test_provider_observability_config_merges_with_list_of_callbacks():
+    observations = []
+
+    @given(st.integers())
+    @settings(
+        backend="observation_config",
+        max_examples=5,
+        observability=ObservabilityConfig(callbacks=[observations.append]),
+    )
+    def f(n):
+        pass
+
+    ConfigObservationProvider.observations.clear()
+    f()
+
+    assert observations
+    assert ConfigObservationProvider.observations
 
 
 class DeprecatedCallbackProvider(TrivialProvider):

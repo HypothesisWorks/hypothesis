@@ -30,7 +30,9 @@ from hypothesis.internal.conjecture.engine import ConjectureRunner
 from hypothesis.strategies import (
     binary,
     booleans,
+    characters,
     floats,
+    from_regex,
     integers,
     just,
     lists,
@@ -169,6 +171,13 @@ test_can_produce_stripped_strings = define_test(text(), lambda x: x == x.strip()
 test_can_produce_multi_line_strings = define_test(text(), lambda x: "\n" in x, p=0.35)
 test_can_produce_ascii_strings = define_test(
     text(), lambda x: all(ord(c) <= 127 for c in x)
+)
+# excluding the simplest string, which we always try
+test_can_produce_ascii_digits_from_regex = define_test(
+    from_regex(r"\d{4}", fullmatch=True), lambda x: x.isascii() and len(set(x)) >= 3
+)
+test_can_produce_letters_with_special_casing = define_test(
+    text(characters(categories=["L"])), lambda x: not {"İ", "ı", "ſ"}.isdisjoint(x)
 )
 test_can_produce_long_strings_with_no_ascii = define_test(
     text(min_size=5), lambda x: all(ord(c) > 127 for c in x), p=0.1

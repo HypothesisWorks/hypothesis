@@ -17,7 +17,7 @@ export function sampleLinePoints(scales: any, line: GraphLine): SampledPoint[] {
   const points: SampledPoint[] = []
   const reports = line.reports
 
-  if (reports.length < 2) return points
+  if (reports.length === 0) return points
 
   // Determine visible viewport bounds in screen space
   const viewWidth = scales.baseX.range()[1]
@@ -60,7 +60,14 @@ export function sampleLinePoints(scales: any, line: GraphLine): SampledPoint[] {
     visibleSegments.push({ x1, y1, x2, y2, length })
   }
 
-  if (visibleSegments.length === 0) return points
+  if (visibleSegments.length === 0) {
+    // there might only be a single point
+    const { x, y } = coords[0]
+    if (x >= 0 && x <= viewWidth && y >= 0 && y <= viewHeight) {
+      points.push({ x, y, line })
+    }
+    return points
+  }
 
   // Merge consecutive horizontal segments (cheap check: constant y within small epsilon)
   const EPS_Y = 0.0001

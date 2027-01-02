@@ -8,14 +8,9 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
-try:
-    EncodingWarning
-except NameError:
-    pass
-else:
-    # Work around https://github.com/numpy/numpy/issues/24115
-    import warnings
+import warnings
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", EncodingWarning)
-        import numpy.testing  # noqa
+# Work around https://github.com/numpy/numpy/issues/24115
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore", EncodingWarning)
+    import numpy.testing  # noqa: F401

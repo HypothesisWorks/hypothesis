@@ -11,10 +11,13 @@
 """Tests for the hypofuzz library."""
 
 import sys
+from collections import Counter
+from random import Random
+from unittest.mock import Mock
 
 import pytest
 
-from hypothesis import event, given, note, strategies as st
+from hypothesis import event, given, note, strategies as st, target
 from hypothesis.database import InMemoryExampleDatabase
 from hypothesis.extra.hypofuzz.corpus import (
     Branch,
@@ -23,9 +26,11 @@ from hypothesis.extra.hypofuzz.corpus import (
     NodesT,
     Status,
     sort_key,
+    target_scores,
 )
 from hypothesis.extra.hypofuzz.database import FailureState, HypofuzzDatabase
 from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
+from hypothesis.extra.hypofuzz.provider import HypofuzzProvider, InputSource
 from hypothesis.internal.conjecture.data import SpanRecord, Spans
 from hypothesis.internal.observability import ObservationMetadata, TestCaseObservation
 
@@ -166,7 +171,7 @@ def test_corpus_covering_nodes(args):
 @pytest.mark.skipif(
     sys.version_info < (3, 12), reason="different branches without sys.monitoring"
 )
-def test_corpus_resets_branch_counts_on_new_coverage():
+def test_corpus_keeps_branch_counts_on_new_coverage():
     @given(st.integers())
     def test_a(x):
         if x == 2:
@@ -195,9 +200,8 @@ def test_corpus_resets_branch_counts_on_new_coverage():
     target._execute_once(target.new_conjecture_data())
     assert not provider._choices_queue
 
-    # our behavior counts should get reset whenever we discover a new behavior (branch)
-    assert len(provider.corpus.behavior_counts) == 2
-    assert list(provider.corpus.behavior_counts.values()) == [1, 1]
+    # the new behavior is much rarer than the one we already knew about
+    assert list(provider.corpus.behavior_counts.values()) == [count, 1]
 
 
 # TODO it would be nice to write a massive stateful test that covers all of this
@@ -251,3 +255,176 @@ def test_corpus_replaces_failure_with_smaller_one():
     ]:
         corpus.consider_failure(observation)
         assert list(failures.fetch(b"")) == [expected]
+
+
+def test_mutants_are_mostly_of_inputs_with_rare_behaviors():
+    # Many combinations of common behaviors shouldn't distract us from a rare one,
+    # and we use every input which has it rather than only the smallest.
+    @given(st.integers(0, 31), st.integers(0, 2))
+    def test_a(flags, rare):
+        for i in range(5):
+            if flags & (1 << i):
+                event(f"flag {i}")
+        if rare:
+            event("rare")
+
+    fuzz_target = FuzzTarget.from_hypothesis_test(
+        test_a, database=HypofuzzDatabase(InMemoryExampleDatabase())
+    )
+    fuzz_target._enter_fixtures()
+
+    def run(*choices):
+        fuzz_target._execute_once(fuzz_target.new_conjecture_data(choices=choices))
+        while fuzz_target.provider._choices_queue:
+            # replay it, to check that it's stable
+            fuzz_target._execute_once(fuzz_target.new_conjecture_data())
+
+    for _ in range(10):
+        for flags in range(32):
+            run(flags, 0)
+    run(1, 1)
+    run(2, 1)
+
+    corpus = fuzz_target.provider.corpus
+    corpus._check_invariants()
+    assert len(corpus.fingerprints) == 34
+    random = Random(0)
+    mutants = Counter(corpus.mutant(random) for _ in range(1000))
+    # truncation keeps the first choice, so this shows which inputs we mutated
+    truncated = {choices: n for choices, n in mutants.items() if len(choices) == 1}
+    assert truncated[(1,)] + truncated[(2,)] > 0.7 * sum(truncated.values())
+    assert min(truncated[(1,)], truncated[(2,)]) > 10
+
+
+scores = st.dictionaries(st.sampled_from(["target", "target:a"]), st.integers(-2, 2))
+
+
+@given(
+    st.lists(
+        st.tuples(
+            observations(statuses=st.sampled_from([Status.INVALID, Status.VALID])),
+            behaviors(),
+            scores,
+        )
+    )
+)
+def test_corpus_keeps_the_best_input_for_each_target(args):
+    db = HypofuzzDatabase(InMemoryExampleDatabase())
+    corpus = Corpus(database=db, database_key=b"")
+    best = {}
+    for observation, covered, scored in args:
+        # interleave these, because they share the choices in the corpus
+        corpus.consider_coverage(
+            covered, observation=observation, save_observation=False
+        )
+        corpus.consider_targets(
+            scored, covered, observation=observation, save_observation=False
+        )
+        corpus._check_invariants()
+        if observation.metadata.data_status is Status.VALID:
+            for label, score in scored.items():
+                for behavior in [None, *covered]:
+                    key = (label, behavior)
+                    best[key] = max(score, best.get(key, score))
+    assert {k: v.score for k, v in corpus.targets.items()} == best
+    assert len(set(db.corpus.fetch(b""))) == len(corpus.corpus)
+
+
+def _fuzz_for(test, db, n):
+    fuzz_target = FuzzTarget.from_hypothesis_test(test, database=HypofuzzDatabase(db))
+    fuzz_target._enter_fixtures()
+    for _ in range(n):
+        fuzz_target.run_one()
+    return fuzz_target.provider.corpus
+
+
+def test_climbs_towards_better_scores_and_remembers_them():
+    @given(st.lists(st.integers(0, 100), max_size=40))
+    def test_a(ls):
+        target(sum(ls))
+
+    db = InMemoryExampleDatabase()
+    best = _fuzz_for(test_a, db, 1500).targets["target", None]
+    # we'd almost never see more than about 2200 by chance
+    assert best.score > 2700
+
+    # the best input is saved, so another worker carries on from there
+    replayed = _fuzz_for(test_a, db, 50).targets["target", None]
+    assert replayed.score >= best.score
+
+
+def test_does_not_trust_a_score_until_it_is_repeated():
+    lucky = iter([1_000_000])
+
+    @given(st.integers(0, 10))
+    def test_a(n):
+        target(next(lucky, n))
+
+    assert (
+        _fuzz_for(test_a, InMemoryExampleDatabase(), 50).targets["target", None].score
+        <= 10
+    )
+
+
+def test_target_scores_are_finite_numbers():
+    observation = minimal(observations())
+    observation.features.update(
+        {"target": 1, "target:a": 2.5, "target:b": float("nan"), "event": 3}
+    )
+    assert target_scores(observation) == {"target": 1, "target:a": 2.5}
+
+
+def test_climbs_even_if_mutation_does_not_discover_behaviors(monkeypatch):
+    # The choice between mutation and fresh inputs only considers new behaviors, so
+    # it would otherwise give up on mutation while we're steadily climbing.
+    # This is a mock because we'd trace the lines of a function in this file.
+    source = Mock(return_value=InputSource.BLACKBOX)
+    monkeypatch.setattr(HypofuzzProvider, "_choose_source", source)
+
+    @given(st.lists(st.integers(0, 100), max_size=40))
+    def test_a(ls):
+        target(sum(ls))
+
+    corpus = _fuzz_for(test_a, InMemoryExampleDatabase(), 1500)
+    assert corpus.targets["target", None].score > 2700
+
+
+def test_climbs_even_if_coverage_is_always_unstable():
+    calls = 0
+
+    @given(st.lists(st.integers(0, 100), max_size=40))
+    def test_a(ls):
+        nonlocal calls
+        calls += 1
+        event(f"call {calls}")
+        target(sum(ls))
+
+    corpus = _fuzz_for(test_a, InMemoryExampleDatabase(), 1500)
+    assert not corpus.fingerprints
+    assert corpus.targets["target", None].score > 2700
+
+
+def test_keeps_the_best_score_for_tests_with_many_combinations_of_behaviors():
+    # We don't usually re-execute an input which only has a new combination of
+    # behaviors, but we have to if it also has a better score.
+    seen = []
+
+    @given(st.integers(0, 4095))
+    def test_a(n):
+        for i in range(12):
+            if n & (1 << i):
+                event(f"bit {i}")
+        target(n % 1009)
+        seen.append(n % 1009)
+
+    fuzz_target = FuzzTarget.from_hypothesis_test(
+        test_a, database=HypofuzzDatabase(InMemoryExampleDatabase())
+    )
+    fuzz_target._enter_fixtures()
+    provider = fuzz_target.provider
+    for _ in range(500):
+        fuzz_target.run_one()
+        if not provider._choices_queue:
+            assert provider.corpus.targets["target", None].score == max(seen)
+    provider.corpus._check_invariants()
+    assert provider.count_reexecuted < len(provider.corpus.fingerprints)

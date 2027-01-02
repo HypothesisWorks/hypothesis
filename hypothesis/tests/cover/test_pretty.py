@@ -52,15 +52,16 @@ import re
 import struct
 import warnings
 from collections import Counter, OrderedDict, defaultdict, deque
-from dataclasses import dataclass, field
-from enum import Enum, Flag
+from dataclasses import InitVar, dataclass, field
+from enum import Enum, Flag, IntEnum, IntFlag
 from functools import partial
+from typing import ClassVar
+from unittest.mock import Mock
 
 import pytest
 
 from hypothesis import given, strategies as st
 from hypothesis.control import current_build_context
-from hypothesis.internal.compat import PYPY
 from hypothesis.internal.conjecture.floats import float_to_lex
 from hypothesis.internal.floats import SIGNALING_NAN
 from hypothesis.vendor import pretty
@@ -308,23 +309,13 @@ class SB(SA):
     pass
 
 
-try:
-    super(SA).__self__
+def test_super_repr():
+    output = pretty.pretty(super(SA))
+    assert "SA" in output
 
-    def test_super_repr():
-        output = pretty.pretty(super(SA))
-        assert "SA" in output
-
-        sb = SB()
-        output = pretty.pretty(super(SA, sb))
-        assert "SA" in output
-
-except AttributeError:
-
-    def test_super_repr():
-        pretty.pretty(super(SA))
-        sb = SB()
-        pretty.pretty(super(SA, sb))
+    sb = SB()
+    output = pretty.pretty(super(SA, sb))
+    assert "SA" in output
 
 
 def test_long_list():
@@ -431,7 +422,6 @@ def test_collections_defaultdict():
         assert pretty.pretty(obj) == expected
 
 
-@pytest.mark.skipif(PYPY, reason="slightly different on PyPy3")
 def test_collections_ordereddict():
     # Create OrderedDict with cycle
     a = OrderedDict()
@@ -646,6 +636,22 @@ class AnEnum(Enum):
     SOME_MEMBER = 1
 
 
+class AStrEnum(str, Enum):  # noqa: UP042
+    A = "a"
+
+
+class AnIntEnum(IntEnum):
+    A = 1
+
+
+class AnIntFlag(IntFlag):
+    A = 1
+    B = 2
+
+
+NonIdentifierEnum = Enum("NonIdentifierEnum", ["a b"])
+
+
 class Options(Flag):
     A = 1
     B = 2
@@ -680,6 +686,13 @@ class LyingReprOptions(Flag):
         "LyingReprOptions.A",
         "EvilReprOptions.A | EvilReprOptions.B",
         "LyingReprOptions.A | LyingReprOptions.B",
+        "AStrEnum.A",
+        "AnIntEnum.A",
+        "AnIntFlag.A | AnIntFlag.B",
+        "AnIntFlag(0)",
+        "AnIntFlag(9)",
+        "NonIdentifierEnum['a b']",
+        "re.ASCII|re.IGNORECASE",
     ],
 )
 def test_pretty_prints_enums_as_code(rep):
@@ -902,3 +915,22 @@ def test_get_span_comment_skips_already_commented():
     # Should return None because the span is already in _commented_spans
     result = _get_span_comment(p, arg_labels, "arg[0]")
     assert result is None
+
+
+@dataclass
+class DataclassWithPseudoFields:
+    x: int
+    init_var: InitVar[int]
+    unset_class_var: ClassVar[int]
+    class_var: ClassVar[int] = 3
+
+
+def test_pretty_ignores_dataclass_pseudo_fields():
+    assert (
+        pretty.pretty(DataclassWithPseudoFields(1, 2))
+        == "DataclassWithPseudoFields(x=1)"
+    )
+
+
+def test_pretty_prints_mocks():
+    assert pretty.pretty(Mock(name="a_mock")).startswith("<Mock name='a_mock' id=")

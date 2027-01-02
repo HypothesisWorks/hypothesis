@@ -7,20 +7,23 @@ import hypothesis
 import hypothesis.internal.observability
 import random
 import typing
+from collections import ChainMap
 from collections.abc import Hashable
 from hypothesis import given, settings, strategies as st
 from typing import Any
 
 
 @given(
-    coverage=st.booleans(),
+    coverage=st.one_of(
+        st.booleans(), st.sampled_from(hypothesis.internal.observability.Coverage)
+    ),
     choices=st.booleans(),
     callbacks=st.lists(st.functions(like=lambda *a, **k: None, returns=st.none())).map(
         tuple
     ),
 )
 def test_fuzz_ObservabilityConfig(
-    coverage: bool,
+    coverage: typing.Union[bool, hypothesis.internal.observability.Coverage],
     choices: bool,
     callbacks: tuple[
         collections.abc.Callable[
@@ -53,7 +56,7 @@ def test_fuzz_event(value: str, payload: typing.Any) -> None:
 @given(
     specifier=st.from_type(st.SearchStrategy),
     condition=st.functions(like=lambda *a, **k: None, returns=st.booleans()),
-    settings=st.from_type(typing.Optional[hypothesis.settings]),
+    settings=st.from_type(hypothesis.settings | None),
     random=st.one_of(st.none(), st.randoms()),
     database_key=st.one_of(st.none(), st.binary()),
 )
@@ -99,19 +102,57 @@ def test_fuzz_seed(seed: collections.abc.Hashable) -> None:
 
 
 @given(
-    parent=st.none(),
-    max_examples=st.just(not_set),
-    derandomize=st.just(not_set),
+    parent=st.from_type(typing.Optional[hypothesis.settings]),
+    max_examples=st.integers(),
+    derandomize=st.booleans(),
     database=st.just(not_set),
-    verbosity=st.just(not_set),
-    phases=st.just(not_set),
-    stateful_step_count=st.just(not_set),
-    report_multiple_bugs=st.just(not_set),
-    suppress_health_check=st.just(not_set),
-    deadline=st.just(not_set),
-    print_blob=st.just(not_set),
-    backend=st.just(not_set),
-    observability=st.just(not_set),
+    verbosity=st.sampled_from(hypothesis._settings.Verbosity),
+    phases=st.one_of(
+        st.dictionaries(
+            keys=st.sampled_from(hypothesis._settings.Phase),
+            values=st.sampled_from(hypothesis._settings.Phase),
+        ).map(ChainMap),
+        st.dictionaries(
+            keys=st.sampled_from(hypothesis._settings.Phase), values=st.none()
+        ).map(dict.keys),
+        st.sets(st.sampled_from(hypothesis._settings.Phase)),
+        st.dictionaries(
+            keys=st.integers(), values=st.sampled_from(hypothesis._settings.Phase)
+        ).map(dict.values),
+        st.dictionaries(
+            keys=st.sampled_from(hypothesis._settings.Phase),
+            values=st.sampled_from(hypothesis._settings.Phase),
+        ),
+        st.frozensets(st.sampled_from(hypothesis._settings.Phase)),
+        st.lists(st.sampled_from(hypothesis._settings.Phase)),
+    ),
+    stateful_step_count=st.integers(),
+    report_multiple_bugs=st.booleans(),
+    suppress_health_check=st.one_of(
+        st.dictionaries(
+            keys=st.sampled_from(hypothesis._settings.HealthCheck),
+            values=st.sampled_from(hypothesis._settings.HealthCheck),
+        ).map(ChainMap),
+        st.dictionaries(
+            keys=st.sampled_from(hypothesis._settings.HealthCheck), values=st.none()
+        ).map(dict.keys),
+        st.sets(st.sampled_from(hypothesis._settings.HealthCheck)),
+        st.dictionaries(
+            keys=st.integers(), values=st.sampled_from(hypothesis._settings.HealthCheck)
+        ).map(dict.values),
+        st.dictionaries(
+            keys=st.sampled_from(hypothesis._settings.HealthCheck),
+            values=st.sampled_from(hypothesis._settings.HealthCheck),
+        ),
+        st.frozensets(st.sampled_from(hypothesis._settings.HealthCheck)),
+        st.lists(st.sampled_from(hypothesis._settings.HealthCheck)),
+    ),
+    deadline=st.one_of(st.none(), st.timedeltas(), st.floats(), st.integers()),
+    print_blob=st.booleans(),
+    backend=st.text(),
+    observability=st.from_type(
+        bool | hypothesis.internal.observability.ObservabilityConfig | None
+    ),
 )
 def test_fuzz_settings(
     parent: typing.Optional[hypothesis.settings],

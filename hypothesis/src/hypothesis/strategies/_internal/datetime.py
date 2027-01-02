@@ -98,6 +98,8 @@ def _timezones_kind(strat):
     """Classify the values a timezones= strategy can generate: "none" if only
     None, "aware" if only tzinfo instances, or "unknown" if we can't tell."""
     strat = unwrap_strategies(strat)
+    if isinstance(strat, FilteredStrategy):
+        return _timezones_kind(strat.filtered_strategy)
     if isinstance(strat, SampledFromStrategy):
         maps = [f for name, f, _ in strat._transformations if name == "map"]
         if maps:
@@ -183,7 +185,7 @@ def datetime_does_not_exist(value):
     try:
         # Does the naive portion of the datetime change when round-tripped to
         # UTC?  If so, or if this overflows, we say that it does not exist.
-        roundtrip = value.astimezone(dt.timezone.utc).astimezone(value.tzinfo)
+        roundtrip = value.astimezone(dt.UTC).astimezone(value.tzinfo)
     except OverflowError:
         # Overflows at datetime.min or datetime.max boundary condition.
         # Rejecting these is acceptable, because timezones are close to
@@ -581,11 +583,7 @@ class DatetimeStrategy(SearchStrategy):
         if tz is not None:
             # This cannot overflow: transitions were converted to tz when we
             # probed for them, and the fixed instants are all in the 20th-21st centuries.
-            instant = (
-                instant.replace(tzinfo=dt.timezone.utc)
-                .astimezone(tz)
-                .replace(tzinfo=None)
-            )
+            instant = instant.replace(tzinfo=dt.UTC).astimezone(tz).replace(tzinfo=None)
         lo, hi = (_as_naive_datetime(b) for b in window)
         center = min(max(instant, lo), hi)
         low = center - min(width, center - lo)
@@ -623,7 +621,7 @@ class DatetimeStrategy(SearchStrategy):
             # times are unambiguous and ordered, and convert.  This is the
             # standard draw with the standard shrink order, except that
             # simplicity is judged on the UTC wall time rather than the local.
-            value = self.draw_aware_datetime(data, dt.timezone.utc)
+            value = self.draw_aware_datetime(data, dt.UTC)
             try:
                 return value.astimezone(tz)
             except OverflowError:
@@ -771,16 +769,14 @@ class DatetimeStrategy(SearchStrategy):
                     f"the UTC drawing frame cannot reproduce imaginary {value!r}"
                 )
             try:
-                utc_value = value.astimezone(dt.timezone.utc)
+                utc_value = value.astimezone(dt.UTC)
             except OverflowError:
                 return Impossible(f"{value!r} is not representable in UTC")
             if utc_value.astimezone(tz).fold != value.fold:
                 return Impossible(
                     f"the UTC drawing frame cannot reproduce the fold of {value!r}"
                 )
-            return self._invert_aware_fields(
-                utc_value, dt.timezone.utc, imaginary=False
-            )
+            return self._invert_aware_fields(utc_value, dt.UTC, imaginary=False)
         min_local, max_local = window
         naive = value.replace(tzinfo=None)
         if not (min_local <= naive <= max_local):
@@ -863,7 +859,7 @@ class DatetimeStrategy(SearchStrategy):
                 fixed = type(arg.tzinfo) is dt.timezone or is_pytz_timezone(arg.tzinfo)
                 lower = upper = arg
                 if not (fixed or func is op.eq):
-                    wall = _as_naive_datetime(arg).replace(tzinfo=dt.timezone.utc)
+                    wall = _as_naive_datetime(arg).replace(tzinfo=dt.UTC)
                     try:
                         lower = wall - dt.timedelta(days=1)
                     except OverflowError:
@@ -974,10 +970,9 @@ def datetimes(
     You can construct your own, though we recommend using one of these built-in
     strategies:
 
-    * with the standard library: :func:`hypothesis.strategies.timezones`;
+    * with the standard library: :func:`hypothesis.strategies.timezones`; or
     * with :pypi:`dateutil <python-dateutil>`:
-      :func:`hypothesis.extra.dateutil.timezones`; or
-    * with :pypi:`pytz`: :func:`hypothesis.extra.pytz.timezones`.
+      :func:`hypothesis.extra.dateutil.timezones`.
 
     You may pass ``allow_imaginary=False`` to filter out "imaginary" datetimes
     which did not (or will not) occur due to daylight savings, leap seconds,

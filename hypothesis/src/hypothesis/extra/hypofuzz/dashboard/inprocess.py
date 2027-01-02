@@ -62,8 +62,7 @@ class InProcessDashboard:
             state.LOADING_STATE[fuzz_target.database_key] = True
 
     def _on_event(self, listener_event: ListenerEventT) -> None:
-        event = state.handle_listener_event(listener_event)
-        if event is not None:
+        for event in state.handle_listener_event(listener_event):
             self._start_soon(broadcast_event(event))
 
     def connect(

@@ -58,7 +58,7 @@ def can_generate(strategy, value):
 def is_canonical(value):
     # Whether this is how value.tzinfo represents its moment: neither an
     # imaginary wall time, nor an unambiguous one with a redundant fold=1.
-    roundtrip = value.astimezone(dt.timezone.utc).astimezone(value.tzinfo)
+    roundtrip = value.astimezone(dt.UTC).astimezone(value.tzinfo)
     return (roundtrip.replace(tzinfo=None), roundtrip.fold) == (
         value.replace(tzinfo=None),
         value.fold,
@@ -80,7 +80,7 @@ TRANSITIONS = [
     ("Pacific/Apia", dt.datetime(2011, 12, 30, 10)),
 ]
 OTHER_TIMEZONES = [
-    dt.timezone.utc,
+    dt.UTC,
     dt.timezone(dt.timedelta(hours=-5)),
     dt.timezone(dt.timedelta(hours=14)),
     zoneinfo.ZoneInfo("Pacific/Kiritimati"),
@@ -100,7 +100,7 @@ NEARBY = st.one_of(
 def wall_times_near(draw, instant, tz):
     # An aware datetime in tz, with either fold, whose wall time is near
     # that of the given UTC instant - and may therefore be imaginary.
-    wall = instant.replace(tzinfo=dt.timezone.utc).astimezone(tz) + draw(NEARBY)
+    wall = instant.replace(tzinfo=dt.UTC).astimezone(tz) + draw(NEARBY)
     return wall.replace(fold=draw(st.integers(0, 1)))
 
 
@@ -111,14 +111,14 @@ def test_utc_is_minimal():
 @settings(max_examples=25)
 @given(
     st.datetimes(timezones=st.timezones())
-    .filter(partial(operator.le, dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc)))
-    .filter(partial(operator.ge, dt.datetime(2020, 4, 1, tzinfo=dt.timezone.utc)))
+    .filter(partial(operator.le, dt.datetime(2020, 1, 1, tzinfo=dt.UTC)))
+    .filter(partial(operator.ge, dt.datetime(2020, 4, 1, tzinfo=dt.UTC)))
 )
 def test_aware_datetimes_filter_rewriting_narrows_arbitrary_timezones(value):
     # A three-month window in a twenty-thousand-year range would fail the
     # filter_too_much health check without rewriting.
-    assert dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc) <= value
-    assert value <= dt.datetime(2020, 4, 1, tzinfo=dt.timezone.utc)
+    assert dt.datetime(2020, 1, 1, tzinfo=dt.UTC) <= value
+    assert value <= dt.datetime(2020, 4, 1, tzinfo=dt.UTC)
 
 
 COMPARISONS = [operator.lt, operator.le, operator.eq, operator.ge, operator.gt]
@@ -144,7 +144,7 @@ def test_aware_datetimes_filter_rewriting_follows_comparison_semantics():
             base.filter(partial(operator.eq, at(1, 30))), at(1, 30, fold)
         )
     # and otherwise is never true of an ambiguous time - even at the same instant.
-    utc_bound = dt.datetime(2020, 11, 1, 5, 30, tzinfo=dt.timezone.utc)
+    utc_bound = dt.datetime(2020, 11, 1, 5, 30, tzinfo=dt.UTC)
     assert utc_bound.astimezone(NEW_YORK) != utc_bound
     assert not can_generate(
         base.filter(partial(operator.eq, utc_bound)), utc_bound.astimezone(NEW_YORK)
@@ -168,9 +168,7 @@ def test_aware_datetimes_filter_rewriting_generates_exactly_satisfying_values(da
     tzs = [zoneinfo.ZoneInfo(key), *OTHER_TIMEZONES]
     bound = data.draw(wall_times_near(transition, data.draw(st.sampled_from(tzs))))
     value = data.draw(
-        wall_times_near(
-            bound.astimezone(dt.timezone.utc), data.draw(st.sampled_from(tzs))
-        )
+        wall_times_near(bound.astimezone(dt.UTC), data.draw(st.sampled_from(tzs)))
     )
     predicate = partial(data.draw(st.sampled_from(COMPARISONS)), bound)
     strategy = unwrap_strategies(st.datetimes(timezones=st.sampled_from(tzs)))
@@ -184,15 +182,15 @@ def test_aware_datetimes_filter_rewriting_generates_exactly_satisfying_values(da
 @pytest.mark.parametrize("extreme", [dt.datetime.min, dt.datetime.max])
 @pytest.mark.parametrize("func", COMPARISONS)
 @pytest.mark.parametrize(
-    "bound_tz", [dt.timezone.utc, NEW_YORK, zoneinfo.ZoneInfo("Pacific/Apia")]
+    "bound_tz", [dt.UTC, NEW_YORK, zoneinfo.ZoneInfo("Pacific/Apia")]
 )
 def test_aware_datetimes_filter_rewriting_at_the_representable_extremes(
     extreme, func, bound_tz
 ):
     predicate = partial(func, extreme.replace(tzinfo=bound_tz))
-    timezones = st.sampled_from([dt.timezone.utc, NEW_YORK])
+    timezones = st.sampled_from([dt.UTC, NEW_YORK])
     strategy = unwrap_strategies(st.datetimes(timezones=timezones)).filter(predicate)
-    for tz in (dt.timezone.utc, NEW_YORK):
+    for tz in (dt.UTC, NEW_YORK):
         for delta in (0 * HOUR, HOUR, 12 * HOUR, 30 * HOUR, 400 * HOUR):
             wall = extreme + delta if extreme is dt.datetime.min else extreme - delta
             value = wall.replace(tzinfo=tz)
@@ -229,7 +227,7 @@ def test_datetimes_stay_within_aware_bounds(data, lo, hi):
 
 @given(
     st.datetimes(
-        min_value=dt.datetime(2025, 1, 1, tzinfo=dt.timezone.utc), allow_imaginary=False
+        min_value=dt.datetime(2025, 1, 1, tzinfo=dt.UTC), allow_imaginary=False
     )
 )
 def test_allow_imaginary_is_not_an_error_for_aware_bounds(d):
@@ -285,7 +283,7 @@ def test_fold_bound_with_long_interval(key, day):
 def test_fold_bound_with_long_interval_generates_both_folds():
     # Wall times throughout a fold are in bounds, in the fold on the inner side
     # of a bound inside it - including those beyond the bound's own wall time.
-    utc = dt.timezone.utc
+    utc = dt.UTC
     upper = st.datetimes(
         dt.datetime(2020, 10, 31, 5, tzinfo=utc),
         dt.datetime(2020, 11, 1, 6, 10, tzinfo=utc),  # 01:10 EST
@@ -324,7 +322,7 @@ def test_aware_bounds_near_transitions_generate_exactly_the_moments_between(data
     strategy = st.datetimes(lo, hi, timezones=tzs)
     in_bounds = unwrap_strategies(strategy).in_bounds
     assert in_bounds(data.draw(strategy))
-    near = data.draw(st.sampled_from([lo, hi])).astimezone(dt.timezone.utc)
+    near = data.draw(st.sampled_from([lo, hi])).astimezone(dt.UTC)
     value = data.draw(wall_times_near(near, data.draw(tzs)))
     if not in_bounds(value):
         assert not can_generate(strategy, value)

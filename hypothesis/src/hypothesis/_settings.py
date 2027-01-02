@@ -18,7 +18,7 @@ import contextlib
 import datetime
 import inspect
 import os
-from collections.abc import Collection, Generator, Sequence
+from collections.abc import Collection, Generator, Iterator, Sequence
 from enum import Enum, EnumMeta, unique
 from functools import total_ordering
 from typing import (
@@ -212,9 +212,9 @@ class Phase(Enum):
 
 
 class HealthCheckMeta(EnumMeta):
-    def __iter__(self):
+    def __iter__(cls: type[T]) -> Iterator[T]:
         deprecated = (HealthCheck.return_value, HealthCheck.not_a_test_method)
-        return iter(x for x in super().__iter__() if x not in deprecated)
+        return (x for x in EnumMeta.__iter__(cls) if x not in deprecated)
 
 
 @unique
@@ -935,7 +935,8 @@ class settings(metaclass=settingsMeta):
         Hypothesis divides tests into logically distinct phases.
 
         - |Phase.explicit|: Running |explicit examples| from |@example|.
-        - |Phase.reuse|: Running |test cases| from the database which previously failed.
+        - |Phase.reuse|: Running |test cases| from the database which previously failed,
+          and then any covering |test cases| found by :doc:`HypoFuzz </hypofuzz/index>`.
         - |Phase.generate|: Generating new random test cases.
         - |Phase.target|: Mutating test cases for :ref:`targeted property-based
           testing <targeted>`. Requires |Phase.generate|.

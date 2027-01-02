@@ -32,7 +32,7 @@ from typing_extensions import (
 )
 
 from hypothesis import HealthCheck, assume, given, settings, strategies as st
-from hypothesis.errors import InvalidArgument
+from hypothesis.errors import InvalidArgument, ResolutionFailed
 from hypothesis.strategies import from_type
 from hypothesis.strategies._internal.types import NON_RUNTIME_TYPES
 
@@ -382,3 +382,20 @@ def test_can_register_backported_typealiastype():
     A = typing_extensions.TypeAliasType("A", int)
     with temp_registered(A, st.just("a")):
         assert_simple_property(from_type(A), lambda x: x == "a")
+
+
+@pytest.mark.parametrize(
+    "decorator", [lambda p: p, typing_extensions.runtime_checkable]
+)
+def test_backported_protocol(decorator):
+    @decorator
+    class Proto(typing_extensions.Protocol):
+        def bazzle(self): ...
+
+    class Concrete(Proto):
+        def __init__(self, x: int):
+            self.x = x
+
+    with pytest.raises(ResolutionFailed, match="is a Protocol"):
+        check_can_generate_examples(from_type(Proto))
+    assert_simple_property(from_type(Concrete), lambda v: isinstance(v.x, int))

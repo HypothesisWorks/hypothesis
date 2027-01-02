@@ -107,7 +107,6 @@ def test_cli_python_equivalence(cli, code):
                 "Found the 're' module, but it doesn't have a 'fmatch' attribute.  "
                 "Closest matches: ['match', 'fullmatch'"
             ),
-            # Python >= 3.7 has 'Match' objects too
         ),
     ],
 )

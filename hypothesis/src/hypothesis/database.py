@@ -18,13 +18,13 @@ import tempfile
 import warnings
 import weakref
 from collections.abc import Callable, Iterable
-from datetime import datetime, timedelta, timezone
-from functools import lru_cache
+from datetime import UTC, datetime, timedelta
+from functools import lru_cache, partial
 from hashlib import sha384
 from os import PathLike, getenv
 from pathlib import Path, PurePath
-from queue import Queue
-from threading import Thread
+from queue import SimpleQueue
+from threading import Lock, Thread
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -1034,7 +1034,7 @@ class GitHubArtifactDatabase(ExampleDatabase):
 
         # Check if the latest artifact is a cache hit
         if found_artifact is not None and (
-            datetime.now(timezone.utc)
+            datetime.now(UTC)
             - datetime.fromisoformat(found_artifact.stem.replace("_", ":"))
             < self.cache_timeout
         ):
@@ -1140,7 +1140,7 @@ class GitHubArtifactDatabase(ExampleDatabase):
         # Save the artifact to the cache
         # We replace ":" with "_" to ensure the filenames are compatible
         # with Windows filesystems
-        timestamp = datetime.now(timezone.utc).isoformat().replace(":", "_")
+        timestamp = datetime.now(UTC).isoformat().replace(":", "_")
         artifact_path = self.path / f"{timestamp}.zip"
         try:
             artifact_path.write_bytes(artifact_bytes)
@@ -1201,14 +1201,19 @@ class BackgroundWriteDatabase(ExampleDatabase):
     def __init__(self, db: ExampleDatabase) -> None:
         super().__init__()
         self._db = db
-        self._queue: Queue[tuple[str, tuple[bytes, ...]]] = Queue()
+        # We only use synchronization primitives which are written in C, because a
+        # KeyboardInterrupt part way through a method of e.g. Queue or Event can
+        # leave it locked, and then we'd wait for it forever.
+        self._queue: SimpleQueue[Callable[[], object]] = SimpleQueue()
         self._thread: Thread | None = None
+        self._has_worker = Lock()
         self._error: Exception | None = None
 
     def _ensure_thread(self):
         if self._thread is None:
-            self._thread = Thread(target=self._worker, daemon=True)
-            self._thread.start()
+            thread = Thread(target=self._worker, daemon=True)
+            thread.start()
+            self._thread = thread
             # avoid an unbounded timeout during gc. 0.1 should be plenty for most
             # use cases.
             weakref.finalize(self, self._join, 0.1)
@@ -1220,22 +1225,24 @@ class BackgroundWriteDatabase(ExampleDatabase):
         return isinstance(other, BackgroundWriteDatabase) and self._db == other._db
 
     def _worker(self) -> None:
+        # If we were interrupted while starting a thread, we'll have started another.
+        if not self._has_worker.acquire(blocking=False):  # pragma: no cover
+            return
         while True:
-            method, args = self._queue.get()
+            task = self._queue.get()
             try:
-                getattr(self._db, method)(*args)
+                task()
             except Exception as err:
                 # Keep writing, and raise this from the next call instead.
                 self._error = self._error or err
-            finally:
-                self._queue.task_done()
 
     def _join(self, timeout: float | None = None) -> None:
-        # copy of Queue.join with a timeout. https://bugs.python.org/issue9634
-        with self._queue.all_tasks_done:
-            self._queue.all_tasks_done.wait_for(
-                lambda: not self._queue.unfinished_tasks, timeout
-            )
+        if self._thread is not None:
+            # The worker releases this once it has finished everything before it.
+            done = Lock()
+            done.acquire()
+            self._queue.put(done.release)
+            done.acquire(timeout=-1 if timeout is None else timeout)
 
     def _raise_error_from_worker(self) -> None:
         if (err := self._error) is not None:
@@ -1254,7 +1261,7 @@ class BackgroundWriteDatabase(ExampleDatabase):
             return
         self._raise_error_from_worker()
         self._ensure_thread()
-        self._queue.put((method, args))
+        self._queue.put(partial(getattr(self._db, method), *args))
 
     def save(self, key: bytes, value: bytes) -> None:
         self._write("save", (key, value))

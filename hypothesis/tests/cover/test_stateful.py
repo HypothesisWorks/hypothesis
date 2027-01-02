@@ -91,12 +91,12 @@ class PreconditionMachine(RuleBasedStateMachine):
     @rule(num=integers())
     @precondition(lambda self: self.num != 0)
     def div_by_precondition_after(self, num):
-        self.num = num / self.num
+        self.num = num // self.num
 
     @precondition(lambda self: self.num != 0)
     @rule(num=integers())
     def div_by_precondition_before(self, num):
-        self.num = num / self.num
+        self.num = num // self.num
 
 
 TestPrecondition = PreconditionMachine.TestCase
@@ -1939,3 +1939,31 @@ def test_subclass_test_case_runs_the_subclass():
 
     Child.TestCase().runTest()
     assert set(ran) == {Child}
+
+
+@skipif_threading  # loads a settings profile
+@pytest.mark.parametrize("decorate_parent", [False, True])
+def test_uses_settings_profile_loaded_after_parent_test_case(decorate_parent):
+    class Parent(RuleBasedStateMachine):
+        @rule()
+        def r(self):
+            pass
+
+    class Child(Parent):
+        pass
+
+    class Unrelated(RuleBasedStateMachine):
+        pass
+
+    if decorate_parent:
+        Settings(max_examples=5)(Parent)
+    assert Parent.TestCase.settings.max_examples != 7
+
+    initial_profile = Settings.get_current_profile_name()
+    Settings.register_profile("seven_examples", max_examples=7)
+    try:
+        Settings.load_profile("seven_examples")
+        assert Child.TestCase.settings.max_examples == (5 if decorate_parent else 7)
+        assert Unrelated.TestCase.settings.max_examples == 7
+    finally:
+        Settings.load_profile(initial_profile)

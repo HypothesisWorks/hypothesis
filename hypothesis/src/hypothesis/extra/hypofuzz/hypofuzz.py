@@ -12,23 +12,28 @@
 
 import contextlib
 import dataclasses
+import hashlib
 import inspect
 import math
+import multiprocessing
+import multiprocessing.connection
 import os
 import platform
+import signal
 import socket
 import subprocess
 import sys
 import time
 import traceback
-from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+import unittest
+from collections import defaultdict, deque
+from collections.abc import Callable, Sequence
 from contextlib import nullcontext, redirect_stdout
 from functools import cache, partial
-from multiprocessing import Manager, Process
+from multiprocessing.process import BaseProcess
 from pathlib import Path
 from random import Random
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 
 import pytest
 from _pytest.fixtures import FixtureRequest, FuncFixtureInfo
@@ -52,12 +57,15 @@ from hypothesis.extra.hypofuzz.bayes import (
     Ewma,
     FirstLookPrior,
     commitment,
+    crowding,
     thompson_sample,
 )
 from hypothesis.extra.hypofuzz.collection import collect_tests
+from hypothesis.extra.hypofuzz.corpus import Choices
 from hypothesis.extra.hypofuzz.database import (
     ChoicesT,
     DatabaseEvent,
+    DatabaseEventKey,
     FailureState,
     FatalFailure,
     HypofuzzDatabase,
@@ -66,11 +74,13 @@ from hypothesis.extra.hypofuzz.database import (
     ObservationStatus,
     Phase,
     WorkerIdentity,
+    WorkerProgress,
     convert_db_key,
 )
 from hypothesis.extra.hypofuzz.provider import HypofuzzProvider
 from hypothesis.extra.hypofuzz.utils import (
     environment,
+    new_process,
     perf_counter,
     process_uuid,
     wall_time,
@@ -90,8 +100,8 @@ from hypothesis.internal.observability import (
     TestCaseObservation,
     _imported_at,
 )
+from hypothesis.internal.pytest_helpers import inner_test_digest
 from hypothesis.internal.reflection import (
-    function_digest,
     get_pretty_function_description,
     get_signature,
 )
@@ -99,10 +109,21 @@ from hypothesis.internal.scrutineer import explanatory_lines
 
 # 1 hour
 SHRINK_TIMEOUT = 60 * 60
+# While shrinking, how often in seconds to save the smallest failure so far. Other
+# workers leave the test to us until we've been quiet for four times this long. Each
+# then takes over at a random time in the next four, so that they don't all do so.
+SHRINK_HEARTBEAT = 30
 # The least time in seconds for which we commit to a choice, beyond what it
 # costs to switch to it. For a test without fixtures, switching costs so little
 # that this is all which limits how often we choose.
 MIN_COMMITMENT = 0.25
+# How often in seconds to look in the database for anything about a test which
+# we weren't told about, since database events can be lost.
+REFRESH_INTERVAL = 60.0
+# How far apart in seconds the clocks of different workers might be
+MAX_CLOCK_SKEW = 60.0
+# How long in seconds we keep the progress of workers which have stopped
+PROGRESS_EXPIRY = 24 * 60 * 60
 
 
 class HitShrinkTimeoutError(Exception):
@@ -128,7 +149,74 @@ class SkippedDuringSetup(Exception):
     """
 
 
-# TODO move to target.py or core/target.py? (+ core/worker.py and core/hub.py)
+class PeerSummary(NamedTuple):
+    # The evidence from every worker which tested our version of the code, as if
+    # they had taken turns in the order that they last saved it, and when the last
+    # of them did.
+    rate: BehaviorRate
+    saved_at: float
+    # about how long it would take us to catch up with them
+    replay_seconds: float
+
+
+class PeerProgress:
+    """The progress which other workers have made on one test."""
+
+    def __init__(self) -> None:
+        self.by_worker: dict[str, WorkerProgress] = {}
+        # when each will have done what it committed to
+        self._busy_until: dict[str, float] = {}
+        # We use this every time we choose a target, but there might be progress from
+        # many workers, so keep it until something changes.
+        self._version = 0
+        self._summary: tuple[Any, PeerSummary] | None = None
+
+    def update(self, progress: WorkerProgress) -> None:
+        uuid = progress.worker_uuid
+        known = self.by_worker.get(uuid)
+        if uuid == process_uuid() or (
+            known is not None and known.sequence >= progress.sequence
+        ):
+            return
+        self.by_worker[uuid] = progress
+        # It might be long since a worker which was killed saved this, and others
+        # might disagree with us about the time.
+        self._busy_until[uuid] = progress.committed_seconds + min(
+            wall_time(), progress.timestamp + MAX_CLOCK_SKEW
+        )
+        self._version += 1
+
+    @property
+    def count_active(self) -> int:
+        """How many other workers are fuzzing this test, going by how long each
+        said that it would."""
+        now = wall_time()
+        # list(), because the database's listener thread calls update()
+        return sum(now < until for until in list(self._busy_until.values()))
+
+    def is_active(self, *, code_version: str) -> bool:
+        """Whether anyone else is testing this version of the code."""
+        now = wall_time()
+        return any(
+            now < until and self.by_worker[uuid].code_version == code_version
+            for uuid, until in list(self._busy_until.items())
+        )
+
+    def summary(self, *, code_version: str) -> PeerSummary:
+        key = (self._version, code_version)
+        if self._summary is None or self._summary[0] != key:
+            rate = BehaviorRate()
+            saved_at = replay_seconds = 0.0
+            for progress in sorted(self.by_worker.values(), key=lambda p: p.timestamp):
+                replay_seconds = max(replay_seconds, progress.replay_seconds)
+                if progress.code_version == code_version:
+                    rate.extend(progress)
+                    saved_at = progress.timestamp
+            self._summary = (key, PeerSummary(rate, saved_at, replay_seconds))
+        return self._summary[1]
+
+
+# TODO move to target.py or core/target.py? (+ core/worker.py)
 class FuzzTarget:
     """
     FuzzTarget is a thin wrapper around HypofuzzProvider, which also handles
@@ -148,7 +236,9 @@ class FuzzTarget:
             test_fn=wrapped_test.hypothesis.inner_test,
             extra_kwargs=extra_kwargs or {},
             database=database,
-            database_key=function_digest(wrapped_test.hypothesis.inner_test),
+            database_key=inner_test_digest(
+                wrapped_test.hypothesis.inner_test, item=pytest_item
+            ),
             wrapped_test=wrapped_test,
             pytest_item=pytest_item,
         )
@@ -187,16 +277,22 @@ class FuzzTarget:
         self.stop_shrinking_at = math.inf
         self.failed_fatally = False
         self.skipped_dynamically = False
-        # if pytest_item is part of a class, either by subclassing unittest.TestCase
-        # or just by using pytest's class-based testing, this stores the class
-        # instance so it can be properly set up and torn down.
-        self._pytest_item_instance = None
-        # whether we have called unittest's setUp
-        self._ran_set_up = False
+        # the unittest.TestCase instance on which we have called setUp, if any.
+        self._test_case: unittest.TestCase | None = None
 
-        # Our posterior over how quickly mutation is discovering behaviors for
-        # this target.
+        # Our posterior over how quickly new inputs are discovering behaviors for
+        # this target, from what this worker has seen of it...
         self.rate = BehaviorRate()
+        # ...and what others have, for the version of the code we're testing.
+        self.peers = PeerProgress()
+        self.provider.is_shared = lambda: self.peers.count_active > 0
+        self.code_version = ""
+        self._saved_progress: WorkerProgress | None = None
+        # when a worker last saved an unshrunk failure, if there is one
+        self.unshrunk_at = -math.inf
+        # When we'll shrink that, if nobody else does first. This is infinite while
+        # someone is shrinking it.
+        self.take_over_at: float | None = None
 
     def _fail_fatally(self, exception: BaseException) -> NoReturn:
         cause: BaseException | None = exception
@@ -256,18 +352,17 @@ class FuzzTarget:
     ) -> StateForActualGivenExecution:
         arguments: list[Any] = []
 
+        test = getattr(self.pytest_item, "obj", None)
+        instance = getattr(test, "__self__", None)
         if (
-            self.pytest_item is not None
-            and isinstance(self.pytest_item.parent, Class)
+            instance is not None
             # don't get tricked by the .TestCase class in stateful tests;
             # that's already a standard @given test
-            and not hasattr(self.pytest_item.obj, "_hypothesis_state_machine_class")
+            and not hasattr(test, "_hypothesis_state_machine_class")
         ):
-            assert self._pytest_item_instance is not None
-            # if we're a class-based test, we need to provide the `self` instance
-            # as the first argument.
-            # per pytest, every test execution gets its own class instance.
-            arguments.append(self._pytest_item_instance)
+            # if we're a class-based test, we need to provide `self` as the first
+            # argument. This is the instance which pytest has set up fixtures on.
+            arguments.append(instance)
 
         try:
             _, _, stuff = process_arguments_to_given(
@@ -315,6 +410,10 @@ class FuzzTarget:
         # The item's request remembers the fixtures it set up, even after they
         # were torn down, so we need a fresh one each time we come back.
         self.pytest_item._initrequest()
+        if isinstance(self.pytest_item.parent, Class):
+            # Per pytest, every test execution gets its own class instance.
+            self.pytest_item._obj = None
+            vars(self.pytest_item).pop("_instance", None)
         # iter_parents is from function -> session, and listchain is from
         # session -> function. We want the latter here, as expected by
         # pytest.Session. (also, iter_parents only exists from pytest 8.1.1.)
@@ -353,11 +452,7 @@ class FuzzTarget:
                 # It does not compute it twice.
                 extra_kwargs[name] = request.getfixturevalue(name)
 
-        if isinstance(self.pytest_item.parent, Class):
-            self._pytest_item_instance = self.pytest_item.parent.newinstance()
-
         if isinstance(self.pytest_item, TestCaseFunction):
-            assert self._pytest_item_instance is not None
             # we're a unittest TestCase instance. Mimic the unittest lifecycle;
             # setUpClass / tearDownClass called around the entire class, and
             # setUp / tearDown called around each test function.
@@ -365,8 +460,9 @@ class FuzzTarget:
             # pytest calls setUpClass and tearDownClass from a class-scoped
             # fixture, which we have just set up along with the others, but
             # leaves setUp and tearDown to unittest.
-            self._pytest_item_instance.setUp()
-            self._ran_set_up = True
+            test_case = self.pytest_item.instance
+            test_case.setUp()
+            self._test_case = test_case
 
         self.state = self._new_state(extra_kwargs=extra_kwargs)
 
@@ -375,12 +471,10 @@ class FuzzTarget:
             return
 
         # Like unittest, only tear down what was set up.
-        instance, self._pytest_item_instance = self._pytest_item_instance, None
-        ran_set_up, self._ran_set_up = self._ran_set_up, False
+        test_case, self._test_case = self._test_case, None
         try:
-            if ran_set_up:
-                assert instance is not None
-                instance.tearDown()
+            if test_case is not None:
+                test_case.tearDown()
         finally:
             # we're only working with a single item, so we can just teardown
             # everything in order by passing None.
@@ -427,11 +521,39 @@ class FuzzTarget:
         # _start_phase here is a horrible horrible hack, reporting and phase
         # logic needs to be extracted / unified somehow
         self.provider._start_phase(Phase.SHRINK)
+        self.save_progress(committed_seconds=SHRINK_TIMEOUT)
+        # wait until we've saved what we found, so that we can't delete it too early
+        assert self.provider.db is not None
+        self.provider.db.flush()
+        unshrunk = self.database.failures(state=FailureState.UNSHRUNK)
+        saved = {found.interesting_origin: found.choices}
+        save_at = perf_counter() + SHRINK_HEARTBEAT
+
+        def execute(data: ConjectureData) -> None:
+            nonlocal save_at
+            self._execute_once(data)
+            if perf_counter() < save_at:
+                return
+            for origin, smallest in list(runner.interesting_test_cases.items()):
+                observed, observation = self._execute_observed(smallest)
+                if observed.interesting_origin != origin:
+                    continue  # flaky, so what we saved before is as good
+                unshrunk.save(
+                    self.database_key,
+                    smallest.choices,
+                    Observation.from_hypothesis(observation),
+                )
+                previous = saved.get(origin, smallest.choices)
+                saved[origin] = smallest.choices
+                if Choices(previous) != Choices(smallest.choices):
+                    unshrunk.delete(self.database_key, previous)
+            save_at = perf_counter() + SHRINK_HEARTBEAT
+
         # The runner creates its own data without our provider, so these
         # executions are not observed. Nor do we give it our database: we write
         # failures there ourselves.
         runner = ConjectureRunner(
-            self._execute_once, random=self.random, settings=settings(deadline=None)
+            execute, random=self.random, settings=settings(deadline=None)
         )
         shrinkers: dict[InterestingOrigin, Shrinker] = {}
         # The provider's elapsed_time does not advance for unobserved executions.
@@ -458,29 +580,17 @@ class FuzzTarget:
             # order in which it runs its lines, which the explanation needs.
             if origin in shrinkers:  # unless we ran out of time first
                 target = shrinkers[origin].shrink_target
-            data = ConjectureData.for_choices(target.choices)
-            data.span_comments = target.span_comments
-            observations: list[TestCaseObservation | InfoObservation] = []
-            # We collect lines from this ourselves, so it needn't trace anything.
-            data.observability = dataclasses.replace(
-                self.provider.observability,
-                coverage=False,
-                callbacks=(observations.append,),
-            )
             with Tracer(lines=True, all_files=True) as tracer:
-                self._execute_once(data)
+                data, observation = self._execute_observed(target)
             if data.interesting_origin != origin:
-                # The test is flaky. If this was the failure we found first, we
-                # keep that unshrunk, since it has a traceback.
+                # The test is flaky. If we have saved this failure, we keep that
+                # unshrunk, since it has a traceback.
                 continue
             explanation = explanatory_lines(
                 self.state.explain_traces, origin, tracer.lines, self.state.settings
             )
             # We save before deleting, so that the failure is never missing if
             # we are stopped part way or the dashboard reads in between.
-            observation = observations[-1]
-            assert isinstance(observation, TestCaseObservation)
-            observation = dataclasses.replace(observation, run_start=wall_time())
             self.database.failures(state=FailureState.SHRUNK).save(
                 self.database_key,
                 data.choices,
@@ -488,11 +598,41 @@ class FuzzTarget:
                     observation, explanation="\n".join(explanation) or None
                 ),
             )
-            if origin == found.interesting_origin:
-                self.database.failures(state=FailureState.UNSHRUNK).delete(
-                    self.database_key, found.choices
-                )
+            if origin in saved:
+                unshrunk.delete(self.database_key, saved[origin])
+            # and any from a worker which we took over from
+            for choices, known in self._unshrunk_failures():
+                if known.status_reason == str(origin):
+                    unshrunk.delete(self.database_key, choices)
         self.save_report()
+        self.save_progress()
+
+    def _unshrunk_failures(self) -> list[tuple[ChoicesT, Observation]]:
+        state = FailureState.UNSHRUNK
+        observations = self.database.failure_observations(state=state)
+        return [
+            (choices, observation)
+            for choices in self.database.failures(state=state).fetch(self.database_key)
+            if (observation := observations.fetch(self.database_key, choices))
+        ]
+
+    def _execute_observed(
+        self, target: ConjectureData | ConjectureResult
+    ) -> tuple[ConjectureData, TestCaseObservation]:
+        """Run an input again, for an observation of it to save."""
+        data = ConjectureData.for_choices(target.choices)
+        data.span_comments = target.span_comments
+        observations: list[TestCaseObservation | InfoObservation] = []
+        # Our caller collects lines if it needs them, so this needn't trace anything.
+        data.observability = dataclasses.replace(
+            self.provider.observability,
+            coverage=False,
+            callbacks=(observations.append,),
+        )
+        self._execute_once(data)
+        observation = observations[-1]
+        assert isinstance(observation, TestCaseObservation)
+        return data, dataclasses.replace(observation, run_start=wall_time())
 
     def _execute_once(self, data: ConjectureData) -> None:
         # Who observes this test case is up to data.observability. Data from
@@ -504,7 +644,7 @@ class FuzzTarget:
         # instead of just the function name
         with (
             (
-                current_pytest_item.with_value(self.pytest_item)  # type: ignore
+                current_pytest_item.with_value(self.pytest_item)
                 if self.pytest_item is not None
                 else nullcontext()
             ),
@@ -527,29 +667,118 @@ class FuzzTarget:
         if perf_counter() > self.stop_shrinking_at:
             raise HitShrinkTimeoutError
 
-    @property
-    def age(self) -> float:
-        """How many seconds we have spent looking for behaviors in this target."""
-        return self.rate.total_seconds
-
-    def update_rate(self, prior: FirstLookPrior) -> None:
-        """Update our posterior with what we've discovered since last time, and
-        the prior for other targets if this is our first look at this one."""
-        first_look = self.age == 0
+    def _update_rates(self) -> None:
+        """Update our posterior with what we've discovered since last time."""
         by_origin = self.provider.behaviors_by_origin
         self.rate.observe(by_origin[None], self.provider.elapsed_time_mutated)
-        if first_look:
+
+    def update_prior(self, prior: FirstLookPrior) -> None:
+        """Update the prior for other targets, if this is our first look at this
+        one, and nobody else got there before us."""
+        first_look = self.rate.total_seconds == 0
+        self._update_rates()
+        if (
+            first_look
+            and self.pooled_rate(prior).total_seconds == self.rate.total_seconds
+        ):
             prior.update(
-                behaviors=by_origin[None], seconds=self.provider.elapsed_time_mutated
+                behaviors=self.rate.total_behaviors, seconds=self.rate.total_seconds
             )
 
-    def sample_rate(self, random: Random, prior: FirstLookPrior) -> float:
-        """Draw from our posterior over how quickly we would discover
-        behaviors for this target."""
-        # the prior is worth one behavior, so it stops mattering soon after we
-        # start on this target.
-        self.rate.prior_seconds = prior.seconds_per_behavior
-        return self.rate.sample(random)
+    def pooled_rate(self, prior: FirstLookPrior) -> BehaviorRate:
+        """Our posterior given the evidence from every worker."""
+        peers = self.peers.summary(code_version=self.code_version)
+        # the prior is worth one behavior, so it stops mattering soon after anyone
+        # starts on this target.
+        pooled = BehaviorRate(prior_seconds=prior.seconds_per_behavior)
+        saved = self._saved_progress
+        ours_is_older = saved is not None and saved.timestamp < peers.saved_at
+        for rate in (
+            (self.rate, peers.rate) if ours_is_older else (peers.rate, self.rate)
+        ):
+            pooled.extend(rate)
+        return pooled
+
+    @property
+    def replay_cost(self) -> float:
+        """How many seconds it would take to replay what others have found
+        before we could look for new behaviors."""
+        if self.provider.corpus is None:
+            return self.peers.summary(code_version=self.code_version).replay_seconds
+        return self._replay_seconds(self.provider.count_queued)
+
+    def _replay_seconds(self, n: int) -> float:
+        # each input which adds something is run again to check that it's stable
+        return 2 * n * self.provider.elapsed_time / max(self.provider.ninputs, 1)
+
+    def save_progress(self, *, committed_seconds: float = 0.0) -> None:
+        """Tell other workers what we know about this target, and how long we're
+        about to fuzz it for."""
+        self._update_rates()
+        previous = self._saved_progress
+        if (
+            previous is not None
+            and not (committed_seconds or previous.committed_seconds)
+            and self.rate.total_seconds < 2 * previous.total_seconds
+            and previous.timestamp > wall_time() - PROGRESS_EXPIRY / 2
+        ):
+            # We might visit a target many times, and what we learn from each visit
+            # soon isn't worth writing to the database.
+            return
+        corpus = self.provider.corpus
+        replay_seconds = (
+            self.peers.summary(code_version=self.code_version).replay_seconds
+            if corpus is None
+            else self._replay_seconds(len(corpus.corpus))
+        )
+        self._saved_progress = WorkerProgress(
+            worker_uuid=process_uuid(),
+            sequence=0 if previous is None else previous.sequence + 1,
+            timestamp=wall_time(),
+            code_version=self.code_version,
+            committed_seconds=committed_seconds,
+            behaviors=self.rate.behaviors,
+            seconds=self.rate.seconds,
+            total_behaviors=self.rate.total_behaviors,
+            total_seconds=self.rate.total_seconds,
+            replay_seconds=replay_seconds,
+        )
+        self.database.progress.save(
+            self.database_key, self._saved_progress, replaces=previous
+        )
+
+    @property
+    def has_commitment(self) -> bool:
+        progress = self._saved_progress
+        return progress is not None and progress.committed_seconds > 0
+
+    def refresh(self) -> None:
+        """Read what other workers have saved about this target, and save what
+        they should know from us if we haven't switched away from it for a while."""
+        saved = self._saved_progress
+        if saved and saved.timestamp + saved.committed_seconds < wall_time():
+            self.save_progress()
+        for progress in self.database.progress.fetch(self.database_key):
+            if progress.timestamp < wall_time() - PROGRESS_EXPIRY:
+                self.database.progress.delete(self.database_key, progress)
+            else:
+                self.peers.update(progress)
+        self.unshrunk_at = max(
+            (failure.run_start for _, failure in self._unshrunk_failures()),
+            default=-math.inf,
+        )
+        self.provider.refresh()
+
+    @property
+    def is_shrunk_by_peer(self) -> bool:
+        """Whether another worker is shrinking a failure of this test. We don't wait
+        for one with different code, where this might not have been fixed yet."""
+        # abs(), because their clock might be ahead of ours
+        return abs(
+            wall_time() - self.unshrunk_at
+        ) < 4 * SHRINK_HEARTBEAT and self.peers.is_active(
+            code_version=self.code_version
+        )
 
     @property
     def has_found_failure(self) -> bool:
@@ -563,39 +792,24 @@ class FuzzWorker:
     Manages switching between several FuzzTargets, and also manages their
     associated higher-level state, like setting up and tearing down pytest
     fixtures.
+
+    Each worker collects the tests for itself, and decides for itself which of
+    them to fuzz. Workers only communicate by what they save to the database, so
+    it makes no difference whether they were started together, or are on the same
+    machine. There are no locks: we can only ever make it unlikely that workers
+    duplicate each other's work, so that has to be merely wasteful.
     """
 
-    def __init__(
-        self,
-        *,
-        pytest_args: Sequence[str],
-        shared_state: Mapping,
-    ) -> None:
+    def __init__(self, *, pytest_args: Sequence[str]) -> None:
         self.pytest_args = pytest_args
-        self.shared_state = shared_state
 
         self.random = Random()
-        # The list of all collected fuzz targets. We collect this at the beginning
-        # by running a pytest collection step.
+        # Every target we collected, by nodeid.
         #
-        # This is never modified or copied from after the initial collection.
-        # When we need an actual target to fuzz, we create a new FuzzTarget
-        # instance to put into self.targets.
-        self.collected_targets: dict[str, FuzzTarget] = {}
-        # the current pool of targets this worker can fuzz. This might change
-        # based on directives from the hub.
+        # Once we start fuzzing a target we keep it for as long as we run. We
+        # cannot restart it from scratch, because the dashboard relies on all of
+        # the reports from one worker on one target being from the same campaign.
         self.targets: dict[str, FuzzTarget] = {}
-        # targets which we have previously started fuzzing, but have since been
-        # told to drop by the hub. We keep the fuzz target in memory because we
-        # might be told by the hub to pick this target up again in the future.
-        #
-        # When starting, dropping, and starting a target again, we cannot violate
-        # the linear reports invariant that we do not write reports from the same
-        # worker, on the same target, at two different fuzz campaigns for that
-        # target. Once a worker starts fuzzing a target, it cannot restart fuzzing
-        # that target from scratch without changing its uuid or wiping the previous
-        # campaign, neither of which are feasible.
-        self.dropped_targets: dict[str, FuzzTarget] = {}
 
         self._current_target: FuzzTarget | None = None
         # how long it takes to tear down one target's fixtures and set up
@@ -603,48 +817,11 @@ class FuzzWorker:
         self._switch_cost = Ewma()
         self._prior = FirstLookPrior()
         self._choose_target_at = -math.inf
+        # (when to refresh it, target), soonest first
+        self._to_refresh: deque[tuple[float, FuzzTarget]] = deque()
         self.db: HypofuzzDatabase | None = None
         self.worker_identity: WorkerIdentity | None = None
         self.event_dispatch: dict[bytes, list[FuzzTarget]] = defaultdict(list)
-
-    def _add_target(self, nodeid: str) -> None:
-        # if this target was previously dropped, move it from `dropped_targets`
-        # to `targets`, without creating a new FuzzTarget.
-        if nodeid in self.dropped_targets:
-            target = self.dropped_targets[nodeid]
-            self.targets[nodeid] = target
-            del self.dropped_targets[nodeid]
-            return
-
-        target = self.collected_targets[nodeid]
-        # create a new FuzzTarget to put into self.targets, to avoid modifying
-        # collected_fuzz_targets at all
-        target = FuzzTarget(
-            test_fn=target.test_fn,
-            extra_kwargs=target.extra_kwargs,
-            database=target.database,
-            database_key=target.database_key,
-            wrapped_test=target.wrapped_test,
-            pytest_item=target.pytest_item,
-        )
-        assert nodeid not in self.targets
-        self.targets[nodeid] = target
-        self.event_dispatch[target.database_key].append(target)
-
-    def _remove_target(self, nodeid: str) -> None:
-        target = self.targets[nodeid]
-        del self.targets[nodeid]
-
-        assert nodeid not in self.dropped_targets
-        self.dropped_targets[nodeid] = target
-        # we intentionally do not remove our event_dispatch listener
-        # here, because if we are ever told to pick up this dropped target
-        # again in the future, we still want its corpus and failure replay
-        # to be up to date from other workers.
-        #
-        # This is a tradeoff between memory usage and rescan time. It's
-        # not clear what the optimal tradeoff strategy is. (purge dropped
-        # targets after n large seconds?)
 
     def on_event(self, listener_event: ListenerEventT) -> None:
         event = DatabaseEvent.from_event(listener_event)
@@ -652,7 +829,14 @@ class FuzzWorker:
             return
 
         for target in self.event_dispatch[event.database_key]:
-            target.provider.on_event(event)
+            if event.key is DatabaseEventKey.PROGRESS:
+                if event.type == "save":
+                    target.peers.update(event.value)
+            elif event.key is DatabaseEventKey.FAILURE_UNSHRUNK_OBSERVATION:
+                if event.type == "save":
+                    target.unshrunk_at = event.value.run_start
+            else:
+                target.provider.on_event(event)
 
     @property
     def valid_targets(self) -> list[FuzzTarget]:
@@ -667,28 +851,6 @@ class FuzzWorker:
             )
         ]
 
-    def _update_targets(self, nodeids: Sequence[str]) -> None:
-        # Update our nodeids and targets with new directives from the hub.
-        # * Nodes in both nodeids and self.targets are kept as-is
-        # * Nodes in nodeids but not self.targets are added to our available
-        #   targets
-        # * Nodes in self.targets but not nodeids are evicted from our targets.
-        #   These are nodes that the hub has decided are better to hand off to
-        #   another process.
-
-        # we get passed unique nodeids
-        assert len(set(nodeids)) == len(nodeids)
-        added_nodeids = set(nodeids) - set(self.targets.keys())
-        removed_nodeids = set(self.targets.keys()) - set(nodeids)
-
-        for nodeid in added_nodeids:
-            self._add_target(nodeid)
-
-        for nodeid in removed_nodeids:
-            self._remove_target(nodeid)
-
-        assert set(self.targets.keys()) == set(nodeids)
-
     def _switch_to_target(self, target: FuzzTarget) -> None:
         # if we're sticking with our current target, then we don't need to
         # do anything expensive like cleaning up fixtures.
@@ -700,6 +862,7 @@ class FuzzWorker:
             # first, clean up any fixtures from the old target.
             previous, self._current_target = self._current_target, None
             previous.save_report()
+            previous.save_progress()
             try:
                 previous._exit_fixtures()
             except failure_exceptions_to_catch() as e:
@@ -714,67 +877,136 @@ class FuzzWorker:
             # pytest won't set up another test until this one is torn down.
             with contextlib.suppress(*failure_exceptions_to_catch()):
                 target._exit_fixtures()
+            target.save_progress()
             raise
         self._current_target = target
         self._switch_cost.update(perf_counter() - start)
 
-    def _choose_target(self) -> FuzzTarget:
+    def _choose_target(self) -> FuzzTarget | None:
         """Choose the target which we expect to discover the most behaviors, if
-        we fuzz it for long enough to make switching to it worthwhile."""
-        targets = self.valid_targets
-        current = self._current_target
+        we fuzz it for long enough to make switching to it worthwhile. This is None
+        if other workers are shrinking a failure of every valid target."""
         now = perf_counter()
+        targets = []
+        for target in self.valid_targets:
+            if target.is_shrunk_by_peer:
+                target.take_over_at = math.inf
+                continue
+            if target.take_over_at == math.inf:
+                # they've either finished, or were stopped before they could
+                target.refresh()
+                self._schedule_take_over(target)
+            if target.take_over_at is None:
+                targets.append(target)
+            elif target.take_over_at <= now:
+                # We'd rather shrink a known failure than look for others.
+                target.take_over_at = None
+                self._choose_target_at = now + MIN_COMMITMENT
+                return target
+        if not targets:
+            return None
+        current = self._current_target
         if current in targets and now < self._choose_target_at:
             assert current is not None
             return current
 
         for target in targets:
-            target.update_rate(self._prior)
+            target.update_prior(self._prior)
+        rates = [target.pooled_rate(self._prior) for target in targets]
 
-        cost = self._switch_cost.seconds
+        switch_cost = self._switch_cost.seconds
         if current in targets:
-            assert current is not None
-            age = current.age
-            costs = [0.0 if target is current else cost for target in targets]
+            age = rates[targets.index(current)].total_seconds
         else:
-            # We have to switch to something, so what that costs is no reason
-            # to prefer one target to another.
-            age = sum(target.age for target in targets) / len(targets)
-            costs = [0.0] * len(targets)
-        # We commit for at least long enough to get something done after the
-        # switch, which is longer than commitment() says while a campaign is
-        # young - and then we rarely switch, having spent so little time on
-        # what we're doing that it's too soon to give up on it.
-        horizon = max(commitment(switch_cost=cost, age=age), cost + MIN_COMMITMENT)
-        self._choose_target_at = now + horizon
-        return thompson_sample(
-            targets,
-            [target.sample_rate(self.random, self._prior) for target in targets],
-            costs=costs,
-            horizon=horizon,
-        )
+            age = sum(rate.total_seconds for rate in rates) / len(rates)
+
+        samples = []
+        costs = []
+        horizons = []
+        for target, rate in zip(targets, rates, strict=True):
+            replay_cost = target.replay_cost
+            horizon_cost = switch_cost + replay_cost
+            # We commit for at least long enough to get something done after the
+            # switch, which is longer than commitment() says while a campaign is
+            # young - and then we rarely switch, having spent so little time on
+            # what we're doing that it's too soon to give up on it.
+            horizon = max(
+                commitment(switch_cost=horizon_cost, age=age),
+                horizon_cost + MIN_COMMITMENT,
+            )
+            horizons.append(horizon)
+            if not rate.total_seconds:
+                # Nobody has fuzzed this version of the code, so replaying the corpus
+                # is how we'd find out what has changed. It's worth the time.
+                replay_cost = 0
+            # If we have to switch to something, then what that costs is no
+            # reason to prefer one target to another.
+            costs.append(
+                replay_cost
+                + (switch_cost if current in targets and target is not current else 0)
+            )
+            samples.append(
+                rate.sample(self.random)
+                * crowding(
+                    workers=target.peers.count_active,
+                    age=rate.prior_seconds + rate.total_seconds,
+                    horizon=horizon,
+                )
+            )
+        chosen = thompson_sample(targets, samples, costs=costs, horizons=horizons)
+        horizon = horizons[targets.index(chosen)]
+        self._choose_target_at = perf_counter() + horizon
+        if horizon > chosen.rate.total_seconds:
+            # We'll spend longer on this than we have so far, so tell the other
+            # workers, to make them less likely to choose it as well.
+            chosen.save_progress(committed_seconds=horizon)
+        return chosen
+
+    def _schedule_take_over(self, target: FuzzTarget) -> None:
+        target.take_over_at = None
+        if target.unshrunk_at > -math.inf:
+            delay = self.random.random() * 4 * SHRINK_HEARTBEAT
+            target.take_over_at = perf_counter() + delay
+
+    def _refresh(self) -> None:
+        # At most one target each time, so that this is never slow for long.
+        now = perf_counter()
+        if self._to_refresh and self._to_refresh[0][0] <= now:
+            _, target = self._to_refresh.popleft()
+            target.refresh()
+            self._to_refresh.append((now + REFRESH_INTERVAL, target))
 
     def start(self) -> None:
         self.setup()
-        # `shutdown` is set by the hub when it's about to tear down the Manager;
-        # without breaking out here workers crash on the next shared_state access
-        # (Zac-HD/hypofuzz#246).
-        while not self.shared_state["hub_state"].get("shutdown", False):
-            self.step()
+        # If the command which started us was killed then it couldn't stop us.
+        parent = multiprocessing.parent_process()
+        try:
+            while self.valid_targets and (parent is None or parent.is_alive()):
+                self.step()
+        finally:
+            # Our process might exit without waiting for threads which are still
+            # writing what we found.
+            for target in self.targets.values():
+                try:
+                    # We might have been about to switch to a target, having already
+                    # told other workers that we'd spend some time on it.
+                    if target is self._current_target or target.has_commitment:
+                        target.save_progress()
+                    target.database.flush()
+                    if target.provider.db is not None:
+                        target.provider.db.flush()
+                except Exception:
+                    # there's still something to save for the other targets
+                    traceback.print_exc()
 
     def setup(self) -> None:
-        self.worker_start = perf_counter()
-
         collected = collect_tests(self.pytest_args)
-        self.collected_targets = {
-            target.nodeid: target for target in collected.fuzz_targets
-        }
+        self.targets = {target.nodeid: target for target in collected.fuzz_targets}
 
         # wait until after collect_tests to create the db, to pick up on any
         # setting profiles
         db = settings().database
         assert db is not None
-        db.add_listener(self.on_event)
         self.db = HypofuzzDatabase(db)
 
         # we want to save one worker identity for the entire worker. We have to
@@ -783,37 +1015,47 @@ class FuzzWorker:
         #
         # If there are git submodules or other weird things then it matters which
         # target we pick here. I'm not going to worry too much about it yet.
-        dir_target = next(iter(self.collected_targets.values()))
-        self.worker_identity = worker_identity(
-            in_directory=Path(inspect.getfile(dir_target.wrapped_test)).parent
-        )
+        dir_target = next(iter(self.targets.values()))
+        directory = Path(inspect.getfile(dir_target.wrapped_test)).parent
+        self.worker_identity = worker_identity(in_directory=directory)
         self.db.worker_uuids.save(process_uuid().encode("ascii"))
         self.db.worker_identities.save(self.worker_identity)
+
+        code_version = _code_version(in_directory=directory)
+        for target in self.targets.values():
+            target.code_version = code_version
+            self.event_dispatch[target.database_key].append(target)
+        # listen before we first read each target, so that we don't miss anything
+        # in between.
+        db.add_listener(self.on_event)
+        now = perf_counter()
+        for target in self.targets.values():
+            target.refresh()
+            if len(self.targets) > 1:  # or we'd have nothing to do until then
+                self._schedule_take_over(target)
+            self._to_refresh.append((now + REFRESH_INTERVAL, target))
 
     def step(self, *, budget: float = math.inf) -> None:
         """Fuzz one of our targets for a while, stopping early after ``budget``
         seconds."""
         deadline = perf_counter() + budget
-        self._update_targets(self.shared_state["hub_state"]["nodeids"])
-
-        # it's possible to go through an interim period where we have no nodeids,
-        # but the hub still has nodeids to assign. We don't want the worker to
-        # exit in this case, but rather keep waiting for nodeids. Even if n_workers
-        # exceeds n_tests, we still want to keep all workers alive, because the
-        # hub will assign the same test to multiple workers simultaneously.
-        if self.valid_targets:
-            target = self._choose_target()
-
+        target = self._choose_target()
+        self._refresh()
+        if target is not None:
             try:
                 self._switch_to_target(target)
-                # We come back to the hub at least this often, or sooner if
-                # _choose_target only wanted to spend so long on this target.
+                # We come back to check on everything else at least this often, or
+                # sooner if _choose_target only wanted to spend so long on this.
                 deadline = min(deadline, self._choose_target_at)
                 for _ in range(100):
                     if target.has_found_failure:
                         # stop as soon as we find a failure. We don't need to
                         # check target.failed_fatally, that's done by the
                         # try/except.
+                        break
+                    if target.is_shrunk_by_peer:
+                        # We'd most likely find the same failure. Once they're done
+                        # we'll replay it, and stop if it affects us too.
                         break
                     target.run_one()
                     if perf_counter() > deadline:
@@ -853,167 +1095,55 @@ class FuzzWorker:
                     Observation.from_hypothesis(observation),
                 )
                 target.skipped_dynamically = True
-
-            worker_state = self.shared_state["worker_state"]
-            worker_state["nodeids"][target.nodeid] = {
-                "behavior_rates": None,
-            }
         else:
             time.sleep(0.1)
 
-        # give the hub up-to-date estimator states
-        current_lifetime = perf_counter() - self.worker_start
-        worker_state = self.shared_state["worker_state"]
-        worker_state["current_lifetime"] = current_lifetime
-        worker_state["expected_lifetime"] = None
 
-        worker_state["valid_nodeids"] = [target.nodeid for target in self.valid_targets]
-
-
-def assign_nodeids(nodeids: Sequence[str], *, n_workers: int) -> list[set[str]]:
-    """Share the tests between the workers. Returns the tests for each worker."""
-    assignments = []
-    for i in range(n_workers):
-        # Round-robin for large test suites; all-on-all for tiny, etc.
-        assigned: set[str] = set()
-        for ix in range(n_workers):
-            assigned.update(nodeids[(i + ix) % n_workers :: n_workers])
-            if len(assigned) >= 10:  # enough to prioritize between
-                break
-        assignments.append(assigned)
-    return assignments
-
-
-class FuzzWorkerHub:
-    # how often the hub wakes up to rebalance work across workers and to
-    # check whether every worker has run out of things to fuzz.
-    _rebalance_interval: float = 60.0
-
-    def __init__(
-        self,
-        *,
-        nodeids: Sequence[str],
-        pytest_args: Sequence[str],
-        n_processes: int,
-    ) -> None:
-        self.nodeids = nodeids
-        self.pytest_args = pytest_args
-        self.n_processes = n_processes
-
-        self.shared_states: list[Mapping] = []
-        self.processes: list[Process] = []
-        self._reported_crashes: set[int | None] = set()
-
-    def start(self) -> None:
-        with Manager() as manager:
-            for _ in range(self.n_processes):
-                shared_state = manager.dict()
-                shared_state["hub_state"] = manager.dict()
-                shared_state["hub_state"]["shutdown"] = False
-                shared_state["worker_state"] = manager.dict()
-                shared_state["worker_state"]["nodeids"] = manager.dict()
-                shared_state["worker_state"]["current_lifetime"] = 0.0
-                shared_state["worker_state"]["expected_lifetime"] = 0.0
-                # every test is valid until the worker first reports otherwise.
-                shared_state["worker_state"]["valid_nodeids"] = list(self.nodeids)
-
-                process = Process(
-                    target=_start_worker,
-                    kwargs={
-                        "pytest_args": self.pytest_args,
-                        "shared_state": shared_state,
-                    },
-                )
-                self.processes.append(process)
-                self.shared_states.append(shared_state)
-
-            # rebalance once at the start to put the initial node assignments
-            # in the shared state
-            self._rebalance()
-            for process in self.processes:
-                process.start()
-
-            # rebalance automatically on an interval.
-            # We may want to check some condition more frequently than this,
-            # like "a process has no more nodes" (due to e.g. finding a
-            # failure). So we rebalance either once every n seconds, or whenever
-            # some worker needs a rebalancing.
-            # Exit once no live worker has anything left to do.
-            crashed = False
-            try:
-                time.sleep(self._rebalance_interval)
-                while any(
-                    process.is_alive() and state["worker_state"]["valid_nodeids"]
-                    for process, state in zip(
-                        self.processes, self.shared_states, strict=True
+def run_workers(pytest_args: Sequence[str], *, n_processes: int) -> None:
+    """Run some workers in processes of their own, until each has nothing left to
+    fuzz. We don't communicate with them, only wait for them."""
+    processes = [
+        new_process(target=_start_worker, kwargs={"pytest_args": pytest_args})
+        for _ in range(n_processes)
+    ]
+    crashed = False
+    try:
+        for process in processes:
+            process.start()
+        running = {process.sentinel: process for process in processes}
+        while running:
+            for sentinel in multiprocessing.connection.wait(list(running)):
+                process = running.pop(sentinel)  # type: ignore
+                process.join()
+                if process.exitcode:
+                    crashed = True
+                    print(
+                        f"A fuzz worker (pid {process.pid}) exited unexpectedly with "
+                        f"code {process.exitcode}.",
+                        file=sys.stderr,
                     )
-                ):
-                    self._rebalance()
-                    time.sleep(self._rebalance_interval)
-                crashed = not all(process.is_alive() for process in self.processes)
-            finally:
-                # Tell workers to exit, and wait for them to stop touching the
-                # shared state before we leave this `with Manager()` block.
-                # Otherwise they crash with BrokenPipeError / FileNotFoundError
-                # when the Manager tears down its IPC sockets (Zac-HD/hypofuzz#246).
-                self._shutdown_workers()
-            if crashed:
-                sys.exit("Exiting because a worker crashed")
+    finally:
+        _stop_processes([process for process in processes if process.pid is not None])
+    if crashed:
+        sys.exit("Exiting because a worker crashed")
 
-    def _shutdown_workers(self) -> None:
-        for state in self.shared_states:
-            try:
-                state["hub_state"]["shutdown"] = True
-            except Exception:
-                # the Manager may already be unreachable (e.g. if we got here
-                # via an unexpected exception); fall through to terminate.
-                pass
 
-        def _join_all(processes: list[Process], timeout: float) -> list[Process]:
-            # join() all processes within a single shared deadline, so one slow
-            # worker doesn't make us wait N * timeout in the worst case.
-            deadline = time.monotonic() + timeout
-            for process in processes:
-                process.join(timeout=max(0.0, deadline - time.monotonic()))
-            return [p for p in processes if p.is_alive()]
+def _stop_processes(processes: Sequence[BaseProcess]) -> None:
+    def join_all(timeout: float) -> list[BaseProcess]:
+        # join() all processes within a single shared deadline, so one slow
+        # worker doesn't make us wait N * timeout in the worst case.
+        deadline = time.monotonic() + timeout
+        for process in processes:
+            process.join(timeout=max(0.0, deadline - time.monotonic()))
+        return [process for process in processes if process.is_alive()]
 
-        still_alive = _join_all(self.processes, timeout=5)
-        for process in still_alive:
-            process.terminate()
-        still_alive = _join_all(still_alive, timeout=2)
-        for process in still_alive:
-            process.kill()
-        for process in still_alive:
-            process.join()
-
-    def _rebalance(self) -> None:
-        # rebalance the assignment of nodeids to workers, according to the
-        # up-to-date estimators from our workers.
-        # TODO actually defer starting up targets here, based on worker lifetime
-        # and startup cost estimators. We should limit what we assign initially,
-        # and only assign more as the estimator says it's worthwhile.
-
-        assert len(self.shared_states) == self.n_processes
-        # Share the tests between the workers which are still running, so that
-        # a crashed worker doesn't take its tests with it.
-        crashed = [process.exitcode is not None for process in self.processes]
-        for process, has_crashed in zip(self.processes, crashed, strict=True):
-            if has_crashed and process.pid not in self._reported_crashes:
-                self._reported_crashes.add(process.pid)
-                print(
-                    f"A fuzz worker (pid {process.pid}) exited unexpectedly with "
-                    f"code {process.exitcode}. Sharing its tests between the "
-                    "remaining workers.",
-                    file=sys.stderr,
-                )
-        states = [
-            state
-            for state, has_crashed in zip(self.shared_states, crashed, strict=True)
-            if not has_crashed
-        ]
-        assignments = assign_nodeids(self.nodeids, n_workers=len(states))
-        for state, nodeids in zip(states, assignments, strict=True):
-            state["hub_state"]["nodeids"] = nodeids
+    # If we were interrupted then they probably were too, so let them finish. If
+    # not then this interrupts them, except on Windows.
+    for process in join_all(timeout=5):
+        process.terminate()
+    for process in join_all(timeout=5):
+        process.kill()
+        process.join()
 
 
 @cache
@@ -1033,6 +1163,28 @@ def _git_head(*, in_directory: Path | None = None) -> str | None:
         ).strip()
     except Exception:
         return None
+
+
+@cache
+def _code_version(*, in_directory: Path) -> str:
+    """Identifies the code which we're testing, as best we can."""
+    head = _git_head(in_directory=in_directory)
+    if head is None:
+        # We can't tell, so only share evidence with the workers which were
+        # started by the same command as us.
+        return f"{socket.gethostname()}-{os.getppid()}"
+    try:
+        changes = subprocess.check_output(
+            ["git", "diff", "HEAD", "--no-ext-diff", "--binary", "--", ":/"]
+            # which we change ourselves
+            + [":(top,exclude,glob)**/.hypothesis/**"],
+            timeout=10,
+            cwd=in_directory,
+            stderr=subprocess.PIPE,
+        )
+    except Exception:
+        changes = b""
+    return f"{head}-{hashlib.sha1(changes).hexdigest()}" if changes else head
 
 
 @cache
@@ -1077,10 +1229,7 @@ def worker_identity(*, in_directory: Path | None = None) -> WorkerIdentity:
     )
 
 
-def _start_worker(
-    pytest_args: Sequence[str],
-    shared_state: Mapping,
-) -> None:
+def _start_worker(pytest_args: Sequence[str]) -> None:
     """Collect and fuzz tests.
 
     Designed to be used inside a multiprocessing.Process started with the spawn()
@@ -1089,5 +1238,8 @@ def _start_worker(
     # we set this in entrypoint.fuzz, but we're in a new process, so we have to
     # set it again.
     detection._in_hypofuzz_run = True
-    worker = FuzzWorker(pytest_args=pytest_args, shared_state=shared_state)
+    # Save what we've found before we exit. Unlike SystemExit, this can't be
+    # mistaken for a failure of the test we're running.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    worker = FuzzWorker(pytest_args=pytest_args)
     worker.start()

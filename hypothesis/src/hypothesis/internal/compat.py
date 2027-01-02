@@ -8,7 +8,6 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
-import codecs
 import copy
 import dataclasses
 import inspect
@@ -18,6 +17,7 @@ import sys
 import sysconfig
 import typing
 from functools import partial
+from types import SimpleNamespace
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -25,6 +25,9 @@ from typing import (
     Optional,
     get_args,
 )
+
+if sys.version_info >= (3, 14):
+    import annotationlib
 
 if TYPE_CHECKING:
     from typing_extensions import override as override
@@ -57,18 +60,6 @@ def add_note(exc, note):
         pass  # give up, might be e.g. a frozen dataclass
 
 
-def escape_unicode_characters(s: str) -> str:
-    return codecs.encode(s, "unicode_escape").decode("ascii")
-
-
-def int_from_bytes(data: bytes | bytearray) -> int:
-    return int.from_bytes(data, "big")
-
-
-def int_to_bytes(i: int, size: int) -> bytes:
-    return i.to_bytes(size, "big")
-
-
 def int_to_byte(i: int) -> bytes:
     return bytes([i])
 
@@ -84,12 +75,46 @@ def is_typed_named_tuple(cls: type) -> bool:
     return (
         issubclass(cls, tuple)
         and hasattr(cls, "_fields")
-        and (hasattr(cls, "_field_types") or hasattr(cls, "__annotations__"))
+        and hasattr(cls, "__annotations__")
     )
 
 
 def _hint_and_args(x):
     return (x, *get_args(x))
+
+
+def _get_annotations(thing: object) -> dict[str, Any]:
+    if sys.version_info < (3, 14):
+        return inspect.get_annotations(thing)
+    return annotationlib.get_annotations(thing, format=annotationlib.Format.FORWARDREF)
+
+
+def _get_resolvable_hints(thing: object) -> dict[str, Any]:
+    try:
+        return typing.get_type_hints(thing, include_extras=True)
+    except TypeError:
+        return {}
+    except (AttributeError, NameError):
+        pass
+    # At least one of the annotations can't be resolved, so try them one by one.
+    hints: dict[str, Any] = {}
+    for obj in reversed(thing.__mro__) if inspect.isclass(thing) else [thing]:
+        if inspect.isclass(obj):
+            # As for typing.get_type_hints, module scope takes precedence
+            globalns = dict(vars(obj))
+            localns = getattr(sys.modules.get(obj.__module__), "__dict__", {})
+        else:
+            globalns = getattr(inspect.unwrap(obj), "__globals__", {})  # type: ignore
+            localns = {}
+        for name, annotation in _get_annotations(obj).items():
+            stub = SimpleNamespace(__annotations__={name: annotation})
+            try:
+                hints |= typing.get_type_hints(
+                    stub, globalns, localns, include_extras=True
+                )
+            except (AttributeError, TypeError, NameError, SyntaxError):
+                hints.pop(name, None)
+    return hints
 
 
 def get_type_hints(thing: object) -> dict[str, Any]:
@@ -102,8 +127,9 @@ def get_type_hints(thing: object) -> dict[str, Any]:
     to fetch types from the __signature__ property.
     They override any other ones we found earlier.
 
-    Never errors: instead of raising TypeError for uninspectable objects, or
-    NameError for unresolvable forward references, just return an empty dict.
+    Never errors: instead of raising TypeError for uninspectable objects, return
+    an empty dict; and leave out any annotations with unresolvable names, such as
+    those imported ``if TYPE_CHECKING:``.
     """
     if isinstance(thing, partial):
         from hypothesis.internal.reflection import get_signature
@@ -113,16 +139,10 @@ def get_type_hints(thing: object) -> dict[str, Any]:
         )
         return {k: v for k, v in get_type_hints(thing.func).items() if k not in bound}
 
-    try:
-        hints = typing.get_type_hints(thing, include_extras=True)
-    except (AttributeError, TypeError, NameError):
-        hints = {}
+    hints = _get_resolvable_hints(thing)
 
     if inspect.isclass(thing):
-        try:
-            hints.update(typing.get_type_hints(thing.__init__, include_extras=True))
-        except (TypeError, NameError, AttributeError):
-            pass
+        hints |= _get_resolvable_hints(thing.__init__)
 
     try:
         if hasattr(thing, "__signature__"):
@@ -159,14 +179,14 @@ def get_type_hints(thing: object) -> dict[str, Any]:
     except (AttributeError, TypeError, NameError):  # pragma: no cover
         pass
 
-    return hints
+    return {
+        k: v.type if isinstance(v, dataclasses.InitVar) else v for k, v in hints.items()
+    }
 
 
-# Under Python 2, math.floor and math.ceil returned floats, which cannot
-# represent large integers - eg `float(2**53) == float(2**53 + 1)`.
-# We therefore implement them entirely in (long) integer operations.
-# We still use the same trick on Python 3, because Numpy values and other
-# custom __floor__ or __ceil__ methods may convert via floats.
+# We implement floor and ceil entirely in integer operations, because Numpy
+# values and other custom __floor__ or __ceil__ methods may convert via floats,
+# which cannot represent large integers - eg `float(2**53) == float(2**53 + 1)`.
 # See issue #1667, Numpy issue 9068.
 def floor(x):
     y = int(x)

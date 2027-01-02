@@ -8,20 +8,30 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import math
 from random import Random
 
 import pytest
 
 from hypothesis import given, strategies as st
 from hypothesis.control import BuildContext
-from hypothesis.internal.conjecture.choice import Hole
+from hypothesis.internal.conjecture.choice import (
+    Hole,
+    choice_equal,
+    choice_permitted,
+)
 from hypothesis.internal.conjecture.data import ConjectureData
 from hypothesis.internal.conjecture.mutators import (
     duplicate_span,
     edit_sequence,
+    edit_string,
+    nudge_choices,
     randomize_span,
     replace_span,
 )
+from hypothesis.internal.intervalsets import IntervalSet
+
+from tests.conjecture.common import nodes, nodes_inline
 
 
 def run(strategy, choices):
@@ -294,3 +304,52 @@ def test_edits_give_choices_which_can_be_replayed(seed):
     ]:
         if choices is not None:
             run(strategy, choices)
+
+
+@given(st.lists(nodes()).map(tuple), st.integers())
+def test_nudged_choices_are_permitted(nodes, seed):
+    nudged = nudge_choices(nodes, Random(seed))
+    if nudged is None:
+        return
+    assert len(nudged) == len(nodes)
+    assert nudged != tuple(n.value for n in nodes)
+    for node, choice in zip(nodes, nudged, strict=True):
+        assert choice_permitted(choice, node.constraints)
+        if node.was_forced:
+            assert choice_equal(choice, node.value)
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        (False, {(True,)}),
+        (10, {(9,), (11,), (12,), (26,)}),
+        (1.5, {(0.5,), (1.25,), (2.5,)}),
+        (math.nan, {(0.0,)}),
+        (math.inf, {(0.0,)}),
+        (b"b", {(b"",), (b"a",), (b"c",)}),
+        ("b", {("",), ("0",), ("0b",), ("b0",)}),
+        (("", {"intervals": IntervalSet(), "min_size": 0, "max_size": 9}), {None}),
+    ],
+)
+def test_nudges(value, expected):
+    nodes = tuple(nodes_inline(value))
+    nudged = {nudge_choices(nodes, Random(seed)) for seed in range(20_000)}
+    assert expected <= nudged
+
+
+def test_edit_string_edits_one_character():
+    # single characters are left alone, since deleting or repeating one is
+    # usually invalid
+    choices = (1, "abc", "x", b"01")
+    results = {edit_string(choices, Random(seed)) for seed in range(300)}
+    strings = "ab ac bc aabc abbc abcc abc bbc cbc aac acc aba abb".split()
+    assert results == {
+        *((1, s, "x", b"01") for s in strings),
+        *((1, "abc", "x", b) for b in b"0 1 001 011 01 00 11".split()),
+    }
+
+
+def test_edit_string_needs_a_string():
+    choices = (1, True, 0.5, "", "a", b"", b"a")
+    assert edit_string(choices, Random(0)) is None

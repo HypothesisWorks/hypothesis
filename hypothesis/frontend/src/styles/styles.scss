@@ -80,10 +80,10 @@ $mobile-breakpoint: 768px;
             margin-bottom: 1rem;
             flex-wrap: wrap;
 
-            // allow test link to shrink more than the pill. prevents the pill
-            // overflowing to next line
+            // allow test link to shrink more than the pills, which only overflow to
+            // the next line if there would be very little space for the link
             .test__link {
-                flex: 1;
+                flex: 1 1 12rem;
             }
         }
 
@@ -280,6 +280,13 @@ $mobile-breakpoint: 768px;
     }
 }
 
+.test__pills {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.4rem;
+}
+
 .test__link {
     color: #2c3e50;
     text-decoration: none;
@@ -426,6 +433,7 @@ $mobile-breakpoint: 768px;
 
         &__link {
             color: var(--secondary-color, #888);
+            white-space: nowrap;
             font-size: 0.9em;
             text-decoration: none;
             padding-top: 4px;
@@ -442,14 +450,28 @@ $mobile-breakpoint: 768px;
 }
 
 .patch {
+    // establish a positioning context for __controls
+    position: relative;
+
+    &__line {
+        display: inline-block;
+        min-width: 100%;
+
+        &--added {
+            background: $color-success;
+        }
+
+        &--removed {
+            background: $color-failure;
+        }
+    }
+
     &__pre {
         margin: 10px 0 0;
         padding: 15px;
         background: #f5f5f5;
         border-radius: 4px;
         overflow-x: auto;
-        // establish a positioning context for __controls
-        position: relative;
     }
 
     &__controls {
@@ -575,9 +597,44 @@ $mobile-breakpoint: 768px;
 
     &__controls {
         display: flex;
+        flex-wrap: wrap;
         gap: 10px;
         align-items: center;
         justify-content: flex-end;
+    }
+
+    &__since {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+        font-size: 0.9em;
+        color: #666;
+    }
+
+    &__date {
+        padding: 3px 6px;
+        font: inherit;
+        color: #666;
+        background: white;
+        border: 1px solid #d1d9e0;
+        border-radius: 4px;
+
+        &--active {
+            color: $color-primary;
+            border-color: $color-primary;
+        }
+    }
+
+    &__empty {
+        position: absolute;
+        inset: 0;
+        z-index: 1; // above the background of the graph
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #666;
+        pointer-events: none;
     }
 
     &__icon {
@@ -588,6 +645,13 @@ $mobile-breakpoint: 768px;
         align-items: center;
         justify-content: center;
         padding: 0px 4px;
+        background: none;
+        border: none;
+
+        svg {
+            width: 18px;
+            height: 18px;
+        }
 
         &:hover {
             opacity: 1;
@@ -596,6 +660,29 @@ $mobile-breakpoint: 768px;
         &--active {
             opacity: 1;
         }
+    }
+
+    &__reset {
+        position: absolute;
+        padding: 4px 10px;
+        cursor: pointer;
+        font: inherit;
+        font-size: 0.85rem;
+        color: $color-primary;
+        background: white;
+        border: 1px solid #adb5bd;
+        border-radius: 6px;
+
+        &:hover {
+            background: #f1f3f5;
+        }
+    }
+
+    &__selection {
+        fill: $color-primary;
+        fill-opacity: 0.1;
+        stroke: $color-primary;
+        stroke-dasharray: 4 2;
     }
 
     &__label {
@@ -657,33 +744,14 @@ $mobile-breakpoint: 768px;
     }
 
     &__container {
+        position: relative;
         display: flex;
         align-items: flex-start;
     }
 
-    &__controls {
-        display: flex;
-        flex-direction: column;
-        gap: 20px;
-
-        &__section {
-            &__header {
-                font-size: 14px;
-                text-align: center;
-                font-weight: 600;
-                margin-bottom: 8px;
-            }
-
-            &__controls {
-                display: flex;
-                flex-direction: column;
-                gap: 8px;
-            }
-        }
-    }
-
     &__svg {
         background: white;
+        overflow: visible; // axis labels can extend past the end of the axis
 
         .domain {
             stroke: #ccc;
@@ -806,6 +874,10 @@ $mobile-breakpoint: 768px;
     color: #666;
     text-decoration: none;
     margin-bottom: 15px;
+
+    @media (max-width: $mobile-breakpoint) {
+        margin-left: 30px; // avoid .toggle-sidebar
+    }
 
     &:hover {
         color: #2c3e50;
@@ -1120,6 +1192,38 @@ pre code.hljs {
         }
     }
 
+    &__stats {
+        overflow-x: auto;
+
+        &__name {
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+
+        &__number {
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+
+        &__bar {
+            position: relative;
+            min-width: 6rem;
+            font-variant-numeric: tabular-nums;
+
+            &__fill {
+                position: absolute;
+                height: 100%;
+                border-radius: 3px;
+                background: rgba(107, 138, 181, 0.35);
+            }
+
+            &__label {
+                position: relative;
+                padding-left: 6px;
+            }
+        }
+    }
+
     &__representation {
         margin-bottom: 1.5rem;
         background: white;
@@ -1366,6 +1470,7 @@ pre code.hljs {
         border-radius: 4px;
         cursor: pointer;
         user-select: none;
+        touch-action: none; // drag the thumbs, instead of scrolling
     }
 
     &__range {

@@ -146,12 +146,14 @@ def test_skipped(n):
         )
 
         assert get(dash, f"/api/tests/{nodeid}")["nodeid"] == nodeid
-        assert set(get(dash, f"/api/patches/{nodeid}")) == {"failing", "covering"}
-        missing = requests.get(
-            f"http://localhost:{dash.port}/api/patches/nonexistent", timeout=WAIT
-        )
-        assert missing.status_code == 404
         wait_for(lambda: failing in get(dash, "/api/available_patches/"), interval=0.25)
+        for path in [f"failing/{failing}", f"all/{failing}"]:
+            response = requests.get(
+                f"http://localhost:{dash.port}/api/patch/{path}", timeout=WAIT
+            )
+            response.raise_for_status()
+            assert response.headers["content-type"].startswith("text/plain")
+            assert '.via("discovered failure")' in response.text
         statuses = {
             item["nodeid"]: item["status"]
             for item in get(dash, "/api/collection_status/")
@@ -167,6 +169,7 @@ def test_skipped(n):
         assert get(dash, "/api/backing_state/api").keys() == {
             "collection_status",
             "patches",
+            "combined_patches",
         }
 
         # The overview page gets every test, and then updates as they happen,

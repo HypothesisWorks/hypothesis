@@ -1,5 +1,7 @@
 import { faArrowLeftLong, faArrowRightLong } from "@fortawesome/free-solid-svg-icons"
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome"
+import { useMediaQuery } from "src/hooks/useMediaQuery"
+import { getPageItems } from "src/utils/pagination"
 
 interface PaginationProps {
   currentPage: number
@@ -10,39 +12,9 @@ interface PaginationProps {
 export function Pagination({ currentPage, pageCount, onPageChange }: PaginationProps) {
   console.assert(pageCount > 1)
 
-  function getPageNumbers(): (number | "ellipsis")[] {
-    if (pageCount <= 7) {
-      return Array.from({ length: pageCount }, (_, i) => i)
-    }
-
-    if (currentPage <= 3) {
-      return [0, 1, 2, 3, 4, "ellipsis", pageCount - 1]
-    }
-
-    if (currentPage >= pageCount - 4) {
-      return [
-        0,
-        "ellipsis",
-        pageCount - 5,
-        pageCount - 4,
-        pageCount - 3,
-        pageCount - 2,
-        pageCount - 1,
-      ]
-    }
-
-    return [
-      0,
-      "ellipsis",
-      currentPage - 1,
-      currentPage,
-      currentPage + 1,
-      "ellipsis",
-      pageCount - 1,
-    ]
-  }
-
-  const pageNumbers = getPageNumbers()
+  // seven items can overflow a phone in portrait, but fit on larger mobile screens
+  const isNarrow = useMediaQuery("(max-width: 480px)")
+  const pageItems = getPageItems(currentPage, pageCount, isNarrow ? 5 : 7)
 
   function handlePageClick(page: number | string) {
     if (typeof page === "number" && currentPage !== page) {
@@ -73,7 +45,7 @@ export function Pagination({ currentPage, pageCount, onPageChange }: PaginationP
         <FontAwesomeIcon icon={faArrowLeftLong} />
       </div>
 
-      {pageNumbers.map((page, index) => {
+      {pageItems.map((page, index) => {
         if (page === "ellipsis") {
           return (
             <div key={`ellipsis-${index}`} className=" pagination__ellipsis">

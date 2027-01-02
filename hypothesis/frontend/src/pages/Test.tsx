@@ -14,9 +14,10 @@ import { FontAwesomeIcon } from "@fortawesome/react-fontawesome"
 import hljs from "highlight.js/lib/core"
 import python from "highlight.js/lib/languages/python"
 import { useEffect, useRef, useState } from "react"
-import { Link, useParams } from "react-router-dom"
+import { Link, useLocation } from "react-router-dom"
 import { Collapsible } from "src/components/Collapsible"
 import { CoverageGraph } from "src/components/graph/CoverageGraph"
+import { StabilityPill } from "src/components/StabilityPill"
 import { Table } from "src/components/Table"
 import { TestPatches } from "src/components/TestPatches"
 import { TestStatusPill } from "src/components/TestStatusPill"
@@ -25,9 +26,9 @@ import { useData } from "src/context/DataProvider"
 import { Tyche } from "src/tyche/Tyche"
 import { Failure, FatalFailure } from "src/types/dashboard"
 import { Test } from "src/types/test"
-import { fetchAvailablePatches } from "src/utils/api"
+import { fetchAvailablePatches, PatchType } from "src/utils/api"
 import { getTestStats } from "src/utils/testStats"
-import { readableNodeid, reHighlight } from "src/utils/utils"
+import { nodeidFromPath, readableNodeid, reHighlight } from "src/utils/utils"
 
 hljs.registerLanguage("python", python)
 
@@ -37,12 +38,28 @@ function FailureStatusPill({ failure }: { failure: Failure }) {
       {failure.state === "shrunk" ? (
         <span className="pill pill__neutral">Fully shrunk</span>
       ) : failure.state === "unshrunk" ? (
-        <span className="pill pill__neutral">Still shrinking...</span>
+        <span className="pill pill__neutral">Not fully shrunk</span>
       ) : (
         // this case shouldn't happen
         <></>
       )}
     </span>
+  )
+}
+
+function PythonCode({
+  children,
+  style,
+}: {
+  children: string
+  style?: React.CSSProperties
+}) {
+  // reHighlight skips elements which it has already highlighted, so make a new one
+  // if the code changes
+  return (
+    <code key={children} className="language-python" style={style}>
+      {children}
+    </code>
   )
 }
 
@@ -63,29 +80,29 @@ function FailureCard({ failure }: { failure: Failure }) {
       <div className="failure__item">
         <div className="failure__item__subtitle">Failing input</div>
         <pre>
-          <code className="language-python">{failure.observation.representation}</code>
+          <PythonCode>{failure.observation.representation}</PythonCode>
         </pre>
         <div className="failure__item__subtitle">Traceback</div>
         <pre>
-          <code className="language-python">
-            {failure.observation.metadata.get("traceback")}
-          </code>
+          <PythonCode>{failure.observation.metadata.get("traceback")}</PythonCode>
         </pre>
         {failure.observation.metadata.get("explanation") && (
           <>
             <div className="failure__item__subtitle">Explanation</div>
             <pre>
-              <code>{failure.observation.metadata.get("explanation")}</code>
+              <code key={failure.observation.metadata.get("explanation")}>
+                {failure.observation.metadata.get("explanation")}
+              </code>
             </pre>
           </>
         )}
         <div className="failure__item__subtitle">Reproduction</div>
         <pre>
-          <code className="language-python">
+          <PythonCode>
             {failure.observation.metadata.get("reproduction_decorator") +
               "\n" +
               `def ${readableNodeid(failure.observation.property)}(...): ...`}
-          </code>
+          </PythonCode>
         </pre>
       </div>
     </div>
@@ -99,9 +116,9 @@ function FatalFailureCard({ failure }: { failure: FatalFailure }) {
       <div className="failure__item">
         <div className="failure__item__subtitle">Traceback</div>
         <pre>
-          <code className="language-python" style={{ whiteSpace: "pre-wrap" }}>
+          <PythonCode style={{ whiteSpace: "pre-wrap" }}>
             {failure.traceback}
-          </code>
+          </PythonCode>
         </pre>
       </div>
     </div>
@@ -109,14 +126,14 @@ function FatalFailureCard({ failure }: { failure: FatalFailure }) {
 }
 
 export function TestPage() {
-  const { nodeid } = useParams<{ nodeid: string }>()
-  const { tests } = useData(nodeid)
+  const nodeid = nodeidFromPath(useLocation().pathname)
+  const { tests, testNotFound } = useData(nodeid)
   const containerRef = useRef<HTMLDivElement>(null)
-  const [nodeidsWithPatches, setNodeidsWithPatches] = useState<string[] | null>(null)
+  const [patches, setPatches] = useState<Map<string, PatchType[]> | null>(null)
 
   useEffect(() => {
     fetchAvailablePatches().then(data => {
-      setNodeidsWithPatches(data)
+      setPatches(data)
     })
   }, [])
 
@@ -146,7 +163,7 @@ export function TestPage() {
   }, [test])
 
   if (!nodeid || !test) {
-    return <div>Test not found</div>
+    return <div>{testNotFound ? "Test not found" : "Loading..."}</div>
   }
 
   const stats = getTestStats(test)
@@ -244,7 +261,14 @@ export function TestPage() {
         <FontAwesomeIcon icon={faArrowLeft} /> All tests
       </Link>
       <div className="card">
-        <div style={{ display: "flex", alignItems: "center", gap: "0.7rem" }}>
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: "0.7rem",
+          }}
+        >
           <span
             style={{
               wordBreak: "break-all",
@@ -255,6 +279,7 @@ export function TestPage() {
             {nodeid}
           </span>
           <TestStatusPill status={test.status} />
+          <StabilityPill stability={test.stability} />
         </div>
         <div style={{ paddingTop: "1rem", paddingBottom: "1rem" }}>
           <Table
@@ -284,19 +309,16 @@ export function TestPage() {
           />
         </div>
       </div>
-      <CoverageGraph
-        tests={new Map([[nodeid, test]])}
-        workerViewSetting="graph_worker_view_test"
-      />
-      {test.normalFailures.map(failure => (
-        <FailureCard failure={failure} />
+      <CoverageGraph tests={new Map([[nodeid, test]])} isTestPage />
+      {test.normalFailures.map((failure, index) => (
+        <FailureCard key={index} failure={failure} />
       ))}
       {test.fatal_failure && <FatalFailureCard failure={test.fatal_failure} />}
       <Tyche test={test} />
-      {nodeidsWithPatches?.includes(nodeid) && (
+      {patches?.has(nodeid) && (
         <div className="card">
           <Collapsible title="Patches" defaultState="closed" headerClass="card__header">
-            <TestPatches nodeid={nodeid} />
+            <TestPatches key={nodeid} nodeid={nodeid} types={patches.get(nodeid)!} />
           </Collapsible>
         </div>
       )}

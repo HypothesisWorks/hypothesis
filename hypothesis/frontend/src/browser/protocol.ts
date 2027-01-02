@@ -8,7 +8,7 @@ export type ProjectSource =
 
 // As with `hypothesis fuzz`, there is one dashboard, and any number of workers
 // which fuzz. They don't talk to each other, except through the database.
-export type Role = { kind: "dashboard" } | { kind: "worker"; index: number; of: number }
+export type Role = { kind: "dashboard" } | { kind: "worker" }
 
 export type Request =
   | {

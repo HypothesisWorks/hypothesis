@@ -16,6 +16,7 @@ import math
 import sys
 import textwrap
 import threading
+import time
 import warnings
 from collections import defaultdict, deque
 from contextlib import nullcontext
@@ -43,6 +44,7 @@ from hypothesis import (
 from hypothesis.database import InMemoryExampleDatabase
 from hypothesis.errors import InvalidArgument, StopTest, Unsatisfiable
 from hypothesis.internal.branches import Tracer
+from hypothesis.internal.conjecture import junkdrawer
 from hypothesis.internal.conjecture.choice import ChoiceNode, choices_key
 from hypothesis.internal.conjecture.data import ConjectureData, Span
 from hypothesis.internal.escalation import InterestingOrigin
@@ -583,6 +585,34 @@ def test_observability_captures_stateful_reprs():
         assert has_inc or has_dec
 
 
+class SlowGCInInvariant(RuleBasedStateMachine):
+    @rule()
+    def do_nothing(self):
+        pass
+
+    @invariant()
+    def collect(self):
+        # our tests freeze time during a real gc, so pretend that we had one
+        time.sleep(1)
+        junkdrawer._gc_cumulative_time += 1
+
+
+@skipif_threading  # the total gc time is shared between threads
+def test_does_not_count_gc_as_part_of_invariants():
+    with capture_observations() as ls:
+        run_state_machine_as_test(
+            SlowGCInInvariant,
+            settings=settings(max_examples=5, stateful_step_count=5),
+        )
+
+    timings = [x.timing for x in ls if x.type == "test_case" and x.timing]
+    assert timings
+    for timing in timings:
+        assert timing["overall:gc"] >= 1
+        assert timing["execute:invariant:collect"] < 1
+        assert timing["execute:test"] >= 0
+
+
 # BytestringProvider.draw_boolean divides [0, 127] as False and [128, 255]
 # as True
 @pytest.mark.parametrize(
@@ -909,6 +939,17 @@ def test_observability_config_union():
 
     with pytest.raises(TypeError):
         a | 42
+
+
+def test_observability_config_accepts_list_of_callbacks():
+    from_list = ObservabilityConfig(callbacks=[print])
+    from_tuple = ObservabilityConfig(callbacks=(print,))
+    assert from_list == from_tuple
+    assert hash(from_list) == hash(from_tuple)
+
+    default = ObservabilityConfig()
+    assert (from_list | default).callbacks == (print, deliver_to_file)
+    assert (default | from_list).callbacks == (deliver_to_file, print)
 
 
 @skipif_threading
@@ -1261,3 +1302,24 @@ def test_failing_explicit_example_is_reported_as_failed():
     assert failed.status_reason.startswith("AssertionError at ")
     assert "assert x != 2" in failed.metadata.traceback
     assert failed.metadata.reproduction_decorator is None
+
+
+class BadRepr:
+    def __repr__(self):
+        raise ValueError
+
+
+def test_bad_repr_does_not_fail_the_test():
+    @given(st.sampled_from([BadRepr(), BadRepr()]))
+    def f(x):
+        pass
+
+    with capture_observations() as observations:
+        f()
+
+    test_cases = [tc for tc in observations if tc.type == "test_case"]
+    assert {tc.status for tc in test_cases} == {"passed"}
+    expected = {"f(...)"}
+    if settings.get_current_profile_name() == "crosshair":
+        expected.add("f(\n    x=<symbolic>,\n)")
+    assert {tc.representation for tc in test_cases} == expected

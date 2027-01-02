@@ -12,13 +12,14 @@ from random import Random
 
 import pytest
 
-from hypothesis import given, strategies as st
+from hypothesis import assume, given, strategies as st
 from hypothesis.extra.hypofuzz.bayes import (
     MAX_COMMITMENT,
     BehaviorRate,
     Ewma,
     FirstLookPrior,
     commitment,
+    crowding,
     thompson_sample,
 )
 
@@ -83,7 +84,7 @@ def choose(rates, random, *, incumbent=None, cost=0.0, n=1000):
             names,
             [rates[name].sample(random) for name in names],
             costs=[0.0 if name == incumbent else cost for name in names],
-            horizon=10,
+            horizons=[10] * len(names),
         )
         for _ in range(n)
     ]
@@ -171,3 +172,26 @@ def test_first_look_prior_is_soon_corrected():
     for _ in range(3):
         prior.update(behaviors=1, seconds=10)
     assert prior.seconds_per_behavior == pytest.approx(10, rel=0.3)
+
+
+@given(observations, st.data())
+def test_extend_is_the_same_as_observing_it_all(observed, data):
+    split = data.draw(st.integers(0, len(observed)))
+    whole, first, second = BehaviorRate(), BehaviorRate(), BehaviorRate()
+    for i, (behaviors, seconds) in enumerate(observed):
+        for rate in (whole, first if i < split else second):
+            rate.update(behaviors=behaviors, seconds=seconds)
+    # we have no way to weight evidence which took no time
+    assume(first.total_seconds > 0 and second.total_seconds > 0)
+    first.extend(second)
+    for name in ["behaviors", "seconds", "total_behaviors", "total_seconds"]:
+        assert getattr(first, name) == pytest.approx(getattr(whole, name))
+
+
+def test_crowding_spreads_workers_between_new_options_only():
+    assert crowding(workers=0, age=1, horizon=10) == 1
+    assert crowding(workers=1, age=1, horizon=10) < 0.1
+    assert crowding(workers=1, age=1e5, horizon=10) > 0.99
+    assert crowding(workers=3, age=5, horizon=10) < crowding(
+        workers=1, age=5, horizon=10
+    )

@@ -23,7 +23,17 @@ export default defineConfig(({ mode }) => {
     worker: {
       format: 'es',
     },
-    plugins: [react({
+    plugins: [{
+      name: 'warn-about-strict-mode',
+      configureServer(server) {
+        server.httpServer?.once('listening', () =>
+          server.config.logger.warn(
+            '\n  WARNING: the development server counts every report and observation twice.' +
+            '\n  Use `npm run build` to see the real numbers.\n',
+          ),
+        )
+      },
+    }, react({
       babel: {
         plugins: ['babel-plugin-react-compiler'],
       },

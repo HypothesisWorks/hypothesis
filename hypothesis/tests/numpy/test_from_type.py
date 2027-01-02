@@ -29,7 +29,6 @@ from tests.common.debug import assert_simple_property, find_any
 
 STANDARD_TYPES_TYPE = [dtype.type for dtype in STANDARD_TYPES]
 
-needs_np_typing = {"reason": "numpy.typing is not available"}
 needs_np_private_typing = {"reason": "numpy._typing is not available"}
 
 
@@ -70,13 +69,6 @@ def test_resolves_unspecified_array_type(atype):
         assert_simple_property(st.from_type(atype), lambda v: isinstance(v, np.ndarray))
 
 
-def workaround(dtype):
-    # Total hack to work around https://github.com/numpy/numpy/issues/24043
-    if np.__version__ == "1.25.0" and dtype == np.dtype("bytes").type:
-        return pytest.param(dtype, marks=[pytest.mark.xfail(strict=False)])
-    return dtype
-
-
 # https://numpy.org/devdocs/release/1.22.0-notes.html#ndarray-dtype-and-number-are-now-runtime-subscriptable
 # but subscripting with a single argument (eg np.ndarray[dtype]) needs numpy 1.23.3; see
 # https://github.com/numpy/numpy/issues/22185
@@ -84,7 +76,7 @@ def workaround(dtype):
     tuple(int(x) for x in np.__version__.split(".")[:3]) < (1, 23, 3),
     reason="see comment",
 )
-@pytest.mark.parametrize("typ", [workaround(t) for t in STANDARD_TYPES_TYPE])
+@pytest.mark.parametrize("typ", STANDARD_TYPES_TYPE)
 def test_resolves_specified_ndarray_type(typ):
     assert_simple_property(
         st.from_type(np.ndarray[typ]),
@@ -110,8 +102,7 @@ def test_resolves_ndarray_with_typevar_dtype():
     )
 
 
-@pytest.mark.skipif(NDArray is None, **needs_np_typing)
-@pytest.mark.parametrize("typ", [workaround(t) for t in STANDARD_TYPES_TYPE])
+@pytest.mark.parametrize("typ", STANDARD_TYPES_TYPE)
 def test_resolves_specified_NDArray_type(typ):
     assert_simple_property(
         st.from_type(NDArray[typ]),
@@ -119,7 +110,6 @@ def test_resolves_specified_NDArray_type(typ):
     )
 
 
-@pytest.mark.skipif(NDArray is None, **needs_np_typing)
 @pytest.mark.parametrize(
     "union_dtype",
     [
@@ -141,7 +131,6 @@ def test_resolves_NDArray_with_dtype_union(union_dtype):
     find_any(generic_ndarray, lambda arr: arr.dtype == np.dtype("complex128"))
 
 
-@pytest.mark.skipif(NDArray is None, **needs_np_typing)
 @pytest.mark.parametrize(
     ("union_dtype", "expected_types"),
     [
@@ -160,7 +149,57 @@ def test_resolves_NDArray_with_non_numeric_dtype_union(union_dtype, expected_typ
         find_any(strat, lambda arr, expected=expected: arr.dtype.type == expected)
 
 
-@pytest.mark.skipif(ArrayLike is None, **needs_np_typing)
+@pytest.mark.parametrize(
+    "typ, kinds",
+    [
+        (np.generic, "?iufcmM"),
+        (np.number, "iufc"),
+        (np.integer, "iu"),
+        (np.signedinteger, "i"),
+        (np.unsignedinteger, "u"),
+        (np.inexact, "fc"),
+        (np.floating, "f"),
+        (np.complexfloating, "c"),
+        (typing.TypeVar("T", bound=np.floating), "f"),
+        (typing.TypeVar("T", np.float32, np.integer), "fiu"),
+        (typing.TypeVar("T"), "?iufcmM"),
+        (np.bool_ | np.floating, "?f"),
+    ],
+)
+def test_resolves_abstract_scalar_types(typ, kinds):
+    kinds = {"b" if k == "?" else k for k in kinds}
+    types = [typ]
+    if isinstance(typ, type) and typ is not np.generic:
+        types.append(
+            typ[typing.Any, typing.Any]
+            if typ is np.complexfloating
+            else typ[typing.Any]
+        )
+        assert_simple_property(st.from_type(typ), lambda x: x.dtype.kind in kinds)
+    for t in types:
+        for annotation in (NDArray[t], np.ndarray[typing.Any, np.dtype[t]]):
+            strat = st.from_type(annotation)
+            assert_simple_property(strat, lambda arr: arr.dtype.kind in kinds)
+            for kind in kinds:
+                find_any(strat, lambda arr, kind=kind: arr.dtype.kind == kind)
+
+
+@pytest.mark.parametrize("ndim", [0, 1, 2, 3])
+@pytest.mark.parametrize("args", [(), (np.dtype[np.float64],)])
+def test_resolves_ndarray_with_fixed_dimensions(ndim, args):
+    try:
+        annotation = np.ndarray[(tuple[(int,) * ndim], *args)]
+    except TypeError:
+        pytest.skip("this version of numpy requires a dtype argument")
+    assert_simple_property(st.from_type(annotation), lambda arr: arr.ndim == ndim)
+
+
+def test_resolves_ndarray_with_variable_dimensions():
+    strat = st.from_type(np.ndarray[tuple[int, ...], np.dtype[np.float64]])
+    find_any(strat, lambda arr: arr.ndim == 1)
+    find_any(strat, lambda arr: arr.ndim == 2)
+
+
 @given(arr_like=st.from_type(ArrayLike))
 def test_resolves_ArrayLike_type(arr_like):
     arr = np.array(arr_like)

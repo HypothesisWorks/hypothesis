@@ -32,9 +32,25 @@ export function DataLines({
       {lines.map(line => {
         const pathData = lineGenerator(line.reports) || ""
 
+        // workers can share a nodeid
+        const key = `line-${line.nodeid}-${line.reports[0]?.worker_uuid}`
+
+        if (line.reports.length === 1) {
+          // a path with a single point is invisible
+          return (
+            <circle
+              key={key}
+              cx={viewportXScale(xValue(line.reports[0]))}
+              cy={viewportYScale(yValue(line.reports[0]))}
+              r={line.isActive ? 4 : 3}
+              fill={line.color}
+            />
+          )
+        }
+
         return (
           <path
-            key={`line-${line.url || "no-url"}`}
+            key={key}
             d={pathData}
             fill="none"
             stroke={line.color}

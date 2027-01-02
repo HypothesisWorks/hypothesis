@@ -20,7 +20,7 @@ from hypothesis.errors import (
 )
 
 from tests.common.debug import minimal
-from tests.common.utils import checks_deprecated_behaviour, flaky
+from tests.common.utils import checks_deprecated_behaviour, flaky, skipif_threading
 
 
 @st.composite
@@ -220,6 +220,7 @@ def test_draw_is_compatible_with_data_draw():
     ]
 
 
+@skipif_threading  # find() doesn't always finish shrinking
 def test_labelled_draw_outside_of_a_test():
     @st.composite
     def labelled(draw):

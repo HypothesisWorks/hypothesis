@@ -33,6 +33,7 @@ export function Summary({
         observations={observations}
         verticalAxis={[
           ["Passed", obs => obs.status === "passed"],
+          ["Failed", obs => obs.status === "failed"],
           ["Invalid", obs => obs.status === "gave_up"],
         ]}
         horizontalAxis={[

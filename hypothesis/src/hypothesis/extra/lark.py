@@ -21,7 +21,6 @@ your own at all.
 """
 
 import re
-from inspect import signature
 
 import lark
 from lark.grammar import NonTerminal, Rule, Symbol, Terminal
@@ -72,18 +71,7 @@ class LarkStrategy(st.SearchStrategy):
         assert isinstance(grammar, lark.lark.Lark)
         starts = grammar.options.start if start is None else [start]
 
-        # This is a total hack, but working around the changes is a nicer user
-        # experience than breaking for anyone who doesn't instantly update their
-        # installation of Lark alongside Hypothesis.
-        compile_args = signature(grammar.grammar.compile).parameters
-        if "terminals_to_keep" in compile_args:
-            terminals, rules, ignore_names = grammar.grammar.compile(starts, ())
-        elif "start" in compile_args:  # pragma: no cover
-            # Support lark <= 0.10.0, without the terminals_to_keep argument.
-            terminals, rules, ignore_names = grammar.grammar.compile(starts)  # type: ignore
-        else:  # pragma: no cover
-            # This branch is to support lark <= 0.7.1, without the start argument.
-            terminals, rules, ignore_names = grammar.grammar.compile()  # type: ignore
+        terminals, rules, ignore_names = grammar.grammar.compile(starts, ())
 
         self.names_to_symbols: dict[str, Symbol] = {}
 

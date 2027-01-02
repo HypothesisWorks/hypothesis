@@ -18,6 +18,419 @@ Hypothesis 6.x
 
     .. include:: ../RELEASE.rst
 
+.. _v6.184.3:
+
+--------------------
+6.184.3 - 2026-12-31
+--------------------
+
+This patch improves the :doc:`HypoFuzz </hypofuzz/index>` dashboard, and fixes many bugs.
+
+For the coverage graph:
+
+- You can now show only the workers which were active since a certain date, on both
+  the overview and the page for each test.
+- When showing each worker separately, you can now offset each line by the total time
+  or inputs from before that worker started, instead of starting them all from zero.
+- We have removed the "Latest" option, which showed a single worker for each test.
+- Filtering the list of tests by path or status now also filters the graph, instead of
+  hiding every line.
+- The colors of each worker now match the legend, and workers with only one report are
+  now visible.
+- Zooming in now keeps the same data in view when new data arrives or you resize the
+  window. If you can see the newest data, the view grows to include what's new.
+
+For the observations of each test:
+
+- Labels are no longer cut off or shown in the same color as each other, and charts resize
+  with the window.
+- Filtering to e.g. "Passed" now shows every such observation, even if you then remove
+  another filter, and you can filter to ``nan``.
+
+And more generally:
+
+- The dashboard no longer crashes if tests with identical source code share a
+  :ref:`database <database>` entry, and shows only what each of them found. If you move
+  or rename a test, it keeps its history. If we can't load a test, we still show the
+  others.
+- A client which stops responding, such as a suspended laptop, no longer prevents others
+  from getting live updates.
+- Tests are no longer shown as running long after they stopped.
+- Tooltips now show names which contain ``<`` and ``>``, such as ``<lambda>``.
+- The slider on the workers page no longer gets stuck, keeps up with new data, and works
+  on touchscreens. Each time period now shows at most that much time.
+- We've also fixed several smaller problems with links, rounding, syntax highlighting,
+  and layout on small screens.
+
+.. _v6.184.2:
+
+--------------------
+6.184.2 - 2026-12-31
+--------------------
+
+This patch fixes several cases where :doc:`HypoFuzz </hypofuzz/index>` and our pytest
+plugin disagreed about which :ref:`database <database>` entries belong to a test:
+
+- Failures and covering test cases which HypoFuzz saves for a test that is not
+  parametrized are now replayed by pytest (:issue:`5114`). HypoFuzz will start afresh
+  for these tests, instead of resuming from what it had previously saved.
+- Tests which use a parametrized fixture now have a separate database entry for each
+  parameter even if |HealthCheck.function_scoped_fixture| is suppressed, as do tests
+  which are parametrized by ``pytest_generate_tests``.
+- Test methods which are inherited from a parent class now have a separate database
+  entry for each child class, so failures saved by earlier versions will not be
+  replayed for these tests.
+
+.. _v6.184.1:
+
+--------------------
+6.184.1 - 2026-12-30
+--------------------
+
+This patch fixes :obj:`~hypothesis.settings.derandomize` and the example database
+for tests whose signature has a memory address in its repr, which previously used a
+different seed and database key in each process. This could happen on Python 3.14+
+when an annotation such as ``dict[str, Decimal]`` contains a name which is only
+imported under ``if TYPE_CHECKING:``, or on any version with a default value
+like ``object()`` (:issue:`5109`).
+
+It also fixes two bugs where pressing ctrl-c, or terminating a
+:doc:`HypoFuzz </hypofuzz/index>` worker, could be ignored or hang. The interrupt was
+lost if it arrived during garbage collection while we were measuring coverage, and
+could leave :class:`~hypothesis.database.BackgroundWriteDatabase` waiting forever for
+its writes to finish. A worker which is stopped while switching between tests also
+no longer tells other workers that it's about to fuzz the next one.
+
+.. _v6.184.0:
+
+--------------------
+6.184.0 - 2026-12-30
+--------------------
+
+Tests which use the default backend now replay any covering test cases which
+:doc:`HypoFuzz </hypofuzz/index>` has saved to the :ref:`database <database>`, because
+we expect these to be more likely to find a bug than random test cases.
+
+We now spend up to 75% of |max_examples| on replaying these, and the best test cases for
+:func:`~hypothesis.target` from previous runs, before generating new test cases. Health
+checks now apply to replayed test cases, and we also try variations on them.
+
+.. _v6.183.4:
+
+--------------------
+6.183.4 - 2026-12-30
+--------------------
+
+This patch fixes an error from :func:`~hypothesis.strategies.from_type` for
+``collections.abc.Generator[int]`` and ``Generator[int, None]``. The omitted send and
+return types default to ``None`` since Python 3.13.
+
+.. _v6.183.3:
+
+--------------------
+6.183.3 - 2026-12-30
+--------------------
+
+When a :doc:`HypoFuzz </hypofuzz/index>` worker finds a failure, other workers now
+leave that test alone while it is shrunk, instead of continuing to fuzz it and
+duplicating that work. If the worker which found the failure is stopped before it
+finishes shrinking, another now takes over within a few minutes, instead of having
+to find it again. We also save partly-shrunk failures up to twice a minute, so that
+it can carry on from there.
+
+.. _v6.183.2:
+
+--------------------
+6.183.2 - 2026-12-30
+--------------------
+
+This patch improves the :doc:`HypoFuzz </hypofuzz/index>` dashboard, and fixes many bugs.
+
+For the observations of each test:
+
+- New "Timing" and "Retried draws" sections show which steps are slow, and which
+  strategies often have to retry a draw, for example due to ``.filter()``.
+- Charts of your own events are now shown before those we add to every test.
+- Clicking on the label of a bar now selects it, the "x" button on a filter always
+  removes it, and the vertical axis of histograms is no longer cut off.
+
+For the coverage graph:
+
+- You can now select a region to zoom in on both axes, using the new box-select button or
+  by holding shift while dragging.  A new button resets the zoom.
+- Scrolling to zoom is now centered on the cursor, and zooming out always gets back to
+  the whole graph.
+- Axis labels are no longer rounded to the nearest thousand, and don't overlap.
+
+And more generally:
+
+- The dashboard now tells you if it loses the connection to the server, and reconnects.
+- Tests which fail for some inputs and are skipped for others are shown as failing, and we
+  no longer offer patches to reproduce a skip.
+- The page for a test now waits for that test if the dashboard is still starting up.
+- The workers page works if there are no workers yet, or more than 90 days of history.
+- Pages fit better on small screens, and open at the top.
+
+This patch also fixes the timings in :ref:`observability <observability>` reports for stateful
+tests, where we counted garbage collection during an invariant twice.
+
+It also fixes ctrl-c being ignored if you pressed it during garbage collection, which could
+affect any signal handler that raises an exception.
+
+Finally, |st.from_type| now only generates instances of the Python 3.15 ``sentinel`` builtin
+with names that are valid identifiers.
+
+.. _v6.183.1:
+
+--------------------
+6.183.1 - 2026-12-29
+--------------------
+
+This patch improves how the :doc:`HypoFuzz </hypofuzz/index>` dashboard handles
+deleted database entries. The dashboard now stops showing covering examples, and
+including them in patches, once a worker has replaced them with simpler ones. We
+previously kept them until the dashboard was restarted. It also reads from the database less often when a failure is deleted, if
+your :ref:`database <database>` reports which value was deleted.
+
+The page for a test also now shows a fatal failure as soon as it happens, without
+reloading the page.
+
+.. _v6.183.0:
+
+--------------------
+6.183.0 - 2026-12-28
+--------------------
+
+This release deprecates ``hypothesis.extra.pytz`` and the ``hypothesis[pytz]`` extra.
+Use :func:`hypothesis.strategies.timezones`, which generates timezones from the
+standard-library :mod:`python:zoneinfo` module, instead.  Passing :pypi:`pytz` timezones
+to :func:`~hypothesis.strategies.datetimes` and :func:`~hypothesis.strategies.times`
+is still supported.
+
+Our pytest plugin also no longer uses an attribute which is deprecated by
+:pypi:`pytest-html` 4.0.
+
+.. _v6.182.7:
+
+--------------------
+6.182.7 - 2026-12-28
+--------------------
+
+This patch fixes :func:`~hypothesis.strategies.from_type` for tuples with an unpacked
+part, such as ``tuple[int, *tuple[str, ...]]``. We previously generated the unpacked part
+as a nested tuple, like ``(0, ("a", "b"))`` instead of ``(0, "a", "b")``, and raised an
+error for the equivalent ``typing.Unpack[...]`` syntax.
+
+.. _v6.182.6:
+
+--------------------
+6.182.6 - 2026-12-28
+--------------------
+
+This patch fixes many bugs in our strategies and extras.
+
+Strategies:
+
+- :func:`~hypothesis.strategies.from_type` now supports default factories of
+  :pypi:`pydantic` models and :pypi:`msgspec` structs, dataclasses with an ``InitVar``,
+  and :pypi:`annotated-types` bounds on ``Decimal``.
+- :func:`~hypothesis.strategies.from_type` and :func:`~hypothesis.strategies.builds`
+  ignored every annotation if one could not be resolved, for example due to an import
+  inside ``if TYPE_CHECKING:``.  :func:`~hypothesis.strategies.builds` also did not
+  support attrs classes which use ``from __future__ import annotations``.
+- Failing test cases now show valid code for default factories of dataclasses.
+- Filtering by a decorated function could generate exactly the wrong values.
+- Filtering long or fixed-size :func:`~hypothesis.strategies.text` or
+  :func:`~hypothesis.strategies.binary` by a regex method often failed a health check.
+
+Extras:
+
+- :func:`~hypothesis.extra.pandas.series` and :func:`~hypothesis.extra.pandas.data_frames`
+  could raise an error for ``dtype=str`` with :pypi:`pyarrow`, and converted ``None`` to
+  ``"None"``.  :class:`python:datetime.datetime` elements which are out of bounds for the
+  dtype are now an error, instead of becoming an unrelated value.
+- :func:`~hypothesis.extra.numpy.arrays` of ``datetime64[ns]`` or ``timedelta64[ns]`` now
+  accept elements from :func:`~hypothesis.strategies.datetimes` and similar strategies,
+  and :func:`~hypothesis.strategies.from_type` respects abstract dtypes and the number of
+  dimensions in array annotations.
+- :func:`~hypothesis.extra.django.from_form` generated invalid values for optional
+  multiple-choice fields, and raised an error for decimal fields without ``max_digits``
+  or ``decimal_places``, and for validators with a callable limit.
+- :ref:`The Ghostwriter <ghostwriter>` raised an error, or wrote code which did, for many
+  ``TypedDict``, type variable, enum ``Literal``, and union annotations.
+
+.. _v6.182.5:
+
+--------------------
+6.182.5 - 2026-12-28
+--------------------
+
+This patch improves the error from :func:`~hypothesis.strategies.from_type` for a
+:class:`python:typing.Protocol` which we can't resolve to a strategy, to clearly
+suggest using :func:`~hypothesis.strategies.register_type_strategy`.
+
+It also fixes an error when combining an |ObservabilityConfig| which was passed a list
+of ``callbacks`` with another config, such as that of an
+:ref:`alternative backend <alternative-backends>`.
+
+.. _v6.182.4:
+
+--------------------
+6.182.4 - 2026-12-28
+--------------------
+
+:doc:`HypoFuzz </hypofuzz/index>` is now much better at maximizing the scores
+passed to :func:`hypothesis.target`.  It keeps the input with the best score for
+each label, and makes small changes to those inputs in order to improve on them.
+
+.. _v6.182.3:
+
+--------------------
+6.182.3 - 2026-12-27
+--------------------
+
+:doc:`HypoFuzz </hypofuzz/index>` now discovers new behaviors more quickly:
+
+- It spends more of its time on variations of inputs with rarely-seen behaviors.
+  Previously, it could be distracted by the many ways to combine common behaviors.
+- It no longer runs every input with a new combination of known behaviors twice,
+  which took up to half of the time for tests of code with many branches.
+  We still check all of them if the test's :ref:`coverage is unstable
+  <hypofuzz-stability>`.
+
+.. _v6.182.2:
+
+--------------------
+6.182.2 - 2026-12-26
+--------------------
+
+This patch fixes a regression from :ref:`version 6.179.0 <v6.179.0>`, where
+:ref:`stateful tests <stateful>` ignored any settings profile loaded after the first
+use of a ``TestCase`` attribute, and several other bugs in how we run tests and report
+failures:
+
+- Rerunning a test method with :pypi:`pytest-rerunfailures` or :pypi:`pytest-repeat`
+  failed a health check instead of reporting the real result.
+- If shrinking was interrupted or ran out of time, later runs did not resume it.
+- Showing deeply nested objects took exponential time, so tests could appear to hang.
+- Errors from invalid calls to :func:`~hypothesis.strategies.randoms`, such as
+  ``random.choice([])``, were not shrunk or reported with their arguments.
+- Failing test cases now show valid code for members of enums like
+  :class:`python:enum.StrEnum`, and the repr of
+  :class:`~python:unittest.mock.Mock` objects.  Dataclasses with an ``InitVar`` or
+  ``ClassVar`` no longer raise an internal error.
+- :ref:`Observability <observability>` could fail a passing test which used an object
+  with unset fields, or run out of memory for a :class:`~python:unittest.mock.Mock`.
+- :doc:`HypoFuzz </hypofuzz/index>` reported false failures for test methods which use
+  attributes set by ``setup_method()`` or an autouse fixture.
+- ``hypothesis codemod`` preserves Windows line endings, and exits with an error if it
+  skipped a file.
+
+Copied or pickled :obj:`~hypothesis.settings` now work, and type-checkers accept
+``suppress_health_check=list(HealthCheck)``.
+
+.. _v6.182.1:
+
+--------------------
+6.182.1 - 2026-12-26
+--------------------
+
+:doc:`HypoFuzz </hypofuzz/index>` now learns how often to mutate a known input, and how
+often to generate a new one from scratch, based on how quickly each has been discovering
+new behaviors of that test. This finds behaviors sooner in tests which parse text, where
+we used to rely too much on mutation.
+
+.. _v6.182.0:
+
+--------------------
+6.182.0 - 2026-12-26
+--------------------
+
+This release improves how the :doc:`HypoFuzz </hypofuzz/index>` dashboard shows
+patches, which add the inputs that HypoFuzz found to your tests as an |@example|:
+
+- The dashboard now has a single patch for all failures, and another for all covering
+  examples, in addition to those for each test.
+- Each patch is also available as plain text, and is shown with a
+  ``curl ... | git apply`` command to apply it.
+- Covering patches now replace the covering examples from any earlier patch, instead
+  of adding to them.
+- Tests with a failing patch are listed first and highlighted, and patches use Python
+  syntax highlighting.
+
+This also fixes several bugs in these patches, and those from our pytest plugin:
+
+- There were never any patches for test methods of a class, or for tests with most
+  fixtures. For ``@pytest.mark.parametrize`` and other fixtures, patches added an
+  |@example| with extra arguments, which was an error.
+- Patches now import ``example``, if you've only imported ``given``.
+- Patches could not be applied to files with Windows line endings.
+- Patches could repeat an |@example| which was already there, or add an invalid one for
+  a stateful test.
+
+We've also documented :doc:`how and why to use these patches </hypofuzz/patches>`.
+
+.. _v6.181.0:
+
+--------------------
+6.181.0 - 2026-12-26
+--------------------
+
+:doc:`HypoFuzz </hypofuzz/index>` workers now decide for themselves which tests
+to fuzz, based on what every worker using the same database has found so far.
+Previously, each :command:`hypothesis fuzz` command divided the tests between its
+own workers, without considering any others.
+
+Workers also now stop fuzzing a test if they can reproduce a failure which another
+worker has already shrunk, instead of looking for it themselves.
+
+This release also fixes several bugs in HypoFuzz:
+
+- Except on Python 3.14 and later, or on macOS or Windows, workers might have skipped
+  every test if ``conftest.py`` chose a database such as
+  |RedisExampleDatabase|.
+- A flaky failure could be marked as fixed while another worker was still shrinking it.
+- A failure which we were stopped before we could shrink was never shrunk, if the same
+  test also had another failure.
+
+.. _v6.180.0:
+
+--------------------
+6.180.0 - 2026-12-26
+--------------------
+
+This release improves the strings and bytestrings that we generate:
+
+- If your code contains a raw string literal which is a valid regex, such as
+  ``r"[a-z]+-\d{4}"``, :func:`~hypothesis.strategies.text` and
+  :func:`~hypothesis.strategies.binary` now sometimes generate strings in that format.
+- We now sometimes edit one character of a previous string, which finds inputs that
+  are almost valid.
+- :func:`~hypothesis.strategies.from_regex` is more likely to generate ASCII characters
+  for ``\d`` and ``\w``, and much faster for patterns with a large range of characters.
+
+.. _v6.179.5:
+
+--------------------
+6.179.5 - 2026-12-26
+--------------------
+
+This patch fixes :func:`~hypothesis.strategies.from_regex` when an alphabet
+excludes one branch of a conditional regex (:issue:`5083`).
+
+.. _v6.179.4:
+
+--------------------
+6.179.4 - 2026-12-26
+--------------------
+
+The :doc:`HypoFuzz </hypofuzz/index>` dashboard now marks tests which sometimes
+run different code when an input is repeated as "Unstable" or "Very unstable",
+and :doc:`our docs </hypofuzz/features>` explain what this means and how to fix it.
+
+The dashboard also now updates the stability of each test without reloading the
+page, and only shows it once HypoFuzz has checked enough inputs.
+
 .. _v6.179.3:
 
 --------------------
@@ -12079,7 +12492,7 @@ instead of a sequence for :func:`~hypothesis.strategies.sampled_from`, which
 standardises the distribution of examples and the shrinking behaviour.
 
 You can get the previous behaviour by using
-``lists(sampled_from(alphabet)).map("".map)`` instead.
+``lists(sampled_from(alphabet)).map("".join)`` instead.
 
 .. _v4.28.0:
 

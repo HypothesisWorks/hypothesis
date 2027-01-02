@@ -100,19 +100,15 @@ export function MosaicChart({
       }
     } else if (rowIndex !== null) {
       console.assert(colIndex === null)
-      // select all cells in this row
-      visibleCols.forEach(colIdx => {
-        if (cells[rowIndex][colIdx].count > 0) {
-          newSelection = newSelection.add(List([rowIndex, colIdx]))
-        }
+      // select all cells in this row, including any which are empty for now
+      horizontalAxis.forEach((_, colIdx) => {
+        newSelection = newSelection.add(List([rowIndex, colIdx]))
       })
     } else if (colIndex !== null) {
       console.assert(rowIndex === null)
       // select all cells in this column
-      visibleRows.forEach(rowIdx => {
-        if (cells[rowIdx][colIndex].count > 0) {
-          newSelection = newSelection.add(List([rowIdx, colIndex]))
-        }
+      verticalAxis.forEach((_, rowIdx) => {
+        newSelection = newSelection.add(List([rowIdx, colIndex]))
       })
     }
 
@@ -125,25 +121,18 @@ export function MosaicChart({
       const canonicalNames: string[] = []
 
       const axes = [
-        ...visibleRows.map(rowIndex => ({
-          name: verticalAxis[rowIndex][0],
-          cells: visibleCols
-            .filter(colIndex => cells[rowIndex][colIndex].count > 0)
-            .map(colIndex => List([rowIndex, colIndex])),
+        ...verticalAxis.map(([name], rowIndex) => ({
+          name,
+          cells: horizontalAxis.map((_, colIndex) => List([rowIndex, colIndex])),
         })),
-        ...visibleCols.map(colIndex => ({
-          name: horizontalAxis[colIndex][0],
-          cells: visibleRows
-            .filter(rowIndex => cells[rowIndex][colIndex].count > 0)
-            .map(rowIndex => List([rowIndex, colIndex])),
+        ...horizontalAxis.map(([name], colIndex) => ({
+          name,
+          cells: verticalAxis.map((_, rowIndex) => List([rowIndex, colIndex])),
         })),
       ]
 
       for (const axis of axes) {
-        if (
-          axis.cells.length > 0 &&
-          axis.cells.every(cell => remainingCells.has(cell))
-        ) {
+        if (axis.cells.every(cell => remainingCells.has(cell))) {
           canonicalNames.push(axis.name)
           remainingCells = remainingCells.subtract(Set(axis.cells))
         }

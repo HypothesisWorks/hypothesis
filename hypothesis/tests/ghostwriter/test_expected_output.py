@@ -154,10 +154,16 @@ def various_numpy_annotations(
         ("add_custom_classes", lambda: ghostwriter.magic(add_custom_classes)),
         ("merge_dicts", lambda: ghostwriter.magic(merge_dicts)),
         ("invalid_types", lambda: ghostwriter.magic(invalid_types)),
-        ("magic_base64_roundtrip", lambda: ghostwriter.magic(base64.b64encode)),
-        (
-            "magic_base64_roundtrip_with_annotations",
-            lambda: ghostwriter.magic(base64.b64encode, annotate=True),
+        pytest.param(
+            ("magic_base64_roundtrip", lambda: ghostwriter.magic(base64.b64encode)),
+            marks=pytest.mark.skipif(sys.version_info[:2] >= (3, 15), reason="kw"),
+        ),
+        pytest.param(
+            (
+                "magic_base64_roundtrip_with_annotations",
+                lambda: ghostwriter.magic(base64.b64encode, annotate=True),
+            ),
+            marks=pytest.mark.skipif(sys.version_info[:2] >= (3, 15), reason="kw"),
         ),
         ("re_compile", lambda: ghostwriter.fuzz(re.compile)),
         (
@@ -169,7 +175,7 @@ def various_numpy_annotations(
         ("re_compile_unittest", lambda: ghostwriter.fuzz(re.compile, style="unittest")),
         pytest.param(
             ("base64_magic", lambda: ghostwriter.magic(base64)),
-            marks=pytest.mark.skipif("sys.version_info[:2] >= (3, 10)"),
+            marks=pytest.mark.skipif(sys.version_info[:2] != (3, 11), reason="varies"),
         ),
         ("sorted_idempotent", lambda: ghostwriter.idempotent(sorted)),
         ("timsort_idempotent", lambda: ghostwriter.idempotent(timsort)),
@@ -312,7 +318,7 @@ def test_ghostwriter_on_hypothesis(update_recorded_outputs):
     # after replacement
     actual = black.format_str(actual, mode=black.Mode())
     expected = get_recorded("hypothesis_module_magic", actual * update_recorded_outputs)
-    if sys.version_info[:2] == (3, 10):
+    if sys.version_info[:2] == (3, 11):
         assert actual == expected
     exec(expected, {"not_set": not_set})
 

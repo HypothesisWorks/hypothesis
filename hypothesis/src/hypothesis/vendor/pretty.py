@@ -63,7 +63,10 @@ Inheritance diagram:
 """
 
 import ast
+import dataclasses
 import datetime
+import enum
+import inspect
 import re
 import struct
 import sys
@@ -73,10 +76,11 @@ from collections import Counter, OrderedDict, defaultdict, deque
 from collections.abc import Callable, Collection, Generator, Iterable, Sequence
 from contextlib import contextmanager, suppress
 from enum import Enum, Flag
-from functools import partial
+from functools import partial, reduce
 from io import StringIO, TextIOBase
 from math import copysign, isnan
-from typing import TYPE_CHECKING, Any, Optional, TypeAlias, TypeVar
+from operator import or_
+from typing import TYPE_CHECKING, Any, Optional, TypeAlias, TypeVar, cast
 
 if TYPE_CHECKING:
     from hypothesis.control import BuildContext
@@ -285,6 +289,12 @@ class RepresentationPrinter:
             self.known_object_printers = context.known_object_printers
             self.span_comments = context.data.span_comments
         assert all(isinstance(k, IDKey) for k in self.known_object_printers)
+        # Whether to print an object by its repr, rather than as a call. We share
+        # this with the printers we use to measure the length of nested calls, as it
+        # would take exponential time to decide again at each level of nesting.
+        self._prefer_repr: dict[tuple[int, ...], bool] = {}
+        # If we're only checking whether a call fits on a single line
+        self._measuring = False
         # Track which spans we've already printed comments for, to avoid
         # duplicating comments when nested objects share the same span.
         self._commented_spans: set[int] = set()
@@ -308,11 +318,12 @@ class RepresentationPrinter:
 
                 # Look for the _repr_pretty_ method which allows users
                 # to define custom pretty printing.
-                # Some objects automatically create any requested
-                # attribute. Try to ignore most of them by checking for
-                # callability.
+                # Some objects, such as mocks, automatically create any
+                # requested attribute, so check that it really exists.
                 pretty_method = _safe_getattr(obj, "_repr_pretty_", None)
-                if callable(pretty_method):
+                if callable(pretty_method) and (
+                    inspect.getattr_static(obj, "_repr_pretty_", None) is not None
+                ):
                     return pretty_method(self, cycle)
 
                 # Check for object-specific printers which show how this
@@ -334,6 +345,11 @@ class RepresentationPrinter:
                     if len(strs) == 1:
                         return printers[0](obj, self, cycle)
 
+                # Members of e.g. `class E(str, Enum)` are enum members first
+                # (we avoid isinstance(), which can raise an error for evil objects)
+                if issubclass(type(obj), Enum) and type(obj) not in self.type_pprinters:
+                    return _repr_enum(cast(Enum, obj), self, cycle)
+
                 # Next walk the mro and check for either:
                 #   1) a registered printer
                 #   2) a _repr_pretty_ method
@@ -354,23 +370,9 @@ class RepresentationPrinter:
                             self.type_pprinters[cls] = printer
                             return printer(obj, self, cycle)
                         else:
-                            if hasattr(cls, "__attrs_attrs__"):
+                            if _has_fields(cls):
                                 return pprint_fields(
-                                    obj,
-                                    self,
-                                    cycle,
-                                    [at.name for at in cls.__attrs_attrs__ if at.init],
-                                )
-                            if hasattr(cls, "__dataclass_fields__"):
-                                return pprint_fields(
-                                    obj,
-                                    self,
-                                    cycle,
-                                    [
-                                        k
-                                        for k, v in cls.__dataclass_fields__.items()
-                                        if v.init
-                                    ],
+                                    obj, self, cycle, _init_fields(cls)
                                 )
 
                 # A user-provided repr. Find newlines and replace them with p.break_()
@@ -531,22 +533,45 @@ class RepresentationPrinter:
                     comments[key] = self.span_comments[span_index]
         # If there are comments, we must use our call-style repr regardless of syntax
         if not comments:
-            with suppress(Exception):
-                # Check whether the repr is valid syntax:
-                ast.parse(repr(obj))
-                # Given that the repr is valid syntax, check the call:
-                p = RepresentationPrinter()
-                p.stack = self.stack.copy()
-                p.known_object_printers = self.known_object_printers
-                p.repr_call(name, args, kwargs)
-                # If the call is not valid syntax, use the repr
-                if len(repr(obj)) < len(p.getvalue()):
-                    return _repr_pprint(obj, self, cycle)
-                try:
-                    ast.parse(p.getvalue())
-                except Exception:
-                    return _repr_pprint(obj, self, cycle)
+            key = (id(obj), id(args), id(kwargs))
+            if key not in self._prefer_repr:
+                self._prefer_repr[key] = self._should_prefer_repr(
+                    obj, name, args, kwargs
+                )
+            if self._prefer_repr[key]:
+                return _repr_pprint(obj, self, cycle)
         return self.repr_call(name, args, kwargs, arg_labels=arg_labels)
+
+    def _nested_printer(self) -> "RepresentationPrinter":
+        p = RepresentationPrinter()
+        p.stack = self.stack.copy()
+        p.known_object_printers = self.known_object_printers
+        p._prefer_repr = self._prefer_repr
+        return p
+
+    def _should_prefer_repr(
+        self,
+        obj: object,
+        name: str,
+        args: Sequence[object],
+        kwargs: dict[str, object],
+    ) -> bool:
+        with suppress(Exception):
+            # Check whether the repr is valid syntax:
+            rep = repr(obj)
+            ast.parse(rep)
+            # Given that the repr is valid syntax, check the call:
+            p = self._nested_printer()
+            p.repr_call(name, args, kwargs)
+            call = p.getvalue()
+            if len(rep) < len(call):
+                return True
+            try:
+                ast.parse(call)
+            except Exception:
+                # If the call is not valid syntax, use the repr
+                return True
+        return False
 
     def repr_call(
         self,
@@ -603,12 +628,14 @@ class RepresentationPrinter:
         if leading_comment or any(k in comments for k, _ in all_args):
             # We have to split one arg per line in order to leave comments on them.
             force_split = True
+        if force_split is None and self._measuring:
+            # If this doesn't fit, neither does the call that we're measuring.
+            force_split = False
         if force_split is None:
             # We're OK with printing this call on a single line, but will it fit?
             # If not, we'd rather fall back to one-argument-per-line instead.
-            p = RepresentationPrinter()
-            p.stack = self.stack.copy()
-            p.known_object_printers = self.known_object_printers
+            p = self._nested_printer()
+            p._measuring = True
             p.repr_call("_" * self.output_width, args, kwargs, force_split=False)
             s = p.getvalue()
             force_split = "\n" in s
@@ -920,20 +947,36 @@ def _repr_pprint(obj: object, p: RepresentationPrinter, cycle: bool) -> None:
         p.text(output_line)
 
 
+def _has_fields(cls: type) -> bool:
+    return hasattr(cls, "__attrs_attrs__") or dataclasses.is_dataclass(cls)
+
+
+def _init_fields(cls: type) -> dict[str, str]:
+    """Map each ``__init__`` argument of an attrs class or dataclass to the name
+    of the attribute which stores it."""
+    if hasattr(cls, "__attrs_attrs__"):
+        return {
+            getattr(at, "alias", None) or at.name.lstrip("_"): at.name
+            for at in cls.__attrs_attrs__
+            if at.init
+        }
+    return {f.name: f.name for f in dataclasses.fields(cls) if f.init}
+
+
 def pprint_fields(
-    obj: object, p: RepresentationPrinter, cycle: bool, fields: Iterable[str]
+    obj: object, p: RepresentationPrinter, cycle: bool, fields: dict[str, str]
 ) -> None:
     name = get_class_name(obj.__class__)
     if cycle:
         return p.text(f"{name}(...)")
     with p.group(1, name + "(", ")"):
-        for idx, field in enumerate(fields):
+        for idx, (arg, attribute) in enumerate(fields.items()):
             if idx:
                 p.text(",")
                 p.breakable()
-            p.text(field)
+            p.text(arg)
             p.text("=")
-            p.pretty(getattr(obj, field))
+            p.pretty(getattr(obj, attribute))
 
 
 def _get_span_comment(
@@ -1157,13 +1200,22 @@ def _repr_dataframe(
 
 def _repr_enum(obj: Enum, p: RepresentationPrinter, cycle: bool) -> None:
     tname = get_class_name(type(obj))
+    if type(obj).__repr__ in (enum.global_enum_repr, enum.global_flag_repr):
+        p.text(repr(obj))  # e.g. re.IGNORECASE
+        return
+    members = [obj]
     if isinstance(obj, Flag):
-        p.text(
-            " | ".join(f"{tname}.{x.name}" for x in type(obj) if x & obj == x)
-            or f"{tname}({obj.value!r})"  # if no matching members
+        members = [x for x in type(obj) if x & obj == x]
+        # We can only write this as a union of members if they cover every bit
+        if not members or reduce(or_, members) != obj:
+            p.text(f"{tname}({obj.value!r})")
+            return
+    p.text(
+        " | ".join(
+            f"{tname}.{name}" if name.isidentifier() else f"{tname}[{name!r}]"
+            for name in (str(member.name) for member in members)
         )
-    else:
-        p.text(f"{tname}.{obj.name}")
+    )
 
 
 class _ReprDots:

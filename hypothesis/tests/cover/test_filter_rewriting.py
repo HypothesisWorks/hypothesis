@@ -16,7 +16,7 @@ import operator
 import re
 import sys
 from fractions import Fraction
-from functools import partial
+from functools import partial, wraps
 from sys import float_info
 
 import pytest
@@ -44,7 +44,7 @@ from tests.common.debug import (
     check_can_generate_examples,
     find_any,
 )
-from tests.common.utils import fails_with
+from tests.common.utils import Why, fails_with, xfail_on_crosshair
 
 A_FEW = 15  # speed up massively-parametrized tests
 
@@ -823,14 +823,14 @@ def test_times_filter_rewriting():
 
     # We don't rewrite times which might be aware, or bounds which are,
     # or bounds which are not times at all
-    aware = unwrap_strategies(st.times(timezones=st.just(dt.timezone.utc)))
+    aware = unwrap_strategies(st.times(timezones=st.just(dt.UTC)))
     assert isinstance(aware.filter(partial(operator.ge, noon)), FilteredStrategy)
-    aware_noon = dt.time(12, tzinfo=dt.timezone.utc)
+    aware_noon = dt.time(12, tzinfo=dt.UTC)
     assert isinstance(bare.filter(partial(operator.ge, aware_noon)), FilteredStrategy)
     assert isinstance(bare.filter(partial(operator.ge, 3)), FilteredStrategy)
 
 
-UTC_2000 = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)
+UTC_2000 = dt.datetime(2000, 1, 1, tzinfo=dt.UTC)
 
 
 class NoneOffsetTimezone(dt.tzinfo):
@@ -864,17 +864,15 @@ def test_datetimes_filter_rewriting():
 
     # Mixed naive/aware comparisons raise TypeError at draw time, so we don't
     # rewrite a naive bound unless the values are always naive, and vice-versa.
-    aware_vals = unwrap_strategies(st.datetimes(timezones=st.just(dt.timezone.utc)))
-    for strat, bound in [(aware_vals, x), (bare, x.replace(tzinfo=dt.timezone.utc))]:
+    aware_vals = unwrap_strategies(st.datetimes(timezones=st.just(dt.UTC)))
+    for strat, bound in [(aware_vals, x), (bare, x.replace(tzinfo=dt.UTC))]:
         out = strat.filter(partial(operator.ge, bound))
         assert isinstance(out, FilteredStrategy)
         assert out.filtered_strategy is strat
 
     # Nor do we rewrite when a naive-mode strategy has its own wall-clock
     # bounds, which an aware-bounds strategy could not also enforce,
-    walled = unwrap_strategies(
-        st.datetimes(max_value=x, timezones=st.just(dt.timezone.utc))
-    )
+    walled = unwrap_strategies(st.datetimes(max_value=x, timezones=st.just(dt.UTC)))
     assert isinstance(walled.filter(partial(operator.ge, UTC_2000)), FilteredStrategy)
     # or when the values are aware but the bound compares as naive,
     pseudo_naive = dt.datetime(2000, 1, 1, tzinfo=NoneOffsetTimezone())
@@ -950,7 +948,7 @@ def test_time_and_datetime_filter_rewriting(
 
 
 def test_aware_datetimes_filter_rewriting_narrows_bounds():
-    s = unwrap_strategies(st.datetimes(timezones=st.just(dt.timezone.utc)))
+    s = unwrap_strategies(st.datetimes(timezones=st.just(dt.UTC)))
     out = s.filter(partial(operator.le, UTC_2000))
     # An aware comparison filter is rewritten into aware bounds, which the
     # strategy enforces exactly.
@@ -974,12 +972,12 @@ def test_aware_datetimes_filter_rewriting_narrows_bounds():
 
 
 def test_aware_datetimes_strict_filters_narrow_and_retain_the_predicate():
-    s = unwrap_strategies(st.datetimes(timezones=st.just(dt.timezone.utc)))
+    s = unwrap_strategies(st.datetimes(timezones=st.just(dt.UTC)))
     # A strict filter narrows to the closed interval of satisfying instants
     # and keeps the predicate, which then rejects at most the boundary
     # instant in each timezone.  This works even at instants whose
     # neighbours are unrepresentable in the bound's own (or any) timezone:
-    max_utc = dt.datetime.max.replace(tzinfo=dt.timezone.utc)
+    max_utc = dt.datetime.max.replace(tzinfo=dt.UTC)
     out = s.filter(partial(operator.lt, max_utc))
     assert isinstance(out, FilteredStrategy)
     assert out.filtered_strategy.min_value == max_utc
@@ -992,15 +990,15 @@ def test_aware_datetimes_strict_filters_narrow_and_retain_the_predicate():
 
 
 def test_aware_datetimes_filter_rewriting_contradictions_are_empty():
-    s = st.datetimes(timezones=st.just(dt.timezone.utc))
+    s = st.datetimes(timezones=st.just(dt.UTC))
     assert (
         s.filter(partial(operator.lt, UTC_2000))
         .filter(partial(operator.gt, UTC_2000))
         .is_empty
     )
-    early = st.datetimes(max_value=dt.datetime(1990, 1, 1, tzinfo=dt.timezone.utc))
+    early = st.datetimes(max_value=dt.datetime(1990, 1, 1, tzinfo=dt.UTC))
     assert early.filter(partial(operator.le, UTC_2000)).is_empty
-    late = st.datetimes(min_value=dt.datetime(2010, 1, 1, tzinfo=dt.timezone.utc))
+    late = st.datetimes(min_value=dt.datetime(2010, 1, 1, tzinfo=dt.UTC))
     assert late.filter(partial(operator.ge, UTC_2000)).is_empty
     # A strict filter at the single remaining instant is also provably empty.
     pinned = st.datetimes(min_value=UTC_2000, max_value=UTC_2000)
@@ -1026,17 +1024,13 @@ def test_aware_datetimes_filter_rewriting_is_exact_for_fixed_offsets(value):
 
 
 @settings(max_examples=A_FEW)
-@given(
-    st.datetimes(timezones=st.just(dt.timezone.utc)).filter(
-        partial(operator.ge, UTC_2000)
-    )
-)
+@given(st.datetimes(timezones=st.just(dt.UTC)).filter(partial(operator.ge, UTC_2000)))
 def test_aware_datetimes_filter_rewriting_upper_bound_only(value):
     assert value <= UTC_2000
 
 
 def test_timezones_strategy_classification():
-    utc = dt.timezone.utc
+    utc = dt.UTC
     assert _timezones_kind(st.none()) == "none"
     assert _timezones_kind(st.none() | st.none()) == "none"
     assert _timezones_kind(st.none().filter(lambda x: True)) == "none"
@@ -1049,7 +1043,10 @@ def test_timezones_strategy_classification():
     assert _timezones_kind(st.timezones()) == "aware"
     assert _timezones_kind(st.timezones(no_cache=True)) == "aware"
     assert _timezones_kind(st.timezones().filter(lambda x: True)) == "aware"
-    assert _timezones_kind(st.timezones().map(lambda x: x)) == "unknown"
+    # timezones() is a one_of() strategy, on systems with leap-second timezones
+    one_of_aware = st.just(utc) | st.timezones()
+    assert _timezones_kind(one_of_aware.filter(lambda x: True)) == "aware"
+    assert _timezones_kind(st.timezones().map(str)) == "unknown"
     assert _timezones_kind(st.none() | st.timezones()) == "unknown"
 
 
@@ -1090,7 +1087,7 @@ def test_naive_datetimes_with_aware_bound_error_at_draw_time(value):
 
 @fails_with(TypeError)
 @given(
-    st.datetimes(timezones=st.just(dt.timezone.utc)).filter(
+    st.datetimes(timezones=st.just(dt.UTC)).filter(
         partial(operator.ge, dt.datetime(2000, 1, 1))
     )
 )
@@ -1100,7 +1097,7 @@ def test_aware_datetimes_with_naive_bound_error_at_draw_time(value):
 
 @fails_with(TypeError)
 @given(
-    st.datetimes(min_value=UTC_2000, timezones=st.just(dt.timezone.utc)).filter(
+    st.datetimes(min_value=UTC_2000, timezones=st.just(dt.UTC)).filter(
         partial(operator.ge, dt.datetime(2000, 6, 1))
     )
 )
@@ -1111,9 +1108,7 @@ def test_aware_mode_datetimes_with_naive_bound_error_at_draw_time(value):
 def test_aware_bound_is_not_rewritten_if_values_might_be_naive():
     # Promoting to aware bounds would make drawing a None timezone an error
     # about bounds which the user never passed, instead of a rejected draw.
-    mixed = unwrap_strategies(
-        st.datetimes(timezones=st.none() | st.just(dt.timezone.utc))
-    )
+    mixed = unwrap_strategies(st.datetimes(timezones=st.none() | st.just(dt.UTC)))
     s = mixed.filter(partial(operator.eq, UTC_2000))
     assert isinstance(s, FilteredStrategy)
     assert s.filtered_strategy is mixed
@@ -1357,6 +1352,8 @@ def permits(strategy, value):
     return False
 
 
+# https://github.com/pschanely/hypothesis-crosshair/issues/57
+@xfail_on_crosshair(Why.other, strict=False)
 @given(st.data(), INEXACT_BOUNDS, COMPARISONS)
 def test_numeric_filter_rewriting_is_exact_for_any_bound(data, bound, op):
     # The rewritten strategy must only generate values which satisfy the
@@ -1375,3 +1372,56 @@ def test_numeric_filter_rewriting_is_exact_for_any_bound(data, bound, op):
             assert pred(data.draw(s))
         for value in values:
             assert permits(s.wrapped_strategy, value) == pred(value)
+
+
+@pytest.mark.parametrize(
+    "strategy, pattern",
+    [
+        (st.text("0123456789abcdef", min_size=32, max_size=32), "[0-9a-f]{2,}"),
+        (st.text(min_size=10, max_size=10), r"\S.*"),
+        (st.text(min_size=20), r"\S.*"),
+        (st.binary(min_size=8, max_size=8), rb"[^\0]"),
+    ],
+    ids=repr,
+)
+@pytest.mark.parametrize("method", ["match", "search"])
+def test_can_filter_sized_strings_by_permissive_pattern(strategy, pattern, method):
+    # this would fail a health check if we only used from_regex()
+    predicate = getattr(re.compile(pattern), method)
+    assert_all_examples(strategy.filter(predicate), predicate)
+
+
+def negate(predicate):
+    @wraps(predicate)
+    def inner(x):
+        return not predicate(x)
+
+    return inner
+
+
+def is_large(x):
+    return x > 100
+
+
+@negate
+def is_not_large(x):
+    return x > 100
+
+
+def register(predicate):
+    return predicate
+
+
+@register
+def is_in_small_range(x):
+    return 1000 <= x <= 1010
+
+
+def test_rewrites_filters_by_functions_with_a_transparent_decorator():
+    assert_all_examples(st.integers().filter(is_in_small_range), is_in_small_range)
+
+
+@pytest.mark.parametrize("predicate", [negate(is_large), is_not_large])
+@pytest.mark.parametrize("strategy", [st.integers(), st.floats()])
+def test_does_not_rewrite_filters_by_wrapped_functions(strategy, predicate):
+    assert_all_examples(strategy.filter(predicate), lambda x: not x > 100)

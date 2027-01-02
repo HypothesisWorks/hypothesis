@@ -8,6 +8,7 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import datetime as dt
 import sys
 from functools import reduce
 from itertools import zip_longest
@@ -1425,3 +1426,42 @@ def test_len_filter_on_lists_mapped_to_arrays(lists, pack, predicate):
     # Not every array-creation function preserves the length of the list,
     # so we can't always rewrite a filter on the length of the array.
     find_any(lists.map(pack).filter(predicate))
+
+
+@pytest.mark.parametrize("unit", ["us", "ns"])
+@pytest.mark.parametrize(
+    "kind, elements",
+    [
+        ("datetime64", st.dates(dt.date(1700, 1, 1), dt.date(2200, 1, 1))),
+        ("datetime64", st.datetimes(dt.datetime(1700, 1, 1), dt.datetime(2200, 1, 1))),
+        ("timedelta64", st.timedeltas(dt.timedelta(-90_000), dt.timedelta(90_000))),
+    ],
+)
+def test_can_use_datetime_module_elements(unit, kind, elements):
+    dtype = np.dtype(f"{kind}[{unit}]")
+    check_can_generate_examples(nps.arrays(dtype, 3, elements=elements))
+
+
+@pytest.mark.parametrize(
+    "dtype, elements",
+    [
+        ("datetime64[ns]", st.dates(min_value=dt.date(2300, 1, 1))),
+        ("datetime64[ns]", st.datetimes(min_value=dt.datetime(2300, 1, 1))),
+        (
+            "datetime64[ns]",
+            st.dates(min_value=dt.date(2300, 1, 1)).map(np.datetime64),
+        ),
+        ("datetime64[s]", st.just(dt.datetime(2000, 1, 1, microsecond=1))),
+        ("timedelta64[us]", st.just(dt.timedelta.max)),
+        ("timedelta64[s]", st.just(dt.timedelta(microseconds=1))),
+    ],
+)
+def test_unrepresentable_datetime_module_elements_are_an_error(dtype, elements):
+    with pytest.raises(InvalidArgument, match="cannot be represented as dtype"):
+        check_can_generate_examples(nps.arrays(dtype, 1, elements=elements))
+
+
+def test_numpy_timedelta_elements_which_lose_precision_are_an_error():
+    elements = st.just(np.timedelta64(1500, "ms"))
+    with pytest.raises(InvalidArgument, match="cannot be represented"):
+        check_can_generate_examples(nps.arrays("m8[s]", 1, elements=elements))

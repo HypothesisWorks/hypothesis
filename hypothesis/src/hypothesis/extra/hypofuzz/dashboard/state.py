@@ -10,8 +10,9 @@
 
 """The state behind the dashboard, kept up to date from database events."""
 
+import traceback
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal
 
 from hypothesis import settings
@@ -23,6 +24,7 @@ from hypothesis.extra.hypofuzz.dashboard.models import (
     AddReportsEvent,
     DashboardEventT,
     DashboardFailure,
+    RemoveCorpusObservationsEvent,
     SetFailuresEvent,
     SetFatalFailureEvent,
     dashboard_failures,
@@ -32,6 +34,7 @@ from hypothesis.extra.hypofuzz.dashboard.models import (
 )
 from hypothesis.extra.hypofuzz.dashboard.patching import (
     add_patch,
+    discard_examples,
 )
 from hypothesis.extra.hypofuzz.dashboard.test import Test
 from hypothesis.extra.hypofuzz.database import (
@@ -43,17 +46,16 @@ from hypothesis.extra.hypofuzz.database import (
     Observation,
     ObservationStatus,
     Report,
+    choices_hash,
 )
 from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
 
-# these two test dicts always contain the same values, just with different access
-# keys
+# keep in sync with dashboard.ts
+SKIP_EXCEPTIONS = ("Skipped", "SkipTest")
 
 # nodeid: Test
 TESTS: dict[str, "Test"] = {}
-# database_key: Test
-TESTS_BY_KEY: dict[bytes, "Test"] = {}
-# databse_key: loaded
+# database_key: loaded
 LOADING_STATE: dict[bytes, bool] = {}
 COLLECTION_RESULT: CollectionResult | None = None
 db: HypofuzzDatabase | None = None
@@ -78,19 +80,74 @@ def _add_patch(
     observation_type: Literal["covering", "failing"],
 ) -> None:
     assert COLLECTION_RESULT is not None
+    if observation_type == "failing" and any(
+        f"{name} at" in observation.status_reason for name in SKIP_EXCEPTIONS
+    ):
+        # we record skipping a test like a failure, but there's nothing to reproduce
+        return
     target = [
         target for target in COLLECTION_RESULT.fuzz_targets if target.nodeid == nodeid
     ]
     assert len(target) == 1
     add_patch(
-        test_function=target[0].test_fn,
+        test_function=target[0].wrapped_test,
         nodeid=nodeid,
         observation=observation,
         observation_type=observation_type,
     )
 
 
-def dashboard_event(db_event: DatabaseEvent) -> DashboardEventT | None:
+def _targets(database_key: bytes) -> list[str]:
+    """The nodeids of each test with this key. There's usually only one, but tests with
+    identical source code share a key, even if they're in different files."""
+    assert COLLECTION_RESULT is not None
+    return [
+        target.nodeid
+        for target in COLLECTION_RESULT.fuzz_targets
+        if target.database_key == database_key
+    ]
+
+
+def _shown_by(nodeid: str, database_key: bytes) -> Callable[[str], bool]:
+    """Whether the test ``nodeid`` should show what was saved under its key for some
+    other nodeid, which might be the same one.
+
+    If a test is moved or renamed without changing its key, it takes over what was saved
+    for the old nodeid. Otherwise, we only show what each test found for itself.
+    """
+    assert COLLECTION_RESULT is not None
+    exists = {target.nodeid for target in COLLECTION_RESULT.fuzz_targets}
+    exists |= COLLECTION_RESULT.not_collected.keys()
+    adopts = _targets(database_key)[0] == nodeid
+
+    def is_shown(saved_nodeid: str) -> bool:
+        return saved_nodeid == nodeid or (adopts and saved_nodeid not in exists)
+
+    return is_shown
+
+
+def _is_same_run(
+    report: Report, reports_by_worker: Mapping[str, Sequence[Report]]
+) -> bool:
+    """We never mix reports for different nodeids from a single worker, because each
+    has its own running totals."""
+    existing = reports_by_worker.get(report.worker_uuid)
+    return not existing or existing[0].nodeid == report.nodeid
+
+
+def dashboard_events(db_event: DatabaseEvent) -> list[DashboardEventT]:
+    """Update every test with the key of this event, and return the changes."""
+    return [
+        event
+        for nodeid in _targets(db_event.database_key)
+        if (test := TESTS.get(nodeid)) is not None
+        and (event := dashboard_event(test, db_event)) is not None
+    ]
+
+
+def dashboard_event(test: Test, db_event: DatabaseEvent) -> DashboardEventT | None:
+    nodeid = test.nodeid
+    is_shown = _shown_by(nodeid, test.database_key_bytes)
     event: DashboardEventT | None = None
     if db_event.type == "save":
         value = db_event.value
@@ -98,24 +155,27 @@ def dashboard_event(db_event: DatabaseEvent) -> DashboardEventT | None:
 
         if db_event.key is DatabaseEventKey.REPORT:
             assert isinstance(value, Report)
-            if value.nodeid not in TESTS or TESTS[value.nodeid].has_report(value):
+            if (
+                not is_shown(value.nodeid)
+                or test.has_report(value)
+                or not _is_same_run(value, test.reports_by_worker)
+            ):
                 return None
 
-            TESTS[value.nodeid].add_report(value)
+            test.add_report(value)
             event = AddReportsEvent(
-                nodeid=value.nodeid,
+                nodeid=nodeid,
                 worker_uuid=value.worker_uuid,
                 reports=[dashboard_report(value)],
+                stability=test.stability,
             )
         elif db_event.key in [
             DatabaseEventKey.FAILURE_SHRUNK_OBSERVATION,
             DatabaseEventKey.FAILURE_UNSHRUNK_OBSERVATION,
         ]:
             assert isinstance(value, Observation)
-            if value.property not in TESTS:
+            if not is_shown(value.property):
                 return None
-
-            nodeid = value.property
             state = (
                 FailureState.UNSHRUNK
                 if db_event.key is DatabaseEventKey.FAILURE_UNSHRUNK_OBSERVATION
@@ -129,36 +189,32 @@ def dashboard_event(db_event: DatabaseEvent) -> DashboardEventT | None:
                     )
                 },
             )
-            TESTS[nodeid].failures[value.status_reason] = (state, value)
+            test.failures[value.status_reason] = (state, value)
             _add_patch(nodeid, value, "failing")
         elif db_event.key is DatabaseEventKey.ROLLING_OBSERVATION:
             assert isinstance(value, Observation)
-            if value.property not in TESTS:
-                return None
-
-            observations = TESTS[value.property].rolling_observations
-            if value in observations:
+            observations = test.rolling_observations
+            if value in observations or not is_shown(value.property):
                 return None
             # TODO store rolling_observationas as a proper logn sortedlist,
             # probably requires refactoring Test to be a proper class (not a
             # dataclass)
             observations.append(value)
             observations.sort(key=lambda o: -o.run_start)
-            TESTS[value.property].rolling_observations = observations[:300]
+            test.rolling_observations = observations[:300]
             event = AddObservationsEvent(
-                nodeid=value.property,
+                nodeid=nodeid,
                 observation_type="rolling",
                 observations=[dashboard_observation(value)],
             )
         elif db_event.key is DatabaseEventKey.CORPUS_OBSERVATION:
             assert isinstance(value, Observation)
-            if value.property not in TESTS:
+            assert db_event.choices_hash is not None
+            corpus_observations = test.corpus_observations
+            existing = corpus_observations.get(db_event.choices_hash, [])
+            if value in existing or not is_shown(value.property):
                 return None
-
-            nodeid = value.property
-            if value in TESTS[nodeid].corpus_observations:
-                return None
-            TESTS[nodeid].corpus_observations.append(value)
+            corpus_observations[db_event.choices_hash] = [*existing, value]
             _add_patch(nodeid, value, "covering")
             event = AddObservationsEvent(
                 nodeid=nodeid,
@@ -167,12 +223,11 @@ def dashboard_event(db_event: DatabaseEvent) -> DashboardEventT | None:
             )
         elif db_event.key is DatabaseEventKey.FAILURE_FATAL:
             assert isinstance(value, FatalFailure)
-            if value.nodeid not in TESTS:
+            if not is_shown(value.nodeid):
                 return None
-
-            TESTS[value.nodeid].fatal_failure = value
+            test.fatal_failure = value
             event = SetFatalFailureEvent(
-                nodeid=value.nodeid,
+                nodeid=nodeid,
                 fatal_failure=dashboard_fatal_failure(value),
             )
         else:
@@ -182,24 +237,61 @@ def dashboard_event(db_event: DatabaseEvent) -> DashboardEventT | None:
             DatabaseEventKey.FAILURE_SHRUNK_OBSERVATION,
             DatabaseEventKey.FAILURE_UNSHRUNK_OBSERVATION,
         ]:
-            if db_event.database_key not in TESTS_BY_KEY:
-                return None
-            # we know a failure was just deleted from this test, but not which
-            # one (unless the database supports value deletion). Re-scan its
-            # failures.
-            test = TESTS_BY_KEY[db_event.database_key]
-            assert test.database_key_bytes == db_event.database_key
-            failure_observations = get_failures(db_event.database_key)
+            if (value := db_event.value) is not None:
+                state = (
+                    FailureState.UNSHRUNK
+                    if db_event.key is DatabaseEventKey.FAILURE_UNSHRUNK_OBSERVATION
+                    else FailureState.SHRUNK
+                )
+                if test.failures.get(value.status_reason) != (state, value):
+                    # we're showing something else for this failure, usually
+                    # because it was shrunk
+                    return None
+            # Either we don't know which failure was deleted, because the database
+            # doesn't support value deletion, or it's one that we were showing and
+            # there might be another example of the same error. Re-scan them.
+            failure_observations = get_failures(nodeid, db_event.database_key)
             test.failures = failure_observations
+            discard_examples(nodeid, "failing", keep=failure_observations)
             event = SetFailuresEvent(
-                nodeid=test.nodeid, failures=dashboard_failures(failure_observations)
+                nodeid=nodeid, failures=dashboard_failures(failure_observations)
             )
         elif db_event.key is DatabaseEventKey.FAILURE_FATAL:
-            test = TESTS_BY_KEY[db_event.database_key]
+            if db_event.value not in (None, test.fatal_failure):
+                return None
             test.fatal_failure = None
             event = SetFatalFailureEvent(
-                nodeid=test.nodeid,
+                nodeid=nodeid,
                 fatal_failure=None,
+            )
+        elif db_event.key is DatabaseEventKey.CORPUS_OBSERVATION:
+            assert db_event.choices_hash is not None
+            existing = test.corpus_observations.get(db_event.choices_hash, [])
+            if db_event.value is None:
+                assert db is not None
+                in_database = list(
+                    db.corpus_observations.fetch_all_by_hash(
+                        db_event.database_key, db_event.choices_hash
+                    )
+                )
+                removed = [o for o in existing if o not in in_database]
+            else:
+                removed = [o for o in existing if o == db_event.value]
+            if not removed:
+                return None
+
+            if remaining := [o for o in existing if o not in removed]:
+                test.corpus_observations[db_event.choices_hash] = remaining
+            else:
+                del test.corpus_observations[db_event.choices_hash]
+            discard_examples(
+                nodeid,
+                "covering",
+                keep={o.representation for o in test.all_corpus_observations},
+            )
+            event = RemoveCorpusObservationsEvent(
+                nodeid=nodeid,
+                observations=[dashboard_observation(o) for o in removed],
             )
         else:
             return None
@@ -209,9 +301,9 @@ def dashboard_event(db_event: DatabaseEvent) -> DashboardEventT | None:
     return event
 
 
-def handle_listener_event(listener_event: ListenerEventT) -> DashboardEventT | None:
-    """Update our state for this database event, and return an event describing
-    the change to the frontend, if there is anything to tell it."""
+def handle_listener_event(listener_event: ListenerEventT) -> list[DashboardEventT]:
+    """Update our state for this database event, and return events describing
+    the changes to the frontend, if there is anything to tell it."""
     db_event = DatabaseEvent.from_event(listener_event)
     # In the single-command ``hypothesis fuzz`` case, this is a
     # transmission from a worker launched by that command to the
@@ -222,46 +314,83 @@ def handle_listener_event(listener_event: ListenerEventT) -> DashboardEventT | N
     # hypofuzz version while the dashboard runs a newer version. Here,
     # a None report from a parse error could occur.
     if db_event is None:
-        return None
+        return []
 
     if not LOADING_STATE.get(db_event.database_key, False):
         # we haven't loaded initial state from this test yet in
         # load_initial_state.
-        return None
+        return []
 
-    return dashboard_event(db_event)
+    return dashboard_events(db_event)
 
 
-def missed_events(database_key: bytes) -> list[DatabaseEvent]:
-    """Events for whatever is in the database but not in our state, because we
-    ignore changes to a test while we're loading it."""
+def missed_events(test: Test) -> list[DatabaseEvent]:
+    """Events for whatever is in the database but not in our state. The database
+    doesn't promise to tell us about every change, and we ignore those to a test
+    while we're loading it."""
     assert db is not None
-    test = TESTS_BY_KEY[database_key]
+    database_key = test.database_key_bytes
+    is_shown = _shown_by(test.nodeid, database_key)
     events: list[DatabaseEvent] = []
 
-    def add(key: DatabaseEventKey, value: Any) -> None:
+    def add(key: DatabaseEventKey, value: Any, **kwargs: Any) -> None:
         events.append(
-            DatabaseEvent(type="save", database_key=database_key, key=key, value=value)
+            DatabaseEvent(
+                type="save", database_key=database_key, key=key, value=value, **kwargs
+            )
         )
 
     for report in sorted(db.reports.fetch(database_key), key=lambda r: r.elapsed_time):
-        if not test.has_report(report):
+        if (
+            is_shown(report.nodeid)
+            and not test.has_report(report)
+            and _is_same_run(report, test.reports_by_worker)
+        ):
             add(DatabaseEventKey.REPORT, report)
 
     rolling = list(test.rolling_observations)
     # we only keep the latest of these
     oldest = min((o.run_start for o in rolling), default=0) if len(rolling) > 299 else 0
     for observation in db.rolling_observations.fetch(database_key):
-        if observation.run_start >= oldest and observation not in rolling:
+        if (
+            observation.run_start >= oldest
+            and observation not in rolling
+            and is_shown(observation.property)
+        ):
             add(DatabaseEventKey.ROLLING_OBSERVATION, observation)
 
-    covering = list(test.corpus_observations)
-    for choices in db.corpus.fetch(database_key, as_bytes=True):
-        found = db.corpus_observations.fetch(database_key, choices)
-        if found is not None and found not in covering:
-            add(DatabaseEventKey.CORPUS_OBSERVATION, found)
+    def delete(key: DatabaseEventKey, value: Any, **kwargs: Any) -> None:
+        events.append(
+            DatabaseEvent(
+                type="delete", database_key=database_key, key=key, value=value, **kwargs
+            )
+        )
 
-    failures = get_failures(database_key)
+    covering = dict(test.corpus_observations)
+    for choices in db.corpus.fetch(database_key, as_bytes=True):
+        key_hash = choices_hash(choices)
+        in_database = [
+            observation
+            for observation in db.corpus_observations.fetch_all(database_key, choices)
+            if is_shown(observation.property)
+        ]
+        known_observations = covering.pop(key_hash, [])
+        if in_database and not any(o in in_database for o in known_observations):
+            add(
+                DatabaseEventKey.CORPUS_OBSERVATION,
+                in_database[0],
+                choices_hash=key_hash,
+            )
+        covering[key_hash] = [o for o in known_observations if o not in in_database]
+    # Whatever is left was evicted or replaced. We know the values, so that handling
+    # these events doesn't have to read from the database.
+    for key_hash, evicted in covering.items():
+        for observation in evicted:
+            delete(
+                DatabaseEventKey.CORPUS_OBSERVATION, observation, choices_hash=key_hash
+            )
+
+    failures = get_failures(test.nodeid, database_key)
     known = dict(test.failures)
     for reason, (failure_state, observation) in failures.items():
         if known.get(reason) != (failure_state, observation):
@@ -275,16 +404,9 @@ def missed_events(database_key: bytes) -> list[DatabaseEvent]:
             )
     if known.keys() - failures.keys():
         # deleting any failure makes us look at all of them again
-        events.append(
-            DatabaseEvent(
-                type="delete",
-                database_key=database_key,
-                key=DatabaseEventKey.FAILURE_SHRUNK_OBSERVATION,
-                value=None,
-            )
-        )
+        delete(DatabaseEventKey.FAILURE_SHRUNK_OBSERVATION, None)
 
-    fatal_failure = db.fatal_failures.fetch(database_key)
+    fatal_failure = _get_fatal_failure(test.nodeid, database_key)
     if fatal_failure != test.fatal_failure:
         events.append(
             DatabaseEvent(
@@ -297,10 +419,19 @@ def missed_events(database_key: bytes) -> list[DatabaseEvent]:
     return events
 
 
+def _get_fatal_failure(nodeid: str, database_key: bytes) -> FatalFailure | None:
+    assert db is not None
+    failure = db.fatal_failures.fetch(database_key)
+    if failure is None or not _shown_by(nodeid, database_key)(failure.nodeid):
+        return None
+    return failure
+
+
 def get_failures(
-    database_key: bytes,
+    nodeid: str, database_key: bytes
 ) -> dict[str, tuple[FailureState, Observation]]:
     assert db is not None
+    is_shown = _shown_by(nodeid, database_key)
 
     def _failure_observations(
         state: FailureState,
@@ -309,9 +440,11 @@ def get_failures(
         for maybe_observed_choices in sorted(
             db.failures(state=state).fetch(database_key), key=len
         ):
-            if observation := db.failure_observations(state=state).fetch(
+            for observation in db.failure_observations(state=state).fetch_all(
                 database_key, maybe_observed_choices
             ):
+                if not is_shown(observation.property):
+                    continue
                 if observation.status is not ObservationStatus.FAILED:
                     # This should never happen, but database corruption *can*.
                     continue  # pragma: no cover
@@ -334,6 +467,24 @@ def get_failures(
 
 
 def load_initial_state(fuzz_target: FuzzTarget) -> None:
+    try:
+        TESTS[fuzz_target.nodeid] = _load_test(fuzz_target)
+    except Exception:
+        # We can still show the other tests. We'll look for everything that's missing
+        # from this one when we next refresh.
+        traceback.print_exc()
+        TESTS[fuzz_target.nodeid] = Test(
+            database_key=fuzz_target.database_key_str,
+            nodeid=fuzz_target.nodeid,
+            rolling_observations=[],
+            corpus_observations={},
+            failures={},
+            fatal_failure=None,
+            reports_by_worker={},
+        )
+
+
+def _load_test(fuzz_target: FuzzTarget) -> Test:
     assert db is not None
     # a fuzz target (= node id) may have many database keys over time as the
     # source code of the test changes. Show only reports from the latest
@@ -345,28 +496,42 @@ def load_initial_state(fuzz_target: FuzzTarget) -> None:
     # (maybe use test_keys_key for this?)
     key = fuzz_target.database_key
 
-    rolling_observations = list(db.rolling_observations.fetch(key))
-    corpus_observations = [
-        db.corpus_observations.fetch(key, choices)
+    is_shown = _shown_by(fuzz_target.nodeid, key)
+    rolling_observations = [
+        observation
+        for observation in db.rolling_observations.fetch(key)
+        if is_shown(observation.property)
+    ]
+    corpus_observations = {
+        choices_hash(choices): observations[:1]
         for choices in db.corpus.fetch(key, as_bytes=True)
-    ]
-    corpus_observations = [
-        observation for observation in corpus_observations if observation is not None
-    ]
+        if (
+            observations := [
+                observation
+                for observation in db.corpus_observations.fetch_all(key, choices)
+                if is_shown(observation.property)
+            ]
+        )
+    }
 
-    reports_by_worker = defaultdict(list)
-    for report in sorted(db.reports.fetch(key), key=lambda r: r.elapsed_time):
-        reports_by_worker[report.worker_uuid].append(report)
+    reports_by_worker: dict[str, list[Report]] = defaultdict(list)
+    # prefer the reports which were saved for this nodeid
+    for report in sorted(
+        db.reports.fetch(key),
+        key=lambda r: (r.nodeid != fuzz_target.nodeid, r.elapsed_time),
+    ):
+        if is_shown(report.nodeid) and _is_same_run(report, reports_by_worker):
+            reports_by_worker[report.worker_uuid].append(report)
 
-    failures = get_failures(key)
-    fatal_failure = db.fatal_failures.fetch(key)
+    failures = get_failures(fuzz_target.nodeid, key)
+    fatal_failure = _get_fatal_failure(fuzz_target.nodeid, key)
 
     # backfill our patches for our worker thread to take care of computing
     for _state, observation in failures.values():
         _add_patch(fuzz_target.nodeid, observation, "failing")
-    for observation in corpus_observations:
+    for (observation,) in corpus_observations.values():
         _add_patch(fuzz_target.nodeid, observation, "covering")
-    test = Test(
+    return Test(
         database_key=fuzz_target.database_key_str,
         nodeid=fuzz_target.nodeid,
         rolling_observations=rolling_observations,
@@ -379,8 +544,6 @@ def load_initial_state(fuzz_target: FuzzTarget) -> None:
         failures=failures,
         fatal_failure=fatal_failure,
     )
-    TESTS[fuzz_target.nodeid] = test
-    TESTS_BY_KEY[fuzz_target.database_key] = test
 
 
 def collection_status() -> list[dict[str, Any]]:

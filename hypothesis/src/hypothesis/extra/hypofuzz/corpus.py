@@ -10,8 +10,10 @@
 
 """Adaptive fuzzing for property-based tests using Hypothesis."""
 
+import math
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Set
+from dataclasses import dataclass
 from random import Random
 from typing import TYPE_CHECKING
 
@@ -34,6 +36,8 @@ from hypothesis.internal.conjecture.data import (
 from hypothesis.internal.conjecture.mutators import (
     duplicate_span,
     edit_sequence,
+    edit_string,
+    nudge_choices,
     randomize_span,
     replace_span,
 )
@@ -88,6 +92,37 @@ class Choices:
         return self.choices[i]
 
 
+# After this many attempts at improving a target without success, we spend half as
+# much of our time on it.
+TARGET_PATIENCE = 500
+
+
+def target_scores(observation: TestCaseObservation) -> dict[str, float]:
+    """The scores which this test case passed to target(), by label."""
+    return {
+        k: v
+        for k, v in observation.features.items()
+        if (k == "target" or k.startswith("target:"))
+        and isinstance(v, (int, float))
+        and math.isfinite(v)
+    }
+
+
+def is_target_behavior(behavior: Behavior) -> bool:
+    return isinstance(behavior, str) and behavior.startswith("event:target")
+
+
+@dataclass(slots=True, frozen=False)
+class TargetBest:
+    """The input with the best score for some target() label and behavior."""
+
+    score: float
+    nodes: NodesT
+    spans: Spans
+    # how many times we've mutated an input with this score, to no avail
+    attempts: int = 0
+
+
 class Corpus:
     """Manage the corpus for a fuzz target.
 
@@ -107,16 +142,23 @@ class Corpus:
         self.fingerprints: dict[Fingerprint, NodesT] = {}
         # the spans of each entry in fingerprints, which mutant() edits along
         self.spans: dict[Fingerprint, Spans] = {}
-        # How many times have we seen each branch since discovering our latest branch?
+        # and which of them have each behavior, which is how mutant() chooses one
+        self.fingerprints_with: dict[Behavior, list[Fingerprint]] = defaultdict(list)
+        # For each target() label, the input with the best score overall (None), and
+        # among those with each behavior, so that we aren't stuck if the best so far
+        # is a dead end. Fingerprints don't do this, because they only include the
+        # magnitude of a score, and prefer smaller inputs to better ones.
+        self.targets: dict[tuple[str, Behavior | None], TargetBest] = {}
+        # How many times have we seen each behavior?
         self.behavior_counts: Counter[Behavior] = Counter()
-        # if we have < 100% stability, one choice sequence might correspond
-        # to multiple fingerprints. _count_fingerprints maps choice sequences to
-        # the number of distinct fingerprints for that choice sequence.
+        # One choice sequence might be the best for several targets, as well as for
+        # a fingerprint - or for multiple fingerprints, if we have < 100% stability.
+        # _count_uses maps choice sequences to the number of distinct fingerprints
+        # and targets for that choice sequence.
         #
-        # We only evict a choice sequence once it has zero remaining corresponding
-        # fingerprints. The correctness of this refcounting is validated in
-        # _check_invariants.
-        self._count_fingerprints: dict[Choices, int] = defaultdict(int)
+        # We only evict a choice sequence once it has zero remaining uses. The
+        # correctness of this refcounting is validated in _check_invariants.
+        self._count_uses: dict[Choices, int] = defaultdict(int)
         self.interesting_examples: dict[InterestingOrigin, TestCaseObservation] = {}
 
     def __repr__(self) -> str:
@@ -128,14 +170,19 @@ class Corpus:
     def _check_invariants(self) -> None:
         assert set().union(*self.fingerprints) == set(self.behavior_counts)
         assert self.spans.keys() == self.fingerprints.keys()
+        assert self.fingerprints_with == {
+            behavior: [f for f in self.fingerprints if behavior in f]
+            for behavior in self.behavior_counts
+        }
 
         # under 100% stability, we expect these lengths to be equal. However, we
         # might execute choices A once with fingerprint F1 and again with a
         # different fingerprint F2, in which case we have one corpus element and
         # two fingerprints.
-        assert len(self.corpus) <= len(self.fingerprints), (
+        assert len(self.corpus) <= len(self.fingerprints) + len(self.targets), (
             len(self.corpus),
             len(self.fingerprints),
+            len(self.targets),
             self.database_key,
         )
 
@@ -143,17 +190,20 @@ class Corpus:
             choices = Choices(tuple(n.value for n in nodes))
             assert choices in self.corpus, (fingerprint, choices)
 
-        fingerprints_choices = [
+        used_choices = [
             Choices(tuple(n.value for n in nodes))
-            for nodes in self.fingerprints.values()
+            for nodes in [
+                *self.fingerprints.values(),
+                *(best.nodes for best in self.targets.values()),
+            ]
         ]
-        for choices, count in self._count_fingerprints.items():
-            assert count > 0  # we drop choices from _count_fingerprints once evicted
-            assert fingerprints_choices.count(choices) == count
+        for choices, count in self._count_uses.items():
+            assert count > 0  # we drop choices from _count_uses once evicted
+            assert used_choices.count(choices) == count
 
         assert self.corpus.issubset(
-            set(fingerprints_choices)
-        ), self.corpus.symmetric_difference(fingerprints_choices)
+            set(used_choices)
+        ), self.corpus.symmetric_difference(used_choices)
 
     def _add_fingerprint(
         self,
@@ -164,8 +214,17 @@ class Corpus:
     ) -> None:
         assert observation.metadata.choice_nodes is not None
         assert observation.metadata.choice_spans is not None
+        if fingerprint not in self.fingerprints:
+            for behavior in fingerprint:
+                self.fingerprints_with[behavior].append(fingerprint)
         self.fingerprints[fingerprint] = observation.metadata.choice_nodes
         self.spans[fingerprint] = observation.metadata.choice_spans
+        self._add_choices(observation, save_observation=save_observation)
+
+    def _add_choices(
+        self, observation: TestCaseObservation, *, save_observation: bool
+    ) -> None:
+        assert observation.metadata.choice_nodes is not None
         choices = Choices(tuple(n.value for n in observation.metadata.choice_nodes))
         if choices not in self.corpus:
             self._db.corpus.save(self.database_key, choices)
@@ -174,18 +233,19 @@ class Corpus:
                     self.database_key, choices, Observation.from_hypothesis(observation)
                 )
         self.corpus.add(choices)
-        self._count_fingerprints[choices] += 1
+        self._count_uses[choices] += 1
 
-        # Reset our seen branch counts.  This is essential because changing our
-        # corpus alters the probability of seeing each branch in future.
-        # For details see AFL-fast, esp. the markov-chain trick.
-        self.behavior_counts = Counter(fingerprint | set(self.behavior_counts))
+    def _discard_choices(self, nodes: NodesT) -> None:
+        choices = Choices(tuple(n.value for n in nodes))
+        self._count_uses[choices] -= 1
+        if self._count_uses[choices] == 0:
+            self._evict_choices(choices)
 
     def _evict_choices(self, choices: Choices) -> None:
         # remove an outdated choice sequence and its observation(s) from the
         # database
-        assert self._count_fingerprints[choices] == 0
-        del self._count_fingerprints[choices]
+        assert self._count_uses[choices] == 0
+        del self._count_uses[choices]
         self.corpus.remove(choices)
         self._db.corpus.delete(self.database_key, choices)
         for observation in list(
@@ -197,30 +257,67 @@ class Corpus:
         """An input from the corpus, with one edit which follows its structure:
         the spans that Hypothesis recorded as each strategy drew its part.
         """
-        fingerprints = list(self.fingerprints)
-        if not fingerprints:
+        if not self.fingerprints:
             return ()
-        # Each weight looks at every behavior of an input, which is slow for a
-        # large corpus, so we weigh a sample that any input might be in.
-        fingerprints = random.sample(fingerprints, min(len(fingerprints), 32))
-        # Favor inputs with a rare behavior. This is related to the AFL-fast
-        # trick, but doesn't track the transition probabilities - just node
-        # densities in the markov chain.
-        weights = [
-            1 / min((self.behavior_counts[b] for b in fingerprint), default=1)
-            for fingerprint in fingerprints
-        ]
-        parent, donor = random.choices(fingerprints, weights=weights, k=2)
-        spans = self.spans[parent]
-        choices = tuple(n.value for n in self.fingerprints[parent])
-        donor_choices = tuple(n.value for n in self.fingerprints[donor])
+        parent, donor = self._choose_inputs(random, k=2)
+        return self._edit(
+            self.fingerprints[parent],
+            self.spans[parent],
+            self.fingerprints[donor],
+            self.spans[donor],
+            random,
+        )
+
+    def climb(self, random: Random) -> ChoicesHolesT:
+        """A variation on the input with the best score for some target, or empty
+        if we should look for new behaviors instead."""
+        if (best := self._choose_target(random)) is None:
+            return ()
+        best.attempts += 1
+        # Climbing usually takes many small steps, but we also need to be able to
+        # change the structure of the input.
+        if random.random() < 0.5 and (
+            (nudged := nudge_choices(best.nodes, random)) is not None
+        ):
+            return nudged
+        donor_nodes, donor_spans = best.nodes, best.spans
+        if self.fingerprints:  # which are missing if our coverage is unstable
+            (donor,) = self._choose_inputs(random, k=1)
+            donor_nodes, donor_spans = self.fingerprints[donor], self.spans[donor]
+        return self._edit(best.nodes, best.spans, donor_nodes, donor_spans, random)
+
+    def _choose_inputs(self, random: Random, *, k: int) -> list[Fingerprint]:
+        # Choose a behavior, favoring those which we've rarely seen, and then any
+        # input which has it. If we instead chose between the inputs, then most of
+        # our choices would only differ in which common behaviors they combine.
+        # But we don't insist on the smallest, because some bugs need several
+        # behaviors at once, and an input with a few of them is a step on the way.
+        if not self.behavior_counts:
+            # there's only one way for this test to go, with no branches
+            return list(self.fingerprints) * k
+        rare_behaviors = random.choices(
+            list(self.behavior_counts),
+            weights=[1 / count for count in self.behavior_counts.values()],
+            k=k,
+        )
+        return [random.choice(self.fingerprints_with[b]) for b in rare_behaviors]
+
+    def _edit(
+        self,
+        nodes: NodesT,
+        spans: Spans,
+        donor_nodes: NodesT,
+        donor_spans: Spans,
+        random: Random,
+    ) -> ChoicesHolesT:
+        choices = tuple(n.value for n in nodes)
+        donor_choices = tuple(n.value for n in donor_nodes)
         edits = [
             lambda: duplicate_span(choices, spans, random),
-            lambda: replace_span(
-                choices, spans, donor_choices, self.spans[donor], random
-            ),
+            lambda: replace_span(choices, spans, donor_choices, donor_spans, random),
             lambda: edit_sequence(choices, spans, random),
             lambda: randomize_span(choices, spans, random),
+            lambda: edit_string(choices, random),
             # keep the start, and draw the rest afresh
             lambda: choices[: random.randrange(len(choices) + 1)],
         ]
@@ -229,6 +326,73 @@ class Corpus:
             if mutant is not None and mutant != choices:
                 return mutant
         return ()
+
+    def _choose_target(self, random: Random) -> TargetBest | None:
+        """A target to improve on, or None to look for new behaviors instead."""
+        if not self.targets:
+            return None
+        # We can't tell whether a score is at its maximum, so we lose interest
+        # gradually, and never entirely. The attempts are shared between behaviors,
+        # so that covering more of them doesn't mean spending longer on this.
+        bests = list(self.targets.values())
+        labels = len({label for label, _ in self.targets})
+        attempts = sum(best.attempts for best in bests) / labels
+        if random.random() > 0.5 / (1 + attempts / TARGET_PATIENCE):
+            return None
+        bests = random.sample(bests, min(len(bests), 32))
+        return random.choices(bests, [1 / (1 + b.attempts) for b in bests])[0]
+
+    def _improved_targets(
+        self,
+        scores: dict[str, float],
+        behaviors: Set[Behavior],
+        observation: TestCaseObservation,
+    ) -> list[tuple[str, Behavior | None]]:
+        if observation.metadata.data_status is not Status.VALID:
+            return []
+        assert observation.metadata.choice_nodes is not None
+        size = sort_key(observation.metadata.choice_nodes)
+        cells = [None, *(b for b in behaviors if not is_target_behavior(b))]
+        return [
+            (label, cell)
+            for label, score in scores.items()
+            for cell in cells
+            if (best := self.targets.get((label, cell))) is None
+            or score > best.score
+            or (score == best.score and size < sort_key(best.nodes))
+        ]
+
+    def would_improve_target(
+        self, behaviors: Set[Behavior], *, observation: TestCaseObservation
+    ) -> bool:
+        return bool(
+            self._improved_targets(target_scores(observation), behaviors, observation)
+        )
+
+    def consider_targets(
+        self,
+        scores: dict[str, float],
+        behaviors: Set[Behavior],
+        *,
+        observation: TestCaseObservation,
+        save_observation: bool,
+    ) -> None:
+        for key in self._improved_targets(scores, behaviors, observation):
+            assert observation.metadata.choice_nodes is not None
+            assert observation.metadata.choice_spans is not None
+            previous = self.targets.get(key)
+            score = scores[key[0]]
+            self.targets[key] = TargetBest(
+                score=score,
+                nodes=observation.metadata.choice_nodes,
+                spans=observation.metadata.choice_spans,
+                attempts=(
+                    previous.attempts if previous and previous.score == score else 0
+                ),
+            )
+            self._add_choices(observation, save_observation=save_observation)
+            if previous is not None:
+                self._discard_choices(previous.nodes)
 
     def would_change_coverage(
         self, fingerprint: Fingerprint, *, observation: TestCaseObservation
@@ -281,16 +445,11 @@ class Corpus:
         if sort_key(observation.metadata.choice_nodes) < sort_key(
             self.fingerprints[behaviors]
         ):
-            existing_choices = Choices(
-                tuple(n.value for n in self.fingerprints[behaviors])
-            )
-
-            self._count_fingerprints[existing_choices] -= 1
+            existing = self.fingerprints[behaviors]
             self._add_fingerprint(
                 behaviors, observation, save_observation=save_observation
             )
-            if self._count_fingerprints[existing_choices] == 0:
-                self._evict_choices(existing_choices)
+            self._discard_choices(existing)
 
     def consider_failure(
         self,

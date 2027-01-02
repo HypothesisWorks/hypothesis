@@ -83,6 +83,18 @@ def test_mutants_follow_the_structure_of_an_input():
     assert len({len(m) for m in elements}) > 3
 
 
+def test_mutants_edit_within_a_string():
+    @given(st.text(min_size=5))
+    def test_a(s):
+        pass
+
+    corpus, mutants = _mutants(test_a, at_least=1)
+    (nodes,) = corpus.fingerprints.values()
+    # there's only one choice, so all of our other edits remove it
+    lengths = {len(m[0]) - len(nodes[0].value) for m in mutants if m}
+    assert {-1, 1} <= lengths
+
+
 def test_mutant_is_empty_when_there_is_nothing_to_edit():
     @given(st.just(0))
     def test_a(n):
@@ -283,35 +295,10 @@ def test_unittest_lifecycle():
     """
     a, b = collect(code).fuzz_targets
     calls = a.test_fn.__globals__["calls"]
-    worker = FuzzWorker(pytest_args=[], shared_state={})
+    worker = FuzzWorker(pytest_args=[])
 
     worker._switch_to_target(a)
     a.run_one()
     assert calls == ["setUpClass", "setUp"]
     worker._switch_to_target(b)
     assert calls == ["setUpClass", "setUp", "tearDown", "tearDownClass"]
-
-
-def test_worker_keeps_targets_it_is_told_to_drop():
-    code = """
-    @given(st.integers())
-    def test_a(n):
-        pass
-
-    @given(st.integers())
-    def test_b(n):
-        pass
-    """
-    a, b = collect(code).fuzz_targets
-    worker = FuzzWorker(pytest_args=[], shared_state={})
-    worker.collected_targets = {a.nodeid: a, b.nodeid: b}
-
-    worker._update_targets([a.nodeid, b.nodeid])
-    target = worker.targets[a.nodeid]
-    worker._update_targets([b.nodeid])
-    assert worker.targets.keys() == {b.nodeid}
-    assert worker.dropped_targets == {a.nodeid: target}
-    # if we pick it up again, we carry on from where we were
-    worker._update_targets([a.nodeid, b.nodeid])
-    assert worker.targets[a.nodeid] is target
-    assert not worker.dropped_targets

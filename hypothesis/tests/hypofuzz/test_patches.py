@@ -55,11 +55,8 @@ def test_patches(tmp_path):
 
         namespace = {}
         code = (test_dir / "test_a.py").read_text(encoding="utf-8")
-        exec(code, namespace)
+        exec(compile(code, test_dir / "test_a.py", "exec"), namespace)
         test_function = namespace["test"]
-        test_function.__code__ = test_function.__code__.replace(
-            co_filename=str(test_dir / "test_a.py")
-        )
         patch = _get_patch_for(
             test_function,
             [(observation.representation, "via_string")],
@@ -72,10 +69,9 @@ def test_patches(tmp_path):
         # wait_for to allow the background patch-computing process to write the
         # patch
         wait_for(
-            lambda: dash.patches(nodeid="test_a.py::test") is not None, interval=0.1
+            lambda: dash.available_patches() == {"test_a.py::test": ["covering"]},
+            interval=0.1,
         )
-        patches = dash.patches(nodeid="test_a.py::test")
-        assert patches["failing"] is None
 
 
 # TODO test that with a @st.data test, the patch *is* none

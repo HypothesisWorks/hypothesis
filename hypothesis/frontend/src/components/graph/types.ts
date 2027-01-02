@@ -1,4 +1,5 @@
 import { Report, StatusCounts, TestStatus } from "../../types/dashboard"
+import { WorkerOffset } from "./workers"
 
 export class GraphReport {
   constructor(
@@ -11,11 +12,15 @@ export class GraphReport {
     public timestamp_monotonic: number,
   ) {}
 
-  static fromReport(nodeid: string, report: Report): GraphReport {
+  static fromReport(
+    nodeid: string,
+    report: Report,
+    offset: WorkerOffset | null = null,
+  ): GraphReport {
     return new GraphReport(
       nodeid,
-      report.status_counts,
-      report.elapsed_time,
+      offset ? offset.status_counts.add(report.status_counts) : report.status_counts,
+      (offset?.elapsed_time ?? 0) + report.elapsed_time,
       report.behaviors,
       report.fingerprints,
       report.worker_uuid,

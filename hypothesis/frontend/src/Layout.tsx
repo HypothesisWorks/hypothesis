@@ -13,7 +13,7 @@ import {
 } from "@fortawesome/free-solid-svg-icons"
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome"
 import { useEffect, useRef, useState } from "react"
-import { Link, Outlet, useLocation } from "react-router-dom"
+import { Link, Outlet, useLocation, useNavigationType } from "react-router-dom"
 import { getBackend, USE_PYODIDE, useBackendStatus } from "src/browser/backend"
 import { hostHref, hostWindow } from "src/browser/host"
 import { describeSource } from "src/browser/source"
@@ -76,6 +76,7 @@ function BrowserControls() {
 
 export function Layout() {
   const location = useLocation()
+  const navigationType = useNavigationType()
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const sidebarRef = useRef<HTMLDivElement>(null)
 
@@ -96,6 +97,13 @@ export function Layout() {
     // close sidebar whenever route changes
     setSidebarOpen(false)
   }, [location])
+
+  useEffect(() => {
+    // start at the top of each new page, but let the browser handle back and forward
+    if (navigationType !== "POP") {
+      window.scrollTo(0, 0)
+    }
+  }, [location.pathname])
 
   useEffect(() => {
     // If we're in a frame, show our route in the url of the page around us,

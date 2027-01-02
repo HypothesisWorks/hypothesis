@@ -39,6 +39,13 @@ def test_roundtrip_b32encode_b32decode(casefold, map01, s):
     assert s == value1, (s, value1)
 
 
+@given(casefold=st.booleans(), s=st.nothing())
+def test_roundtrip_b32hexencode_b32hexdecode(casefold, s):
+    value0 = base64.b32hexencode(s=s)
+    value1 = base64.b32hexdecode(s=value0, casefold=casefold)
+    assert s == value1, (s, value1)
+
+
 @given(altchars=st.none(), s=st.nothing(), validate=st.booleans())
 def test_roundtrip_b64encode_b64decode(altchars, s, validate):
     value0 = base64.b64encode(s=s, altchars=altchars)

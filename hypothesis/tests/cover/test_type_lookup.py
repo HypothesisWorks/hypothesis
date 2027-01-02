@@ -12,6 +12,7 @@ import abc
 import enum
 import typing
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from inspect import Parameter as P, Signature
 from typing import Generic, List as _List, TypeVar, Union
 
@@ -477,3 +478,46 @@ def test_does_not_add_param_empty_to_type_hints():
 
     f.__signature__ = Signature([P("y", P.KEYWORD_ONLY)], return_annotation=None)
     assert get_type_hints(f) == {}
+
+
+class PlaceholderDefault:
+    """Describes its default factory like pydantic, msgspec, etc."""
+
+    __signature__ = Signature(
+        [
+            P("z", P.POSITIONAL_ONLY, annotation=int, default="<factory>"),
+            P("a", P.KEYWORD_ONLY, annotation=int),
+            P("b", P.KEYWORD_ONLY, annotation=list[int], default="<factory>"),
+        ]
+    )
+
+    def __init__(self, z=0, /, **kwargs):
+        assert isinstance(z, int)
+        self.used_default = "b" not in kwargs
+        self.b = kwargs.get("b", [])
+
+
+def test_from_type_does_not_pass_placeholder_defaults():
+    s = st.from_type(PlaceholderDefault)
+    assert_all_examples(s, lambda x: isinstance(x.b, list))
+    find_any(s, lambda x: x.used_default)
+    find_any(s, lambda x: not x.used_default)
+
+
+@dataclass
+class HasDefaultFactory:
+    x: int
+    y: list[int] = field(default_factory=list)
+
+
+def test_does_not_report_placeholder_for_default_factory():
+    @settings(database=None)
+    @given(st.from_type(HasDefaultFactory))
+    def inner(obj):
+        assert obj.x < 100
+
+    with pytest.raises(AssertionError) as err:
+        inner()
+    notes = "\n".join(err.value.__notes__)
+    assert "HasDefaultFactory(x=100)" in notes
+    assert "factory>" not in notes

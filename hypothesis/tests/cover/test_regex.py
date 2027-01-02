@@ -17,7 +17,6 @@ import pytest
 
 from hypothesis import HealthCheck, Phase, assume, given, settings, strategies as st
 from hypothesis.errors import HypothesisWarning, InvalidArgument
-from hypothesis.internal.compat import PYPY
 from hypothesis.strategies._internal.regex import (
     SPACE_CHARS,
     UNICODE_DIGIT_CATEGORIES,
@@ -328,10 +327,6 @@ def test_groupref_not_shared_between_regex():
     )
 
 
-@pytest.mark.skipif(
-    PYPY,  # Skip for now so we can test the rest
-    reason=r"Triggers bugs in poor handling of unicode in re for these implementations",
-)
 @given(st.data())
 def test_group_ref_is_not_shared_between_identical_regex(data):
     pattern = re.compile("^(.+)\\1\\Z", re.UNICODE)
@@ -594,6 +589,26 @@ def test_zero_minimum_repeats_incompatible_with_alphabet():
     assert_all_examples(
         st.from_regex("ab?", alphabet="a", fullmatch=True), lambda s: s == "a"
     )
+
+
+@pytest.mark.parametrize(
+    "pattern, alphabet, expected",
+    [
+        (r"(a)?(?(1)b|c)", "ab", "ab"),
+        (r"(a)?(?(1)b|c)", "c", "c"),
+        (r"(a)?(?(1)b)", "c", ""),
+        (r"(a)?(?(1)b|c)|d", "d", "d"),
+    ],
+)
+def test_conditional_with_alphabet(pattern, alphabet, expected):
+    strategy = st.from_regex(pattern, alphabet=alphabet, fullmatch=True)
+    find_any(strategy, lambda s: s == expected)
+    assert_all_examples(strategy, lambda s: s == expected)
+
+
+def test_conditional_with_no_compatible_branch():
+    with pytest.raises(InvalidArgument, match="specified alphabet"):
+        st.from_regex(r"(a)?(?(1)b|c)", alphabet="a", fullmatch=True).validate()
 
 
 def test_inline_flags_do_not_leak_out_of_an_incompatible_subpattern():

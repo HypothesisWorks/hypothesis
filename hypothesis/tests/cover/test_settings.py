@@ -8,8 +8,10 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import copy
 import datetime
 import os
+import pickle
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -693,3 +695,22 @@ def test_invalid_integer_phase_raises():
 def test_invalid_integer_healthcheck_raises():
     with pytest.raises(ValueError):
         HealthCheck(99)
+
+
+@pytest.mark.parametrize(
+    "roundtrip",
+    [copy.copy, copy.deepcopy, lambda x: pickle.loads(pickle.dumps(x))],
+    ids=["copy", "deepcopy", "pickle"],
+)
+def test_can_copy_and_pickle_settings(roundtrip):
+    assert roundtrip(not_set) is not_set
+    s = settings(max_examples=5)
+    copied = roundtrip(s)
+    assert repr(copied) == repr(s)
+
+    @copied
+    @given(st.none())
+    def inner(x):
+        pass
+
+    inner()

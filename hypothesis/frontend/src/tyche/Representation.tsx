@@ -21,16 +21,22 @@ export function Representation({
   observationCategory: observationType,
 }: Props) {
   const observationsDivRef = useRef<HTMLDivElement>(null)
-  const [page, setPage] = useState(0)
+  const [requestedPage, setPage] = useState(0)
+
+  const rawRepresentations = new Map<string, number>()
+  observations.filtered.forEach(observation => {
+    const repr = observation.representation
+    rawRepresentations.set(repr, (rawRepresentations.get(repr) || 0) + 1)
+  })
+
+  const pageCount = Math.ceil(rawRepresentations.size / perPage)
+  // the last page might have been removed while we were on it, if observations were
+  // deleted or filtered out
+  const page = Math.min(requestedPage, Math.max(pageCount - 1, 0))
 
   useEffect(() => {
     // reset when switching from e.g. covering to rolling, since one might have fewer
     // observations than the other.
-    //
-    // Do we want to reset to page 0 whenever `observations` changes at all? I'd prefer
-    // not to, to avoid resetting your page position whenever a rolling observation
-    // comes in, but I think you can get into an invalid page state if we don't...
-    // (e.g. a corpus observation being deleted when you're on the last page)
     setPage(0)
   }, [observationType])
 
@@ -49,13 +55,6 @@ export function Representation({
     reHighlight()
   }, [observations, page])
 
-  const rawRepresentations = new Map<string, number>()
-  observations.filtered.forEach(observation => {
-    const repr = observation.representation
-    rawRepresentations.set(repr, (rawRepresentations.get(repr) || 0) + 1)
-  })
-
-  const pageCount = Math.ceil(rawRepresentations.size / perPage)
   const representations = Array.from(rawRepresentations.entries())
     .sortKey(([rep, count]) => -count)
     .slice(page * perPage, (page + 1) * perPage)

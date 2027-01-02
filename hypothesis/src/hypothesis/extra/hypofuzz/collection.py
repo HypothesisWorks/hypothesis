@@ -207,11 +207,6 @@ class _ItemsCollector:
                         settings=runTest.__self__.settings if pytest8 else None,
                     )
                 else:
-                    # our pytest plugin would normally add this. Necessary to
-                    # distinguish pytest.mark.parametrize.
-                    item.obj.hypothesis.inner_test._hypothesis_internal_add_digest = (
-                        item.nodeid.encode()
-                    )
                     target = item.obj
 
                 if getattr(target, "__self__", None) is not None:

@@ -89,6 +89,7 @@ from hypothesis.internal.charmap import (
     categories as all_categories,
 )
 from hypothesis.internal.compat import (
+    add_note,
     ceil,
     floor,
     get_type_hints,
@@ -578,12 +579,12 @@ def fixed_dictionaries(
     """Generates a dictionary of the same type as mapping with a fixed set of
     keys mapping to strategies. ``mapping`` must be a dict subclass.
 
-    Generated values have all keys present in mapping, in iteration order,
-    with the corresponding values drawn from mapping[key].
+    Generated values have all keys present in mapping, with the corresponding
+    values drawn from mapping[key].
 
     If ``optional`` is passed, the generated value *may or may not* contain each
     key from ``optional`` and a value drawn from the corresponding strategy.
-    Generated values may contain optional keys in an arbitrary order.
+    Generated values may contain their keys in an arbitrary order.
 
     Examples from this strategy shrink by shrinking each individual value in
     the generated dictionary, and omitting optional key-value pairs.
@@ -1084,6 +1085,17 @@ def random_module() -> SearchStrategy[RandomSeeder]:
     return shared(RandomModule(), key="hypothesis.strategies.random_module()")
 
 
+class OmitArgument:
+    """Drawn in place of an argument which BuildsStrategy should not pass on, so
+    that the target uses its default value."""
+
+    def __repr__(self) -> str:
+        return "<default>"  # not valid code, so the ghostwriter won't use it
+
+
+omit_argument = OmitArgument()
+
+
 class BuildsStrategy(SearchStrategy[Ex]):
     def __init__(
         self,
@@ -1118,8 +1130,10 @@ class BuildsStrategy(SearchStrategy[Ex]):
         kwargs = {}
         for k, v in self.kwargs.items():
             with data.track_arg_label(k) as arg_label:
-                kwargs[k] = data.draw(v)
-            arg_labels |= arg_label
+                value = data.draw(v)
+            if value is not omit_argument:
+                kwargs[k] = value
+                arg_labels |= arg_label
 
         try:
             obj = self.target(*args, **kwargs)
@@ -1144,12 +1158,11 @@ class BuildsStrategy(SearchStrategy[Ex]):
                         f"of builds({self.target!r})"
                     ) from err
             if getattr(self.target, "__no_type_check__", None) is True:
-                # Note: could use PEP-678 __notes__ here.  Migrate over once we're
-                # using an `exceptiongroup` backport with support for that.
-                raise TypeError(
+                add_note(
+                    err,
                     "This might be because the @no_type_check decorator prevented "
-                    "Hypothesis from inferring a strategy for some required arguments."
-                ) from err
+                    "Hypothesis from inferring a strategy for some required arguments.",
+                )
             raise
 
         context.record_call(
@@ -1389,9 +1402,12 @@ def _from_type_deferred(thing: type[Ex]) -> SearchStrategy[Ex]:
     # underlying strategy wherever possible, as a form of user education, but
     # would prefer to fall back to the default "from_type(...)" repr instead of
     # "deferred(...)" for recursive types or invalid arguments.
+    from hypothesis.strategies._internal.types import is_a_union
+
     try:
         thing_repr = nicerepr(thing)
-        if hasattr(thing, "__module__"):
+        # The repr of a union already includes the module of each member.
+        if hasattr(thing, "__module__") and not is_a_union(thing):
             module_prefix = f"{thing.__module__}."
             if not thing_repr.startswith(module_prefix):
                 thing_repr = module_prefix + thing_repr
@@ -1498,8 +1514,6 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
         args = sorted(thing.__args__, key=types.type_sorting_key)  # type: ignore
         return one_of([_from_type(t) for t in args])
     if thing in types.LiteralStringTypes:
-        # We can't really cover this because it needs either
-        # typing-extensions or python3.11+ typing.
         # `LiteralString` from runtime's point of view is just a string.
         # Fallback to regular text.
         return text()  # type: ignore
@@ -1555,14 +1569,10 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
             if strategy is not NotImplemented:
                 return strategy
     except TypeError:
-        # This was originally due to a bizarre divergence in behaviour on Python 3.9.0:
-        # typing.Callable[[], foo] has __args__ = (foo,) but collections.abc.Callable
-        # has __args__ = ([], foo); and as a result is non-hashable.
-        # We've kept it because we turn out to have more type errors from... somewhere.
-        # FIXME: investigate that, maybe it should be fixed more precisely?
+        # `thing` might not be hashable, so we can't look it up.
         pass
 
-    if (hasattr(typing, "_TypedDictMeta") and type(thing) is typing._TypedDictMeta) or (
+    if type(thing) is typing._TypedDictMeta or (  # type: ignore
         hasattr(types.typing_extensions, "_TypedDictMeta")  # type: ignore
         and type(thing) is types.typing_extensions._TypedDictMeta  # type: ignore
     ):  # pragma: no cover
@@ -1580,7 +1590,7 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
             qualifiers = []
             annotations = []
             while True:
-                annotation_origin = types.extended_get_origin(annotation_type)
+                annotation_origin = get_origin(annotation_type)
                 if annotation_origin is Annotated:
                     if annotation_args := get_args(annotation_type):
                         annotation_type = annotation_args[0]
@@ -1632,12 +1642,11 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
                 f"Required keys overlap with optional keys in a TypedDict:"
                 f" {required=}, {optional=}"
             )
-        if (
-            (not anns)
-            and thing.__annotations__
-            and ".<locals>." in getattr(thing, "__qualname__", "")
-        ):
-            raise InvalidArgument("Failed to retrieve type annotations for local type")
+        if unresolved := required - anns.keys():
+            raise InvalidArgument(
+                f"Could not resolve the type annotations of {thing!r} for "
+                f"{', '.join(map(repr, sorted(unresolved)))}"
+            )
         return fixed_dictionaries(  # type: ignore
             mapping={k: v for k, v in anns.items() if k in required},
             optional={k: v for k, v in anns.items() if k in optional},
@@ -1667,7 +1676,8 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
         (k, v)
         for k, v in types._global_type_lookup.items()
         if isinstance(k, type)
-        and issubclass(k, thing)
+        # not all Protocols support issubclass()
+        and types.try_issubclass(k, thing)
         and sum(types.try_issubclass(k, typ) for typ in types._global_type_lookup) == 1
     ]
     strategies = [
@@ -1690,6 +1700,12 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
     # me arbitrary instances" so the greater variety is acceptable.
     # And if it's *too* varied, express your opinions with register_type_strategy()
     if not isabstract(thing):
+        if getattr(thing, "_is_protocol", False):
+            raise ResolutionFailed(
+                f"Could not resolve {thing!r} to a strategy, because it is a "
+                "Protocol, which cannot be instantiated. Consider using "
+                "st.register_type_strategy()"
+            )
         # If we know that builds(thing) will fail, give a better error message
         required = required_args(thing)
         if required and not (
@@ -1708,6 +1724,15 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
             hints = {}
             params = {}
 
+        # Pydantic, msgspec, etc. describe their arguments with a __signature__, where
+        # a default might be a placeholder which is not valid as an argument.  Those
+        # for default factories of dataclasses and attrs classes are valid, but
+        # would be confusing to report.
+        has_signature = getattr(thing, "__signature__", None) is not None
+        placeholders = (
+            getattr(dataclasses, "_HAS_DEFAULT_FACTORY", Parameter.empty),
+            getattr(sys.modules.get("attr"), "NOTHING", Parameter.empty),
+        )
         posonly_args = []
         kwargs = {}
         for k, p in params.items():
@@ -1718,7 +1743,10 @@ def _from_type(thing: type[Ex]) -> SearchStrategy[Ex]:
             ):
                 ps = from_type_guarded(hints[k])
                 if p.default is not Parameter.empty and ps is not ...:
-                    ps = just(p.default) | ps
+                    if not (has_signature or any(p.default is x for x in placeholders)):
+                        ps = just(p.default) | ps
+                    elif p.kind is not Parameter.POSITIONAL_ONLY:
+                        ps = just(omit_argument) | ps
                 if p.kind is Parameter.POSITIONAL_ONLY:
                     # builds() doesn't infer strategies for positional args, so:
                     if ps is ...:  # pragma: no cover  # rather fiddly to test

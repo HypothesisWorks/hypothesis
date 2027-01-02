@@ -25,6 +25,7 @@ import os
 import sys
 import warnings
 from fnmatch import fnmatch
+from importlib.metadata import version
 from inspect import signature
 
 import _hypothesis_globals
@@ -237,6 +238,7 @@ else:
         from hypothesis import HealthCheck, settings as Settings
         from hypothesis.internal.escalation import current_pytest_item
         from hypothesis.internal.healthcheck import fail_health_check
+        from hypothesis.internal.pytest_helpers import is_parametrized
         from hypothesis.reporting import with_reporter
         from hypothesis.statistics import collector, describe_statistics
 
@@ -251,10 +253,7 @@ else:
 
         # Check for suspicious use of function-scoped fixtures, but only
         # if the corresponding health check is not suppressed.
-        fixture_params = False
-        if not set(settings.suppress_health_check).issuperset(
-            {HealthCheck.function_scoped_fixture, HealthCheck.differing_executors}
-        ):
+        if HealthCheck.function_scoped_fixture not in settings.suppress_health_check:
             # Warn about function-scoped fixtures, excluding autouse fixtures because
             # the advice is probably not actionable and the status quo seems OK...
             # See https://github.com/HypothesisWorks/hypothesis/issues/377 for detail.
@@ -265,7 +264,6 @@ else:
                 if argnames is None:
                     argnames = frozenset(signature(item.function).parameters)
                 for fx in fx_defs:
-                    fixture_params |= bool(fx.params)
                     if fx.argname not in argnames:
                         continue
                     active_fx = item._request._get_active_fixturedef(fx.argname)
@@ -294,7 +292,7 @@ else:
                             HealthCheck.function_scoped_fixture,
                         )
 
-        if fixture_params or (item.get_closest_marker("parametrize") is not None):
+        if is_parametrized(item):
             # Disable the differing_executors health check due to false alarms:
             # see https://github.com/HypothesisWorks/hypothesis/issues/3733
             fn = getattr(item.obj, "__func__", item.obj)
@@ -308,10 +306,6 @@ else:
                 suppress_health_check={HealthCheck.differing_executors}
                 | set(unwrapped.suppress_health_check),
             )
-
-            # Give every parametrized test invocation a unique database key
-            key = item.nodeid.encode()
-            item.obj.hypothesis.inner_test._hypothesis_internal_add_digest = key
 
         store = StoringReporter(item.config)
 
@@ -373,10 +367,11 @@ else:
             # If there's an HTML report, include our summary stats for each test
             pytest_html = item.config.pluginmanager.get_plugin("html")
             if pytest_html is not None:  # pragma: no cover
-                report.extra = [
-                    *getattr(report, "extra", []),
-                    pytest_html.extras.text(stats, name="Hypothesis stats"),
-                ]
+                # pytest-html 4.0 renamed this attribute, and deprecated the old name
+                major = int(version("pytest-html").split(".")[0])
+                attr = "extras" if major >= 4 else "extra"
+                extra = pytest_html.extras.text(stats, name="Hypothesis stats")
+                setattr(report, attr, [*getattr(report, attr, []), extra])
 
         # This doesn't intrinsically have anything to do with the terminalreporter;
         # we're just cargo-culting a way to get strings back to a single function

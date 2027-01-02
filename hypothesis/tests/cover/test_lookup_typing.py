@@ -8,6 +8,7 @@
 # v. 2.0. If a copy of the MPL was not distributed with this file, You can
 # obtain one at https://mozilla.org/MPL/2.0/.
 
+import abc
 import dataclasses
 import re
 import typing
@@ -16,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from hypothesis import example, given, settings, strategies as st
-from hypothesis.errors import InvalidArgument
+from hypothesis.errors import InvalidArgument, ResolutionFailed
 from hypothesis.internal.reflection import (
     convert_positional_arguments,
     get_pretty_function_description,
@@ -250,7 +251,82 @@ def test_can_resolve_registered_protocol(data):
     assert obj.frozzle(x=1) is None
 
 
-def test_cannot_resolve_un_registered_protocol():
-    msg = "Instance and class checks can only be used with @runtime_checkable protocols"
-    with pytest.raises(TypeError, match=msg):
-        check_can_generate_examples(st.from_type(BarProtocol))
+@typing.runtime_checkable
+class RuntimeProtocol(typing.Protocol):
+    def bazzle(self, y): ...
+
+
+@typing.runtime_checkable
+class RuntimeAttributeProtocol(typing.Protocol):
+    bazzle: int
+
+
+T = typing.TypeVar("T")
+
+
+class GenericProtocol(typing.Protocol[T]):
+    def bazzle(self, y: T) -> T: ...
+
+
+@pytest.mark.parametrize(
+    "protocol",
+    [BarProtocol, RuntimeProtocol, RuntimeAttributeProtocol, GenericProtocol],
+)
+@pytest.mark.parametrize("wrap", [lambda p: p, lambda p: p | None])
+def test_cannot_resolve_un_registered_protocol(protocol, wrap):
+    msg = f"{re.escape(repr(protocol))}.* is a Protocol.*register_type_strategy"
+    with pytest.raises(ResolutionFailed, match=msg):
+        check_can_generate_examples(st.from_type(wrap(protocol)))
+
+
+def test_cannot_resolve_un_registered_parametrized_protocol():
+    with pytest.raises(ResolutionFailed, match="register_type_strategy"):
+        check_can_generate_examples(st.from_type(GenericProtocol[int]))
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        BarProtocol,
+        RuntimeProtocol,
+        RuntimeAttributeProtocol,
+        GenericProtocol,
+        GenericProtocol[int],
+    ],
+)
+def test_can_resolve_concrete_subclass_of_protocol(base):
+    class Concrete(base):
+        def __init__(self, x: int):
+            self.bazzle = x
+
+    assert_simple_property(
+        st.from_type(Concrete),
+        lambda v: type(v) is Concrete and isinstance(v.bazzle, int),
+    )
+
+
+def test_can_resolve_runtime_protocol_to_registered_implementation():
+    class Bazzler:
+        def bazzle(self, y): ...
+
+    with temp_registered(Bazzler, st.builds(Bazzler)):
+        assert_simple_property(
+            st.from_type(RuntimeProtocol), lambda v: type(v) is Bazzler
+        )
+
+
+@pytest.mark.parametrize("decorator", [lambda p: p, typing.runtime_checkable])
+def test_can_resolve_abstract_protocol_to_subclass(decorator):
+    @decorator
+    class AbstractProtocol(typing.Protocol):
+        @abc.abstractmethod
+        def abstract_bazzle(self): ...
+
+    class Concrete(AbstractProtocol):
+        def __init__(self, x: int): ...
+
+        def abstract_bazzle(self): ...
+
+    assert_simple_property(
+        st.from_type(AbstractProtocol), lambda v: type(v) is Concrete
+    )
