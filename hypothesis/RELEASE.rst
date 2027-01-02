@@ -9,3 +9,7 @@ RELEASE_TYPE: patch
 
 This includes earlier versions of each test which are already in your
 :ref:`database <database>`.
+
+The dashboard also starts much faster, especially if you have many tests. It shows those
+which were fuzzed most recently first, along with any whose page you have open. As part of
+this, |DirectoryBasedExampleDatabase| is now faster to read from.
