@@ -41,6 +41,8 @@ When HypoFuzz finds a failure, it writes it to the standard location in the Hypo
 
 Hypothesis also replays the covering corpus when you run your tests without HypoFuzz. This uses at most 75% of |max_examples|, with a random sample if the corpus is larger than that. To turn it off, along with replaying failures, remove |Phase.reuse| from |settings.phases|.
 
+Each test has its own entries in the database, which depend on its source code, so HypoFuzz starts from an empty corpus if you edit a test. To make up for that, it first tries everything it had found for up to five earlier versions of the test, and keeps whatever is still useful. It only does this once for each version. Hypothesis itself only replays inputs which were found for the current version.
+
 The database is also the only way in which workers communicate. Each worker saves the inputs and failures that it finds, and how quickly it has been finding them, for the others to use. HypoFuzz only shares how quickly we discover behaviors between workers which are testing the same code, going by the current git commit and any uncommitted changes. Outside of a git repository, that is only the workers started by the same command.
 
 A failure might only happen where it was found, so HypoFuzz only concludes that a failure has been fixed if it does not happen on the same operating system and version of Python.

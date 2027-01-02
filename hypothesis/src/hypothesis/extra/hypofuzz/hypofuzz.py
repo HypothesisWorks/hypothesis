@@ -69,6 +69,7 @@ from hypothesis.extra.hypofuzz.database import (
     FailureState,
     FatalFailure,
     HypofuzzDatabase,
+    KnownKeys,
     Observation,
     ObservationMetadata,
     ObservationStatus,
@@ -821,6 +822,7 @@ class FuzzWorker:
         self._to_refresh: deque[tuple[float, FuzzTarget]] = deque()
         self.db: HypofuzzDatabase | None = None
         self.worker_identity: WorkerIdentity | None = None
+        self.known_keys: KnownKeys | None = None
         self.event_dispatch: dict[bytes, list[FuzzTarget]] = defaultdict(list)
 
     def on_event(self, listener_event: ListenerEventT) -> None:
@@ -880,6 +882,8 @@ class FuzzWorker:
             target.save_progress()
             raise
         self._current_target = target
+        if self.known_keys is not None:
+            self.known_keys.add(target.nodeid, target.database_key)
         self._switch_cost.update(perf_counter() - start)
 
     def _choose_target(self) -> FuzzTarget | None:
@@ -1021,9 +1025,13 @@ class FuzzWorker:
         self.db.worker_uuids.save(process_uuid().encode("ascii"))
         self.db.worker_identities.save(self.worker_identity)
 
+        self.known_keys = KnownKeys(self.db)
         code_version = _code_version(in_directory=directory)
         for target in self.targets.values():
             target.code_version = code_version
+            target.provider.other_keys = self.known_keys.others(
+                target.nodeid, target.database_key
+            )
             self.event_dispatch[target.database_key].append(target)
         # listen before we first read each target, so that we don't miss anything
         # in between.

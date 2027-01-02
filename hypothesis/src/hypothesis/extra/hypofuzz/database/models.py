@@ -11,6 +11,7 @@
 import json
 from dataclasses import dataclass, fields
 from enum import Enum
+from functools import cache
 from typing import (
     Any,
     Literal,
@@ -27,6 +28,11 @@ from hypothesis.internal.observability import (
 )
 
 
+@cache
+def _field_names(cls: type) -> frozenset[str]:
+    return frozenset(field.name for field in fields(cls))
+
+
 class FromJSON:
     """A mixin for dataclasses which we save to the database as json."""
 
@@ -34,7 +40,7 @@ class FromJSON:
     def from_dict(cls, data: dict[str, Any], /) -> Self:
         # A worker which shares our database might be running a newer version of
         # Hypothesis than we are, or an older one, which saved other fields.
-        names = {field.name for field in fields(cls)}  # type: ignore
+        names = _field_names(cls)  # type: ignore
         return cls(**{name: value for name, value in data.items() if name in names})
 
     @classmethod
@@ -64,6 +70,17 @@ class WorkerIdentity(FromJSON):
         return f"WorkerIdentity(uuid={self.uuid!r})"
 
     __str__ = __repr__
+
+
+@dataclass(frozen=True, slots=False)
+class KnownKey(FromJSON):
+    """A database key that a test has had. It changes whenever the test is edited."""
+
+    nodeid: str
+    # base64-encoded, like Report.database_key
+    database_key: str
+    # when we first fuzzed the test with this key
+    first_seen: float
 
 
 class ObservationStatus(Enum):

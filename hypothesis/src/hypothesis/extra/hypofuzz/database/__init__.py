@@ -13,12 +13,14 @@ from hypothesis.extra.hypofuzz.database.database import (
     DatabaseEventKey,
     HypofuzzDatabase,
     HypofuzzEncoder,
+    KnownKeys,
     choices_hash,
     test_keys_key,
 )
 from hypothesis.extra.hypofuzz.database.models import (
     FailureState,
     FatalFailure,
+    KnownKey,
     Observation,
     ObservationMetadata,
     ObservationStatus,
@@ -41,6 +43,8 @@ __all__ = [
     "FatalFailure",
     "HypofuzzDatabase",
     "HypofuzzEncoder",
+    "KnownKey",
+    "KnownKeys",
     "Observation",
     "ObservationMetadata",
     "ObservationStatus",

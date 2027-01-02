@@ -4,6 +4,7 @@ import {
   offsetAt,
   SINCE_ALL,
   sinceTimestamp,
+  versionsOf,
   workersSince,
 } from "src/components/graph/workers"
 import { Phase, Report, Status, StatusCounts } from "src/types/dashboard"
@@ -75,4 +76,40 @@ test("offsetAt is the total before that worker started", () => {
     [20, 2],
     [20, 2],
   ])
+})
+
+test("versionsOf orders versions, and offsets each by those before it", () => {
+  const current = from_workers(worker("c", 300))
+  const [newer, older] = [worker("b", 200), worker("a", 100)].map(w => from_workers(w))
+  current.other_versions = new Map([
+    ["newer", newer],
+    ["older", older],
+  ])
+  const versions = versionsOf(current)
+  expect(versions.map(v => v.test)).toEqual([older, newer, current])
+  expect(versions.map(v => v.isCurrent)).toEqual([false, false, true])
+  expect(versions.map(v => v.offset.elapsed_time)).toEqual([0, 2, 4])
+  expect(versions.map(v => v.offset.status_counts.sum())).toEqual([0, 20, 40])
+})
+
+test("workersSince also filters other versions", () => {
+  const current = from_workers(worker("c", 300))
+  current.other_versions = new Map(
+    [worker("a", 100), worker("b", 200)].map(w => {
+      const version = from_workers(w)
+      version.database_key = w[0]
+      return [w[0], version]
+    }),
+  )
+  const versions = (timestamp: number) =>
+    Array.from(
+      workersSince(new Map([["nodeid", current]]), timestamp)
+        .get("nodeid")!
+        .other_versions.keys(),
+    )
+  expect(versions(-Infinity)).toEqual(["a", "b"])
+  expect(versions(150)).toEqual(["b"])
+  expect(versions(250)).toEqual([])
+  // without changing the original
+  expect(current.other_versions.size).toBe(2)
 })

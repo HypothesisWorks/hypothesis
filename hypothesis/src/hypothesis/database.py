@@ -498,9 +498,13 @@ class DirectoryBasedExampleDatabase(ExampleDatabase):
             return
 
         try:
-            for path in os.listdir(kp):
+            for name in os.listdir(kp):
                 try:
-                    yield (kp / path).read_bytes()
+                    # There might be thousands of these, and it takes much longer
+                    # to make a Path for each than it does to read them.
+                    with open(f"{kp}{os.sep}{name}", "rb", buffering=0) as f:
+                        value = f.read()
+                    yield value
                 except OSError:
                     pass
         except OSError:  # pragma: no cover

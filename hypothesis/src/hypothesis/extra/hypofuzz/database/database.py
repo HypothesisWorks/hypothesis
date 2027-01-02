@@ -12,6 +12,7 @@ import abc
 import dataclasses
 import hashlib
 import json
+import math
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, is_dataclass
@@ -37,16 +38,20 @@ from hypothesis.database import (
 from hypothesis.extra.hypofuzz.database.models import (
     FailureState,
     FatalFailure,
+    KnownKey,
     Observation,
     ObservationMetadata,
     Report,
     WorkerIdentity,
     WorkerProgress,
 )
-from hypothesis.extra.hypofuzz.database.utils import HashableIterable
+from hypothesis.extra.hypofuzz.database.utils import HashableIterable, convert_db_key
+from hypothesis.extra.hypofuzz.utils import wall_time
 from hypothesis.internal.conjecture.choice import ChoicesT, ChoiceT
 
 test_keys_key = b"hypofuzz.test_keys"
+# every key that each test has had
+known_keys_key = b"hypofuzz.known_keys"
 # a set of all known worker_uuids
 worker_uuids_key = b"hypofuzz.worker_uuids"
 # maps worker_uuid to a singleton worker identity
@@ -58,6 +63,8 @@ corpus_key = covering_key(b"")
 failures_key = b".hypofuzz.failures"
 fatal_failure_key = b".hypofuzz.fatal_failure"
 progress_key = b".hypofuzz.progress"
+# the other keys for which this one has replayed everything
+inherited_key = b".hypofuzz.inherited"
 
 
 def _encode(data: Any) -> bytes:
@@ -555,6 +562,34 @@ class WorkerUUIDEntry(DatabaseEntry):
         self.db.delete(worker_uuids_key, uuid)
 
 
+class KnownKeyEntry:
+    # Like worker identities, this isn't for a single test, so it can't be a
+    # DatabaseEntry. We never need to hear about changes to it.
+    def __init__(self, database: "HypofuzzDatabase") -> None:
+        self.db = database
+
+    def save(self, known_key: KnownKey) -> None:
+        self.db.save(known_keys_key, _encode(known_key))
+
+    def fetch(self) -> list[KnownKey]:
+        known = [KnownKey.from_json(v) for v in self.db.fetch(known_keys_key)]
+        return [k for k in known if k is not None]
+
+
+class InheritedEntry:
+    """The keys for which we've replayed everything into the corpus of another key,
+    usually for an earlier version of the same test."""
+
+    def __init__(self, database: "HypofuzzDatabase") -> None:
+        self.db = database
+
+    def save(self, key: bytes, inherited: bytes) -> None:
+        self.db.save(key + inherited_key, inherited)
+
+    def fetch(self, key: bytes) -> set[bytes]:
+        return set(self.db.fetch(key + inherited_key))
+
+
 ALL_ENTRIES: list[type[DatabaseEntry]] = [
     ReportEntry,
     RollingObservationEntry,
@@ -647,6 +682,59 @@ class DatabaseEvent:
         )
 
 
+def _find_known_keys(db: "HypofuzzDatabase") -> list[KnownKey]:
+    known = db.known_keys.fetch()
+    recorded = {k.database_key for k in known}
+    for key in db.fetch(test_keys_key):
+        encoded = convert_db_key(key, to="str")
+        if encoded in recorded:
+            continue
+        # This is from a version of HypoFuzz which didn't save known_keys, and used the
+        # nodeid in almost every key, so any report will do.
+        for value in db.fetch(key + reports_key):
+            if (report := Report.from_json(value)) is not None:
+                known.append(KnownKey(report.nodeid, encoded, report.timestamp))
+                break
+    return known
+
+
+class KnownKeys:
+    """Which database keys each test has had, as of when we create this."""
+
+    def __init__(self, db: "HypofuzzDatabase") -> None:
+        self._db = db
+        # {nodeid: {database_key: first_seen}}
+        self._keys: dict[str, dict[bytes, float]] = defaultdict(dict)
+        for known in _find_known_keys(db):
+            keys = self._keys[known.nodeid]
+            key = convert_db_key(known.database_key, to="bytes")
+            keys[key] = min(known.first_seen, keys.get(key, math.inf))
+
+    def add(self, nodeid: str, database_key: bytes) -> None:
+        """Record that we're about to fuzz this test, if it's new."""
+        if database_key in self._keys[nodeid]:
+            return
+        now = wall_time()
+        self._keys[nodeid][database_key] = now
+        self._db.known_keys.save(
+            KnownKey(nodeid, convert_db_key(database_key, to="str"), now)
+        )
+
+    def others(self, nodeid: str, database_key: bytes) -> list[bytes]:
+        """The other keys that this test has had, most recent first."""
+        keys = self._keys.get(nodeid, {})
+        return sorted(keys.keys() - {database_key}, key=lambda k: (-keys[k], k))
+
+    def nodeids(self, database_key: bytes) -> list[str]:
+        """Each test which has had this key, starting with the first to do so."""
+        first_seen = {
+            nodeid: keys[database_key]
+            for nodeid, keys in self._keys.items()
+            if database_key in keys
+        }
+        return sorted(first_seen, key=lambda nodeid: (first_seen[nodeid], nodeid))
+
+
 class HypofuzzDatabase:
     def __init__(self, db: ExampleDatabase) -> None:
         self._db = db
@@ -656,6 +744,8 @@ class HypofuzzDatabase:
         self.corpus_observations = CorpusObservationEntry(self)
         self.fatal_failures = FatalFailureEntry(self)
         self.progress = ProgressEntry(self)
+        self.known_keys = KnownKeyEntry(self)
+        self.inherited = InheritedEntry(self)
         self.worker_identities = WorkerIdentityEntry(self)
         self.worker_uuids = WorkerUUIDEntry(self)
 

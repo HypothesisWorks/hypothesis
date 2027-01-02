@@ -36,4 +36,7 @@ export interface GraphLine {
   color: string
   isActive: boolean
   status: TestStatus
+  // the database_key of the version of the test which this is for
+  version: string | null
+  isCurrentVersion: boolean
 }

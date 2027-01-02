@@ -91,6 +91,7 @@ class DashboardEventType(IntEnum):
     TEST_LOAD_FINISHED = 7
     SET_FATAL_FAILURE = 8
     REMOVE_CORPUS_OBSERVATIONS = 9
+    ADD_VERSION = 10
 
 
 ObservationType = Literal["rolling", "corpus"]
@@ -123,6 +124,16 @@ class AddReportsEvent(DashboardEvent):
     reports: list[DashboardReport]
     # changes with rolling observations, but the overview page doesn't get those
     stability: float | None
+
+
+@dataclass
+class AddVersionEvent(DashboardEvent):
+    """The history of another version of this test, from before or after an edit."""
+
+    type = DashboardEventType.ADD_VERSION
+    nodeid: str
+    database_key: str
+    reports_by_worker: dict[str, list[DashboardReport]]
 
 
 @dataclass
@@ -177,6 +188,7 @@ class SetFatalFailureEvent(DashboardEvent):
 DashboardEventT = (
     AddTestsEvent
     | AddReportsEvent
+    | AddVersionEvent
     | AddObservationsEvent
     | RemoveCorpusObservationsEvent
     | AddFailuresEvent

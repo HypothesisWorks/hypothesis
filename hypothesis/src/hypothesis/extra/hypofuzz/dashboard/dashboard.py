@@ -13,6 +13,7 @@
 import math
 import socket
 import traceback
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +42,6 @@ from hypothesis.extra.hypofuzz.utils import perf_counter
 # How often in seconds to look in the database for changes to each test which we
 # weren't told about.
 REFRESH_INTERVAL = 5 * 60
-_refreshing = trio.Lock()
 
 
 async def serve_app(app: Any, host: str, port: int) -> None:
@@ -66,18 +66,47 @@ async def handle_event(receive_channel: MemoryReceiveChannel[ListenerEventT]) ->
             await broadcast_event(event)
 
 
-async def load_initial_state(fuzz_target: FuzzTarget) -> None:
-    await trio.to_thread.run_sync(state.load_initial_state, fuzz_target)
+class Loader:
+    """Loads every test from the database, starting with what someone is looking at.
 
-    test = state.TESTS[fuzz_target.nodeid]
-    state.LOADING_STATE[fuzz_target.database_key] = True
+    We only load one thing at a time. This spends most of its time running Python code,
+    rather than waiting for the database, so using more threads is much slower: they'd
+    compete for the GIL with each other, and with the one serving the dashboard.
+    """
 
-    for websocket in websockets.copy():
-        # TODO: make this more granular? So we send incremental batches
-        # of reports as they're loaded, etc. Would need trio.from_thread inside
-        # state.load_initial_state.
-        await websocket.send_tests({test.nodeid: test})
-    await try_refresh(test)
+    def __init__(self, fuzz_targets: Sequence[FuzzTarget]) -> None:
+        # in the order that we'll load them
+        self._tests = {target.nodeid: target for target in fuzz_targets}
+        self._observations = dict(self._tests)
+
+    async def run(self) -> None:
+        while self._tests or self._observations:
+            for websocket in websockets:
+                nodeid = getattr(websocket, "nodeid", None)
+                if nodeid in self._observations:
+                    break
+            else:
+                nodeid = next(iter(self._tests or self._observations))
+
+            if nodeid in self._tests:
+                await self._load_test(self._tests.pop(nodeid))
+            else:
+                await self._load_observations(self._observations.pop(nodeid))
+
+    async def _load_test(self, target: FuzzTarget) -> None:
+        test = await trio.to_thread.run_sync(state.load_test, target)
+        state.set_test(test)
+        for websocket in websockets.copy():
+            # TODO: make this more granular? So we send incremental batches
+            # of reports as they're loaded, etc. Would need trio.from_thread inside
+            # state.load_test.
+            await websocket.send_tests({test.nodeid: test})
+
+    async def _load_observations(self, target: FuzzTarget) -> None:
+        observations = await trio.to_thread.run_sync(state.load_observations, target)
+        state.set_observations(target.nodeid, *observations)
+        for websocket in websockets.copy():
+            await websocket.send_observations(state.TESTS[target.nodeid])
 
 
 async def try_refresh(test: Test) -> None:
@@ -95,13 +124,14 @@ async def refresh(test: Test) -> None:
             await broadcast_event(event)
 
 
-async def load_and_refresh(fuzz_target: FuzzTarget) -> None:
-    await load_initial_state(fuzz_target)
+async def load_and_refresh() -> None:
+    targets = await trio.to_thread.run_sync(state.loading_order)
+    await Loader(targets).run()
     while True:
         await trio.sleep(REFRESH_INTERVAL)
-        async with _refreshing:
+        for target in targets:
             start = perf_counter()
-            await try_refresh(state.TESTS[fuzz_target.nodeid])
+            await try_refresh(state.TESTS[target.nodeid])
             # so that we spend most of our time on serving the dashboard
             await trio.sleep(10 * (perf_counter() - start))
 
@@ -126,14 +156,11 @@ async def run_dashboard(port: int, host: str) -> None:
         else:
             send_channel.send_nowait(event)
 
-    # We ignore events for each test until we've loaded it, and then look for what
-    # we missed.
+    # We set aside events for each test until we've loaded it.
     state.db._db.add_listener(send_nowait_from_anywhere)
 
     async with trio.open_nursery() as nursery:
-        for fuzz_target in state.COLLECTION_RESULT.fuzz_targets:
-            nursery.start_soon(load_and_refresh, fuzz_target)
-
+        nursery.start_soon(load_and_refresh)
         nursery.start_soon(serve_app, app, host, port)
         nursery.start_soon(handle_event, receive_channel)
 

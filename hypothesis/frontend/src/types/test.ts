@@ -52,6 +52,8 @@ export class Test extends Dataclass<Test> {
   // when we finished receiving all data for this worker from the websocket. null if
   // we have not finished receiving data.
   public load_finished_at: number | null = null
+  // the history of other versions of this test, by database_key. These only have reports.
+  public other_versions: Map<string, Test> = new Map()
 
   constructor(
     public database_key: string | null,

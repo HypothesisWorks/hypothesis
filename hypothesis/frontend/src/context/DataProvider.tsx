@@ -45,6 +45,7 @@ enum DashboardEventType {
   TEST_LOAD_FINISHED = 7,
   SET_FATAL_FAILURE = 8,
   REMOVE_CORPUS_OBSERVATIONS = 9,
+  ADD_VERSION = 10,
 }
 
 // keep in sync with websocket.py
@@ -78,6 +79,12 @@ type TestsAction =
       worker_uuid: string
       reports: Report[]
       stability: number | null
+    }
+  | {
+      type: DashboardEventType.ADD_VERSION
+      nodeid: string
+      database_key: string
+      reports_by_worker: Map<string, Report[]>
     }
   | {
       type: DashboardEventType.ADD_FAILURES
@@ -204,6 +211,24 @@ function testsReducer(
         test.add_report(worker_uuid, report)
       }
       test.stability = stability
+      return newState
+    }
+
+    case DashboardEventType.ADD_VERSION: {
+      const { nodeid, database_key, reports_by_worker } = action
+      getOrCreateTest(nodeid).other_versions.set(
+        database_key,
+        new Test(
+          database_key,
+          nodeid,
+          [],
+          [],
+          new Map(),
+          null,
+          reports_by_worker,
+          null,
+        ),
+      )
       return newState
     }
 
@@ -499,6 +524,23 @@ export function DataProvider({ children }: DataProviderProps) {
                 Report.fromJson(data.worker_uuid, report),
               ),
               stability: data.stability,
+            })
+            break
+          }
+
+          case DashboardEventType.ADD_VERSION: {
+            dispatch({
+              type: DashboardEventType.ADD_VERSION,
+              nodeid: data.nodeid,
+              database_key: data.database_key,
+              reports_by_worker: new Map(
+                Object.entries(data.reports_by_worker).map(([worker_uuid, reports]) => [
+                  worker_uuid,
+                  (reports as any[]).map(report =>
+                    Report.fromJson(worker_uuid, report),
+                  ),
+                ]),
+              ),
             })
             break
           }

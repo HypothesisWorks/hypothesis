@@ -30,6 +30,9 @@ HypoFuzz dashboard
 The HypoFuzz dashboard shows the current state of the fuzzing campaign overall, with a sub-page for each test
 to show more information.
 
+If you have edited a test, its page also shows the coverage of earlier versions as faded lines, so
+that you can compare them. Everything else is only about the current version.
+
 
 .. _hypofuzz-stability:
 

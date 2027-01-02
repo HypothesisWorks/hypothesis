@@ -33,7 +33,8 @@ export function DataLines({
         const pathData = lineGenerator(line.reports) || ""
 
         // workers can share a nodeid
-        const key = `line-${line.nodeid}-${line.reports[0]?.worker_uuid}`
+        const key = `line-${line.nodeid}-${line.version}-${line.reports[0]?.worker_uuid}`
+        const opacity = line.isCurrentVersion || line.isActive ? 1 : 0.35
 
         if (line.reports.length === 1) {
           // a path with a single point is invisible
@@ -44,6 +45,7 @@ export function DataLines({
               cy={viewportYScale(yValue(line.reports[0]))}
               r={line.isActive ? 4 : 3}
               fill={line.color}
+              opacity={opacity}
             />
           )
         }
@@ -54,6 +56,7 @@ export function DataLines({
             d={pathData}
             fill="none"
             stroke={line.color}
+            opacity={opacity}
             className={`coverage-line ${line.isActive ? "coverage-line__selected" : ""} ${
               line.status === TestStatus.FAILED ||
               line.status === TestStatus.FAILED_FATALLY
