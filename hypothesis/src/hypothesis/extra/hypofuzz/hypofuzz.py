@@ -44,7 +44,7 @@ from _pytest.unittest import TestCaseFunction
 try:
     from _pytest.tmpdir import tmppath_result_key
 except ImportError:  # pytest < 7.3
-    tmppath_result_key = None  # type: ignore
+    tmppath_result_key = pytest.StashKey()
 
 import hypothesis
 from hypothesis import HealthCheck, Verbosity, settings
@@ -415,10 +415,9 @@ class FuzzTarget:
         # The item's request remembers the fixtures it set up, even after they
         # were torn down, so we need a fresh one each time we come back.
         self.pytest_item._initrequest()
-        if tmppath_result_key is not None:
-            # Tearing down tmp_path requires the results of the test, which pytest
-            # records in a hook that we don't call.
-            self.pytest_item.stash.setdefault(tmppath_result_key, {})
+        # Tearing down tmp_path requires the results of the test, which pytest
+        # records in a hook that we don't call.
+        self.pytest_item.stash.setdefault(tmppath_result_key, {})
         if isinstance(self.pytest_item.parent, Class):
             # Per pytest, every test execution gets its own class instance.
             self.pytest_item._obj = None
