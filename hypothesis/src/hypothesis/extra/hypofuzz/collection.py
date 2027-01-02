@@ -76,6 +76,15 @@ class _ItemsCollector:
         self.fuzz_targets: list[FuzzTarget] = []
         self.not_collected: dict[str, dict[str, Any]] = {}
         self.no_database = False
+        # the live attributes of the config, and a copy from during the pytest run
+        self._config_attrs: dict[str, Any] = {}
+        self._saved_config_attrs: dict[str, Any] = {}
+
+    def restore_config(self) -> None:
+        """Restore attributes which plugins set on the config for the duration of
+        the pytest run, such as _tmp_path_factory. We set up fixtures after that
+        run has finished, and they might still need these."""
+        self._config_attrs.update(self._saved_config_attrs | self._config_attrs)
 
     def _skip_because(
         self, status_reason: str, nodeid: str, kwargs: dict[str, Any] | None = None
@@ -88,6 +97,9 @@ class _ItemsCollector:
     def pytest_collection_finish(self, session: pytest.Session) -> None:
         from hypothesis.extra.hypofuzz.database import HypofuzzDatabase
         from hypothesis.extra.hypofuzz.hypofuzz import FuzzTarget
+
+        self._config_attrs = vars(session.config)
+        self._saved_config_attrs = self._config_attrs.copy()
 
         # We guarantee (and enforce here at collection-time) that all tests
         # collected by hypofuzz use the same database, and that that database is
@@ -260,6 +272,7 @@ def collect_tests(args: Iterable[str], *, debug: bool = False) -> CollectionResu
             ],
             plugins=[collector],
         )
+    collector.restore_config()
     if exit_code:
         print(out.getvalue())
         if exit_code == 5:

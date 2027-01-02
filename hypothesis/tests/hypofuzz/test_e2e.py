@@ -131,7 +131,9 @@ def test_exits_once_no_test_is_left_to_fuzz(tmp_path):
         timeout=WAIT,
     )
     assert result.returncode == 1
-    assert "Found a failing input for every test!" in result.stderr
+    assert (
+        "Nothing left to fuzz: every test has failed or been skipped." in result.stderr
+    )
 
     db = HypofuzzDatabase(DirectoryBasedExampleDatabase(db_dir))
     key = wait_for_test_key(db)
@@ -177,7 +179,9 @@ def test_a(n):
         timeout=WAIT,
         cwd=tmp_path,
     )
-    assert "Found a failing input for every test!" in result.stderr
+    assert (
+        "Nothing left to fuzz: every test has failed or been skipped." in result.stderr
+    )
 
 
 def test_dashboard_only_exits_if_collection_fails(tmp_path):

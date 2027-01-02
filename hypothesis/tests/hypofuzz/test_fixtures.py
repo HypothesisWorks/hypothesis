@@ -15,6 +15,7 @@ import pytest
 
 from hypothesis.database import DirectoryBasedExampleDatabase
 from hypothesis.extra.hypofuzz.database import HypofuzzDatabase, test_keys_key
+from hypothesis.extra.hypofuzz.hypofuzz import FuzzWorker
 from hypothesis.internal.conjecture.data import Status
 
 from tests.hypofuzz.common import (
@@ -278,3 +279,88 @@ def test_fixtures_and_test_share_a_fresh_instance(code):
         target.run_one()
         target._exit_fixtures()
     assert target.provider.status_counts[Status.VALID] == 2
+
+
+@pytest.mark.parametrize(
+    "fixture", ["tmp_path", "tmp_path_factory", "tmpdir", "tmpdir_factory"]
+)
+def test_temporary_directory_fixtures(fixture):
+    (target,) = collect(f"""
+        @pytest.fixture(autouse=True)
+        def workspace({fixture}):
+            if hasattr({fixture}, "mktemp"):
+                return {fixture}.mktemp("workspace")
+            return {fixture}
+
+        @given(st.none())
+        @settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
+        def test_a(workspace, _):
+            assert workspace.exists()
+    """).fuzz_targets
+    # as if we had switched to another target and back again
+    for _ in range(2):
+        target._enter_fixtures()
+        target.run_one()
+        target._exit_fixtures()
+    assert target.provider.status_counts[Status.VALID] == 2
+
+
+def test_session_fixture_can_use_tmp_path_factory(tmp_path):
+    code = """
+    @pytest.fixture(scope="session", autouse=True)
+    def workspace(tmp_path_factory):
+        return tmp_path_factory.mktemp("workspace")
+
+    @given(st.none())
+    def test_a(_):
+        pass
+    """
+    assert_fixtures(tmp_path, code, test_name="test_a")
+
+
+def test_switching_targets_only_tears_down_fixtures_which_go_out_of_scope():
+    targets = collect("""
+        log = []
+
+        def logged(scope, *, autouse=False):
+            @pytest.fixture(scope=scope, autouse=autouse)
+            def fixture():
+                log.append(f"+{scope}")
+                yield
+                log.append(f"-{scope}")
+            return fixture
+
+        session = logged("session", autouse=True)
+        module = logged("module", autouse=True)
+        cls = logged("class")
+        function = logged("function")
+
+        @pytest.mark.usefixtures("cls", "function")
+        class TestA:
+            @given(st.none())
+            def test_a(self, _): ...
+
+            @given(st.none())
+            def test_b(self, _): ...
+
+        @given(st.none())
+        def test_c(_): ...
+    """).fuzz_targets
+    a, b, c = targets
+    log = a.test_fn.__globals__["log"]
+    worker = FuzzWorker(pytest_args=[])
+
+    def switch_to(target):
+        log.clear()
+        worker._switch_to_target(target)
+        target.run_one()
+        assert not any(t.failed_fatally for t in targets)
+        return log
+
+    assert switch_to(a) == ["+session", "+module", "+class", "+function"]
+    assert switch_to(b) == ["-function", "+function"]
+    assert switch_to(c) == ["-function", "-class"]
+    assert switch_to(a) == ["+class", "+function"]
+    log.clear()
+    a._exit_fixtures()
+    assert log == ["-function", "-class", "-module", "-session"]
