@@ -72,7 +72,7 @@ db: HypofuzzDatabase | None = None
 # from the database once, when someone first looks at a test.
 KNOWN_KEYS: KnownKeys | None = None
 # False if we might be somewhere without threads, see inprocess.py
-USE_THREADS = True
+USE_THREADS: bool = True
 # how many other versions of each test to show
 MAX_VERSIONS = 10
 
