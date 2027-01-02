@@ -90,7 +90,8 @@ def test_finds_keys_from_before_we_recorded_them(db):
         db.save(test_keys_key, key)
         if i != 2:  # we know nothing about this one
             db.reports.save(key, dataclasses.replace(report, timestamp=float(i)))
-    db.save(KEYS[0] + b".hypofuzz.reports", b"invalid")
+    for value in [b"invalid", b"{}"]:
+        db.save(KEYS[2] + b".hypofuzz.reports", value)
     KnownKeys(db).add("b", KEYS[0])
     # that's now recorded as only being used by b, and the other isn't recorded yet
     assert KnownKeys(db).others("a", KEYS[3]) == [KEYS[1]]

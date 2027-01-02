@@ -1284,6 +1284,26 @@ def test_overview_updates_stability_once_observations_are_loaded(dash):
     assert recorder.sent[-1]["stability"] == 1
 
 
+def test_only_sends_missed_events_once(dash, monkeypatch):
+    # handle_event might show an event after we find it, but before we send it
+    dash.load()
+    recorder = Recorder()
+    websockets.add(websocket.OverviewWebsocket(recorder))
+    report = dataclasses.replace(REPORT, nodeid=dash.nodeid, database_key=dash.key_str)
+    missed_events = state.missed_events
+
+    def find_then_handle(test):
+        dash.db.reports.save(dash.key, report)
+        (event,) = missed_events(test)
+        assert state.dashboard_event(test, event) is not None
+        return [event]
+
+    monkeypatch.setattr(state, "missed_events", find_then_handle)
+    trio.run(dashboard.refresh, state.TESTS[dash.nodeid])
+    assert recorder.sent == []
+    assert len(state.TESTS[dash.nodeid].linear_reports) == 1
+
+
 def test_dashboard_refreshes_without_writing(dash, monkeypatch, capsys):
     """If the database never tells us about anything, we still find out."""
     monkeypatch.setattr(dashboard, "REFRESH_INTERVAL", 0.05)
@@ -1407,18 +1427,22 @@ def test_shows_other_tests_if_one_fails_to_load(dash, monkeypatch, capsys):
     report = dataclasses.replace(REPORT, nodeid=dash.nodeid, database_key=dash.key_str)
     dash.db.reports.save(dash.key, report)
 
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise ConnectionError
 
+    observation = dataclasses.replace(OBSERVATION, property=dash.nodeid)
+    dash.db.rolling_observations.save(dash.key, observation, discard_over=10)
     with monkeypatch.context() as m:
         m.setattr(state, "get_failures", fail)
+        m.setattr(dash.db.corpus, "fetch", fail)
         dash.load()
-    assert "ConnectionError" in capsys.readouterr().err
+    assert capsys.readouterr().err.count("\nConnectionError") == 2
     test = state.TESTS[dash.nodeid]
-    assert test.linear_reports == []
+    assert test.linear_reports == test.rolling_observations == []
     # and we get another chance when we refresh
     trio.run(dashboard.refresh, test)
     assert len(test.linear_reports) == 1
+    assert test.rolling_observations == [observation]
 
 
 @pytest.mark.parametrize("resumes", [True, False])
@@ -1541,7 +1565,7 @@ def test_shows_the_history_of_other_versions(dash, monkeypatch, capsys):
             report = dataclasses.replace(
                 REPORT, nodeid=nodeid, database_key=convert_db_key(key, to="str")
             )
-            if i != 1:  # this one was never fuzzed for long enough
+            if i != 2:  # this one was never fuzzed for long enough
                 dash.db.reports.save(key, report)
     # we don't show these, because they might have been fixed
     failure = dataclasses.replace(OBSERVATION, property=dash.nodeid)
@@ -1554,7 +1578,7 @@ def test_shows_the_history_of_other_versions(dash, monkeypatch, capsys):
     trio.run(client.send_tests, state.TESTS)
     versions = [e for e in recorder.sent if e["type"] == DashboardEventType.ADD_VERSION]
     assert [v["database_key"] for v in versions] == [
-        convert_db_key(key, to="str") for key in [keys[3], keys[2]]
+        convert_db_key(key, to="str") for key in [keys[3], keys[1]]
     ]
     for version in versions:
         assert version["nodeid"] == dash.nodeid
