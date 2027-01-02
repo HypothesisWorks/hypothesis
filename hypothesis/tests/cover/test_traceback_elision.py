@@ -13,6 +13,7 @@ import traceback
 import pytest
 
 from hypothesis import Verbosity, given, settings, strategies as st
+from hypothesis.internal.escalation import current_pytest_item
 
 
 @pytest.mark.parametrize("verbosity", [Verbosity.normal, Verbosity.debug])
@@ -35,3 +36,51 @@ def test_tracebacks_omit_hypothesis_internals(monkeypatch, env_value, verbosity)
             assert len(tb) == 4
         else:
             assert len(tb) >= 5
+
+
+@pytest.mark.parametrize("usepdb", [False, True])
+def test_exception_group_traceback_under_pytest_pdb(request, monkeypatch, usepdb):
+    monkeypatch.setattr(request.node.config.option, "usepdb", usepdb)
+
+    @settings(database=None, report_multiple_bugs=True, backend="hypothesis")
+    @given(st.integers())
+    def multi_failure(x):
+        if x > 100:
+            raise ValueError("big")
+        if x < -100:
+            raise TypeError("small")
+
+    with (
+        current_pytest_item.with_value(request.node),
+        pytest.raises(ExceptionGroup) as exc_info,
+    ):
+        multi_failure()
+
+    frames = traceback.extract_tb(exc_info.value.__traceback__)
+    if usepdb:
+        assert frames[-1].name == "multi_failure"
+        assert frames[-1].line in (
+            'raise ValueError("big")',
+            'raise TypeError("small")',
+        )
+    else:
+        assert frames[-1].name == "wrapped_test"
+
+
+def test_user_exception_group_traceback_under_pytest_pdb(request, monkeypatch):
+    monkeypatch.setattr(request.node.config.option, "usepdb", True)
+
+    @settings(database=None)
+    @given(st.just(1))
+    def raises_group(x):
+        raise ExceptionGroup("user group", [ValueError("unraised leaf")])
+
+    with (
+        current_pytest_item.with_value(request.node),
+        pytest.raises(ExceptionGroup) as exc_info,
+    ):
+        raises_group()
+
+    frames = traceback.extract_tb(exc_info.value.__traceback__)
+    assert frames[-1].name == "raises_group"
+    assert 'raise ExceptionGroup("user group"' in (frames[-1].line or "")
